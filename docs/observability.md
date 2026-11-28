@@ -30,6 +30,8 @@ Piri's and Ingot's own application metrics, which each pushes over OTLP to Alloy
 thirty seconds, Ingot every minute.
 Ingot's metrics arrive under `job="forge/ingot"`, among them `ingot_local_blobs_usage_bytes` and
 `ingot_local_blobs_budget_bytes`, which infra-central's "Ingot local disk over budget" alert reads.
+On `prod/us-east-2`, the import service also pushes its metrics over OTLP, every minute, under
+`job="forge/import-service"`; [The import service](#the-import-service) below lists them.
 On `prod/us-east-2`, whose state is on a ZFS mirror, the pool's state and what its last scrub found;
 [The ZFS pool](#the-zfs-pool) below says what arrives.
 
@@ -413,6 +415,57 @@ applied. Add an alert on that warning, and one for failing imports, before the s
 imports.
 [Set up the import service](runbook/set-up-import-service.md) covers its settings, deploy and
 checks.
+
+The service also pushes its own metrics over OTLP to the node's Alloy, every minute, at the
+`OTEL_EXPORTER_OTLP_ENDPOINT` prod/us-east-2's `apps/compose.yml` sets. Compose names it
+`import-service` in the `forge` namespace, so the series arrive under `job="forge/import-service"`
+and `service_name="appliance-prod-us-east-2-import-service"`, the same `service_name` as its logs.
+They are the stage timings the capture clients send with their imports, the service's own imports
+and read-backs, and the read guard's per-node summaries. No account id is ever a label. In
+Prometheus the dots become underscores and the converter adds the unit and `_total` suffixes:
+`ist1.stage.bytes` arrives as `ist1_stage_bytes_total`.
+
+| Metric                                                  | Type    | Labels                                   | Meaning                                                                                                    |
+| ------------------------------------------------------- | ------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `ist1.stage.bytes`                                      | counter | `client`, `stage`, `node` (fetch only)   | Bytes a stage moved. `stage` is `fetch`, `build`, `upload`, `import` or `read-back`                        |
+| `ist1.stage.seconds`                                    | counter | `client`, `stage`, `node` (fetch only)   | Seconds the stage spent moving them. A stage's throughput is the rate of its bytes over its seconds' rate  |
+| `ist1.stage.packs`                                      | counter | `client`, `stage` (`upload`, `import`)   | Packs a client uploaded or the service imported                                                            |
+| `ist1.node.read.bytes`                                  | counter | `client`, `node`                         | Bytes the client's read guard saw a source node send                                                       |
+| `ist1.node.read.pauses`                                 | counter | `client`, `node`                         | Times the read guard paused a source node's stream                                                         |
+| `ist1.node.read.rate.mean`, `ist1.node.read.rate.peak`  | gauge   | `client`, `node`                         | A source node's mean and peak read rate, bytes per second, over the last summary's minute                  |
+| `ist1.node.load.peak`, `ist1.node.iowait.peak`          | gauge   | `client`, `node`                         | A source node's highest 1-minute load average and iowait percentage over the last summary's minute         |
+
+`client` is the capture client's certificate common name, and `node` the source node it read. A
+gauge is sent only after a summary sets it, so a node no client reads any more goes stale.
+
+Everything the service ships:
+
+```promql
+count by (__name__) ({job="forge/import-service"})
+```
+
+Each stage's throughput in bytes per second, per client:
+
+```promql
+sum by (client, stage) (rate(ist1_stage_bytes_total{job="forge/import-service"}[15m]))
+  / sum by (client, stage) (rate(ist1_stage_seconds_total{job="forge/import-service"}[15m]))
+```
+
+Read guard pauses per source node in the last hour:
+
+```promql
+sum by (node) (increase(ist1_node_read_pauses_total{job="forge/import-service"}[1h]))
+```
+
+A running service that stops pushing shows as an absence:
+
+```promql
+absent(target_info{job="forge/import-service", node="prod/us-east-2"})
+```
+
+Nothing alerts on these metrics and no dashboard reads them yet. They report capture progress and
+the load on the source nodes; the service's health is covered by the container alert and the
+reconcile warning above.
 
 ### The deploy stamp
 

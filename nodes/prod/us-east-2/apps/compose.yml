@@ -209,9 +209,12 @@ services:
       IST1_PACK_SITE_SECRET: /run/import/site-secret
       IST1_PACK_RECOVERY_PUBLIC_KEY: ${IMPORT_SERVICE_RECOVERY_PUBLIC_KEY}
       # The capture timings and node-read summaries, to the node's Alloy on
-      # the filone network, as Ingot sends its metrics.
+      # the filone network, as Ingot sends its metrics. Named for its Compose
+      # service in the forge namespace, so the series arrive under
+      # job="forge/import-service" and the service_name its logs carry.
       OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
-      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${STAGE}
+      OTEL_SERVICE_NAME: import-service
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${STAGE},service.namespace=forge
     # The ledger's DSN and the object store's access key id, rendered from
     # OpenBao by deploy-import.sh. Not required here so CI can validate this file
     # without it; the service does not start without them.
