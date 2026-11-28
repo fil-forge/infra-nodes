@@ -44,8 +44,10 @@ x-piri-base: &piri-base
   # Limits give the capacity alerts a denominator and keep one service from
   # starving the shared host. Staging's sizes (FIL-1214) held the Piri at its
   # 2-CPU limit under the IST-1 load test, and Ingot's blob puts to it failed
-  # with 502s, so this node's Piri gets 16 of the host's 128 cores.
-  mem_limit: 16g
+  # with 502s, so this node's Piri gets 16 of the host's 128 cores. At 16 GiB
+  # it was OOM-killed eight times in one evening, each time when uploads that
+  # failed together all retried at once; it holds in-flight blobs in memory.
+  mem_limit: 32g
   cpus: 16
   restart: unless-stopped
   networks: [filone]
@@ -147,10 +149,11 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-    # Staging's sizes. Twice the Piri's CPU: Ingot reached 1.3 cores in the
-    # 2026-09-24 load test.
-    mem_limit: 2g
-    cpus: 4
+    # Under the IST-1 load test Ingot ran at 3.3 of the 4 cores it had, sat at
+    # its 2 GiB limit, and was OOM-killed twice when the Piri restarted under
+    # it, so it gets 16 cores and 16 GiB of the 128-core, 499 GB host.
+    mem_limit: 16g
+    cpus: 16
     restart: unless-stopped
     networks: [filone]
 
