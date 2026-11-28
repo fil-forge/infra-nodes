@@ -42,9 +42,11 @@ x-piri-base: &piri-base
     retries: 30
     start_period: 180s
   # Limits give the capacity alerts a denominator and keep one service from
-  # starving the shared host. Staging's sizes (FIL-1214).
-  mem_limit: 2g
-  cpus: 2
+  # starving the shared host. Staging's sizes (FIL-1214) held the Piri at its
+  # 2-CPU limit under the IST-1 load test, and Ingot's blob puts to it failed
+  # with 502s, so this node's Piri gets 16 of the host's 128 cores.
+  mem_limit: 16g
+  cpus: 16
   restart: unless-stopped
   networks: [filone]
 
