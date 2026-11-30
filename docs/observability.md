@@ -191,7 +191,7 @@ Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` f
 and prod,
 Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
 `openbao_snapshot_last_success_timestamp`, and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
-labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own series), and
+labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own and container series), and
 `job`, which is `integrations/unix` for the host, `cadvisor` for containers, `caddy` for Caddy and
 `forge/piri` for Piri.
 
@@ -219,21 +219,25 @@ Memory used, as a fraction, per node:
 1 - node_memory_MemAvailable_bytes{job="integrations/unix", node!=""} / node_memory_MemTotal_bytes
 ```
 
-On `container_*` series, `service_name` names the Compose service itself, so each Piri has its
-own, such as `appliance-staging-eu-central-3-piri-0`. Its logs and OTLP metrics share one `-piri`
-name instead. The container alerts group by `service_name`, so with a shared name they would stay
-quiet while one Piri was down and another still ran.
+On `container_*` series, `service_name` and `instance` match the container's logs: every Piri is
+`appliance-<stage>-<region>-piri` with `instance` set to `<node>/piri-<n>`, as on its logs and its
+OTLP metrics, and every other container has `instance` set to the node name. A query that joins a
+container's logs and metrics matches on `service_name`, plus `instance` for a Piri; only the Piris'
+logs carry `instance`. infra-central's container alerts group by `instance` as well as
+`service_name`, so one Piri down while another runs still fires. Staging's cAdvisor series
+take these labels once the host's Alloy has the Piri rules in the runbook's staging section; until
+then each Piri there ships as `appliance-staging-eu-central-3-piri-<n>` with the node as `instance`.
 
-The first Piri's working set on staging, from cAdvisor:
+The first Piri's working set on prod/us-east-2, from cAdvisor:
 
 ```promql
-container_memory_working_set_bytes{service_name="appliance-staging-eu-central-3-piri-0"}
+container_memory_working_set_bytes{service_name="appliance-prod-us-east-2-piri", instance="prod/us-east-2/piri-0"}
 ```
 
-Every FilOne container's CPU on staging, per service:
+Every FilOne container's CPU on staging, one series per container:
 
 ```promql
-sum by (service_name) (rate(container_cpu_usage_seconds_total{node="staging/eu-central-3", service_name!=""}[5m]))
+sum by (service_name, instance) (rate(container_cpu_usage_seconds_total{node="staging/eu-central-3", service_name!=""}[5m]))
 ```
 
 Which container holds the memory on prod/us-east-2, largest first:
