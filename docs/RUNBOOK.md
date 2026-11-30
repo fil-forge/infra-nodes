@@ -1431,8 +1431,9 @@ docker run --rm -v "$PWD/nodes/prod/us-east-2/platform/config/alloy:/etc/alloy:r
   grafana/alloy:v1.18.1 validate /etc/alloy/config.alloy
 ```
 
-A reload does not relabel the container logs Alloy is already tailing: `loki.source.docker` keeps
-each tailer, and its labels, across a reload. After a change to the labels on Docker log streams,
+A reload does not relabel the container logs Alloy is already tailing: on Alloy v1.17
+`loki.source.docker` kept each tailer, and its labels, across a reload, and the changelog up to the
+v1.18.1 these nodes run lists no fix. After a change to the labels on Docker log streams,
 restart Alloy once the reload has landed. Piri and Ingot do not depend on Alloy, so nothing else
 needs to stop:
 
