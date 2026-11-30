@@ -2251,13 +2251,14 @@ gives up on a batch, and its blobs wait until it is freed.
 
 ### Piri uses too much memory
 
-Prod/us-east-2's Piri serves Go's runtime profiles on `127.0.0.1:6060` inside its container, set
-by `PIRI_SERVER_PPROF_ADDRESS` in the apps `compose.yml`. Piri refuses any address other than a
-loopback one, so the profiles are reachable only through `docker exec`. On the host, while memory
-is high:
+Every Piri on staging and prod serves Go's runtime profiles on `127.0.0.1:6060` inside its
+container, set by `PIRI_SERVER_PPROF_ADDRESS` in the node's apps `compose.yml`. Piri refuses any
+address other than a loopback one, so the profiles are reachable only through `docker exec`. On the
+host, while memory is high, find the Piri using it and fetch its heap profile (`filone-piri-0` here;
+staging also runs `filone-piri-1` and `filone-piri-2`):
 
 ```bash
-docker stats --no-stream filone-piri-0
+docker stats --no-stream --filter name=filone-piri
 docker exec filone-piri-0 wget -qO- http://127.0.0.1:6060/debug/pprof/heap > heap-1.pb.gz
 ```
 

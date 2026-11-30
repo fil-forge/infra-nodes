@@ -31,6 +31,11 @@ x-piri-base: &piri-base
     # Seconds a re-run of `piri init` may take before it is killed and the
     # existing config served. Set PIRI_INIT_TIMEOUT in node.env to change it.
     PIRI_INIT_TIMEOUT: ${PIRI_INIT_TIMEOUT:-300}
+    # Go runtime profiles, served inside each Piri's container only and
+    # fetched with `docker exec`; see "Piri uses too much memory" in
+    # docs/RUNBOOK.md. Serve reads it and init does not, so a change does not
+    # re-run init. A Piri image older than fil-forge/piri#266 ignores it.
+    PIRI_SERVER_PPROF_ADDRESS: 127.0.0.1:6060
   healthcheck:
     test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/readyz | grep -qE '\"status\":[[:space:]]*\"ok\"'"]
     start_interval: 2s
