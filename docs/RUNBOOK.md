@@ -2319,6 +2319,33 @@ gives up on a batch, and its blobs wait until it is freed.
    2 again: `AddRoots transaction confirmed successfully` should appear. If AddRoots fails again,
    go back to step 3. The alert clears when the oldest waiting blob is under 10 minutes old again.
 
+### Piri or Ingot uses too much memory
+
+Every Piri and Ingot on staging and prod serves Go's runtime profiles on `127.0.0.1:6060` inside its
+container, set by `PIRI_SERVER_PPROF_ADDRESS` and `INGOT_PPROF_ADDR` in the node's apps
+`compose.yml`. Both refuse any address other than a loopback one, so the profiles are reachable only
+through `docker exec`. On the host, while memory is high, find the container using it and fetch its
+heap profile. The Piri images have `wget` and the Ingot image has `curl`; staging also runs
+`filone-piri-1` and `filone-piri-2`:
+
+```bash
+docker stats --no-stream --filter name=filone-piri --filter name=filone-ingot
+docker exec filone-piri-0 wget -qO- http://127.0.0.1:6060/debug/pprof/heap > heap-1.pb.gz
+docker exec filone-ingot curl -sf http://127.0.0.1:6060/debug/pprof/heap > heap-1.pb.gz
+```
+
+Take a second profile a few minutes later as `heap-2.pb.gz`, copy both off the host, and read them
+with Go's toolchain:
+
+```bash
+go tool pprof -top -sample_index=inuse_space heap-2.pb.gz
+go tool pprof -top -diff_base heap-1.pb.gz heap-2.pb.gz
+```
+
+The first lists what holds memory now, the second what grew between the two. A profile contains
+stack traces and fragments of the service's memory, so share it only with people who could read the
+host.
+
 ### The node rebooted
 
 The first reconcile pass after boot brings the Piris and Ingot back, about a minute after boot plus
