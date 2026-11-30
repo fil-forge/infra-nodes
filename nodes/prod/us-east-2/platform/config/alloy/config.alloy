@@ -287,8 +287,8 @@ prometheus.relabel "containers" {
 
 	// Every Piri shares ...-piri, as its logs and OTLP metrics do, and the
 	// instance rule at the end tells them apart. infra-central's container
-	// alerts group by instance as well as service_name, so one Piri down while
-	// another runs still fires.
+	// alerts have to group by instance as well as service_name, or one Piri
+	// down while another runs on this node stays quiet.
 	rule {
 		source_labels = ["container_label_com_docker_compose_service"]
 		regex         = "(piri)-[0-9]+"

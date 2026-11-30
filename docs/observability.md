@@ -223,8 +223,8 @@ On `container_*` series, `service_name` and `instance` match the container's log
 `appliance-<stage>-<region>-piri` with `instance` set to `<node>/piri-<n>`, as on its logs and its
 OTLP metrics, and every other container has `instance` set to the node name. A query that joins a
 container's logs and metrics matches on `service_name`, plus `instance` for a Piri; only the Piris'
-logs carry `instance`. infra-central's container alerts group by `instance` as well as
-`service_name`, so one Piri down while another runs still fires. Staging's cAdvisor series
+logs carry `instance`. infra-central's container alerts have to group by `instance` as well as
+`service_name`, or one Piri down while another runs on the same node stays quiet. Staging's cAdvisor series
 take these labels once the host's Alloy has the Piri rules in the runbook's staging section; until
 then each Piri there ships as `appliance-staging-eu-central-3-piri-<n>` with the node as `instance`.
 

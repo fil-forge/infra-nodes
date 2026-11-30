@@ -407,8 +407,11 @@ does for dev. Route the cAdvisor scrape through a `prometheus.relabel` component
 with the rules above, the Piri ones included, so every Piri's container metrics
 carry the `service_name` and `instance` its logs and OTLP metrics carry:
 `appliance-staging-eu-central-3-piri` and `staging/eu-central-3/piri-<n>`.
-infra-central's container alerts group by `instance` as well as `service_name`,
-so one Piri down while another runs still fires.
+Add the Piri rules only once infra-central's container alerts ("Appliance
+container is not running" and the container CPU and memory alerts) group by
+`instance` as well as `service_name`. While they group by `service_name` alone,
+the three Piris share one group, and one Piri down while another runs stays
+quiet.
 On cAdvisor series the Compose labels arrive as
 `container_label_com_docker_compose_project` and
 `container_label_com_docker_compose_service`, so the Piri rules read:
