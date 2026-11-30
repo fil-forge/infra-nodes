@@ -1212,11 +1212,15 @@ cd /root/fil-one/infra-nodes
 The host owns the Lotus, Caddy and Alloy running there. FilOne leaves them alone.
 
 **Deploy a new image.** Nothing to do on staging. Piri and Ingot dispatch their new digest here when
-they publish a `:main` image, `bump-deployed-image.yml` opens the pull request "Bump piri on staging
-to sha256:…" on `bot/bump-piri-image-staging` that rewrites
+they publish a `:main` image, `bump-deployed-image.yml` opens the pull request "Bump piri on staging:
+<subject of the Piri commit>" on `bot/bump-piri-image-staging` that rewrites
 `nodes/staging/eu-central-3/apps/versions.env`, and auto-merge lands it once `tofu`, `shell` and
-`compose` pass. `refresh-bump-prs.yml` rebuilds any other open bump on the new `main`, so two
-services publishing at once both land. Within five minutes of the merge the node pulls, then
+`compose` pass. Every `#N` in that subject is written as `fil-forge/piri#N`, so it cannot link to
+or close an issue here, and an `@` that would mention someone is dropped. A manual run, or a commit
+the workflow cannot read, gives the title "Bump piri on staging to sha256:…" instead;
+`scripts/ci/bump-deployed-image/compose-bump-title.sh` builds the title. `refresh-bump-prs.yml`
+rebuilds any other open bump on the new `main`, so two services publishing at once both land.
+Within five minutes of the merge the node pulls, then
 restarts the Piris one at a time, each after waiting for its own safe proving window and
 health-gated before the next goes down, and then Ingot. A Piri taken out of `compose.yml` is
 stopped before any of that, also behind its own gate, and then removed.
@@ -2238,9 +2242,39 @@ gives up on a batch, and its blobs wait until it is freed.
    advanced](#piris-proving-period-has-not-advanced): an empty one fails every AddRoots
    transaction.
    - **It holds little or no FIL:** fund it as that step describes, then go to step 5.
-   - **It holds FIL:** record the last AddRoots error from step 2 on the incident and post it in
-     `#filone-eng` on Slack. Go to step 5 once the error is understood and fixed, or straight away
-     if the logs showed no error, since the batch may have failed on something that has passed.
+   - **The error contains `revert reason=[0x8dcd0606`:** the payer's lockup allowance for the
+     warm storage contract is used up (`OperatorLockupAllowanceExceeded(allowed, attemptedUsage)` in
+     Filecoin Pay). It hits every Piri on the node at once, because they share one payer. Each
+     AddRoots fee is deducted from the allowance as well as from the payer's funds, so the
+     allowance drains with use even when the payer holds plenty of USDFC. Read the approval from
+     an infra-nodes checkout on any machine with `cast`, setting `node` to the node's directory
+     under `nodes/`, for example `staging/eu-central-3`:
+
+     ```sh
+     node=staging/eu-central-3
+     set -a; . "nodes/${node:?}/node.env"; set +a
+     cast call "$FILECOIN_PAY_ADDRESS" \
+       "operatorApprovals(address,address,address)(bool,uint256,uint256,uint256,uint256,uint256)" \
+       "$USDFC_TOKEN_ADDRESS" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
+       --rpc-url https://api.calibration.node.glif.io/rpc/v1
+     ```
+
+     The third and fifth values are the lockup allowance and its usage, in USDFC with 18
+     decimals. An AddRoots that tops up a data set's reserve adds about 0.5 USDFC of usage, so
+     allow at least 0.5 per Piri above the usage, plus room for fees. The payer wallet lives in
+     infra-central: ask whoever runs it to raise the allowance there, with the node's stage in
+     `STAGE` (`staging` for `staging/eu-central-3`):
+
+     ```sh
+     make fund-payer STAGE=staging FUND_ARGS="--lockup-allowance <USDFC>"
+     ```
+
+     Its dry run must name this node's `PAYER_ADDRESS`, or `STAGE` names the wrong stage. Without
+     `--lockup-allowance` it sets the allowance to 3 USDFC, which may be lower than the usage. Once the new allowance shows in the call above, go to step 5.
+   - **It holds FIL and the error is something else:** record the last AddRoots error from step 2
+     on the incident and post it in `#filone-eng` on Slack. Go to step 5 once the error is
+     understood and fixed, or straight away if the logs showed no error, since the batch may have
+     failed on something that has passed.
 4. AddRoots sends at most 10 aggregates per transaction, three transactions at a time, so a Piri
    folding more than about 30 aggregates every 5 minutes falls behind. The node can't change this.
    Post the alert and the logs' rate of confirmed transactions in `#filone-eng`; the fix is a larger
