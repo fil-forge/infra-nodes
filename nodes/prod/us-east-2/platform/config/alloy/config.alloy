@@ -158,8 +158,8 @@ loki.source.docker "containers" {
 // /proc/spl/kstat/zfs/<pool>/state through the /host/proc mount. That file is
 // world-readable and not namespaced, so the existing mount is enough. It is what
 // says a drive of the mirror has failed while every container keeps running.
-// The ARC's size, floor and ceiling come from /proc/spl/kstat/zfs/arcstats the
-// same way; prometheus.relabel "host" says why they go on.
+// The ARC's statistics come from /proc/spl/kstat/zfs/arcstats the same way;
+// prometheus.relabel "host" says why they go on.
 // What the last scrub found is not in the kernel's statistics;
 // scripts/host/report-pool-health.sh writes that to the textfile directory.
 prometheus.exporter.unix "host" {
@@ -186,16 +186,18 @@ prometheus.scrape "host" {
 prometheus.relabel "host" {
 	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
 
-	// The zfs collector also exports the ARC's and every dataset's I/O
-	// statistics, a few hundred series nothing reads. Four go on: the pool
-	// state, and the ARC's size, floor and ceiling. The kernel counts the ARC
-	// as used memory, so MemAvailable alone reads a host with a full ARC as
-	// out of memory; the host memory alert adds back the ARC above its floor,
-	// which ZFS gives up under pressure. The kept series are marked first, and
-	// every other node_zfs_ series is dropped.
+	// The zfs collector exports about 560 series on this host, and the
+	// per-dataset ones, about 27 each, grow with every dataset. Two groups go
+	// on. The pool state is one. The ARC's statistics are the other, about 150
+	// series that no dataset multiplies: its size, floor and ceiling, and its
+	// hit, miss and ghost-list counters. The kernel counts the ARC as used
+	// memory, so MemAvailable alone reads a host with a full ARC as out of
+	// memory; the host memory alert adds back the ARC above its floor, which
+	// ZFS gives up under pressure. The kept series are marked first, and every
+	// other node_zfs_ series is dropped.
 	rule {
 		source_labels = ["__name__"]
-		regex         = "node_zfs_zpool_state|node_zfs_arc_(size|c_min|c_max)"
+		regex         = "node_zfs_zpool_state|node_zfs_arc_.+"
 		replacement   = "keep"
 		target_label  = "__tmp_zfs_keep"
 	}

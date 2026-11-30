@@ -267,6 +267,26 @@ exec "\$REAL_$(printf '%s' "$tool" | tr '[:lower:]' '[:upper:]')" "\${args[@]}"
 STUB
   done
 
+  # The initramfs lists the files in $STUB_STATE/initramfs, none when there is
+  # no such file. A file lsinitramfs-fails makes listing it fail.
+  cat >"$bin/lsinitramfs" <<'STUB'
+#!/usr/bin/env bash
+echo "lsinitramfs $*" >>"$STUB_STATE/calls"
+[ ! -e "$STUB_STATE/lsinitramfs-fails" ] || exit 1
+cat "$STUB_STATE/initramfs" 2>/dev/null || true
+STUB
+
+  cat >"$bin/update-initramfs" <<'STUB'
+#!/usr/bin/env bash
+echo "update-initramfs $*" >>"$STUB_STATE/calls"
+STUB
+
+  cat >"$bin/uname" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" = -r ] && { echo 7.0.0-1-generic; exit 0; }
+exit 1
+STUB
+
   chmod +x "$bin"/*
 }
 
@@ -460,7 +480,7 @@ root_unchanged() { [ "$(root_tree)" = "$ROOT_BEFORE" ]; }
 # write the stubs did not absorb would show up in root_unchanged instead. A
 # file install is `install -m`; `install -d` on a directory that exists
 # changes nothing, and root_unchanged catches one that does not.
-CHANGES='^(zfs (create|set|destroy|inherit|rename)|zpool (set|export|import)|docker network (create|rm)|systemctl (restart|start|stop|enable|disable|daemon-reload)|install -m|rm .*/etc/)'
+CHANGES='^(zfs (create|set|destroy|inherit|rename)|zpool (set|export|import)|docker network (create|rm)|systemctl (restart|start|stop|enable|disable|daemon-reload)|install -m|rm .*/etc/|update-initramfs)'
 changed_nothing() { not_called "$CHANGES" && root_unchanged; }
 
 # The script must never change a firewall rule: only `ufw status` is allowed.
@@ -826,6 +846,8 @@ check "node.conf tracks main" grep -qx 'FILONE_GIT_REF=main' "$ROOT/etc/fil-one/
 check "node.conf names the checkout" grep -qx 'FILONE_CHECKOUT=/opt/fil-one/infra-nodes' "$ROOT/etc/fil-one/node.conf"
 check "caps the ARC from the next boot" grep -qx "$EXPECT_ZFS_CONF" "$ROOT/etc/modprobe.d/zfs.conf"
 check "leaves the running ARC alone" not_called '/sys/module/zfs'
+check "looks for the zfs module in the running kernel's initramfs" called '^lsinitramfs /boot/initrd\.img-7\.0\.0-1-generic$'
+check "leaves an initramfs without the zfs module alone" not_called '^update-initramfs'
 check "writes the tmpfiles.d entries" grep -qx 'd /run/fil-one/secrets 0700 root root -' "$ROOT/etc/tmpfiles.d/filone.conf"
 check "creates the secrets tmpfs directory" test -d "$ROOT/run/fil-one/secrets"
 check "installs the systemd units" test -f "$ROOT/etc/systemd/system/filone-reconcile.timer"
@@ -873,6 +895,19 @@ mkdir -p "$ROOT/etc/modprobe.d"
 printf '%s\n' "$EXPECT_ZFS_CONF" >"$ROOT/etc/modprobe.d/zfs.conf"
 expect_success
 check "leaves zfs.conf as it was" not_called '^install -m .* /etc/modprobe\.d/zfs\.conf$'
+check "leaves the initramfs alone" not_called '^(lsinitramfs|update-initramfs)'
+
+new_case "initramfs holding the zfs module"
+printf '%s\n' usr/lib/modules/7.0.0-1-generic/kernel/zfs/zfs.ko.zst >"$STATE/initramfs"
+expect_success
+check "builds the initramfs again" called '^update-initramfs -u$'
+
+new_case "initramfs that cannot be listed"
+touch "$STATE/lsinitramfs-fails"
+run_bootstrap
+check "exits non-zero" failed
+check "names the check 'zfs arc cap'" said "check 'zfs arc cap' failed"
+check "says to update the initramfs by hand" said "run 'update-initramfs -u'"
 
 new_case "zfs.conf with other options"
 mkdir -p "$ROOT/etc/modprobe.d"

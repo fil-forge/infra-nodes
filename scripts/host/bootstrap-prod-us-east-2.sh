@@ -445,7 +445,7 @@ esac
 zfs_conf_state="$(zfs_modprobe_conf | compare_file "$ZFS_MODPROBE_CONF")"
 if [ "$zfs_conf_state" = differs ]; then
   zfs_modprobe_conf | diff -u "$ZFS_MODPROBE_CONF" - >&2 || true
-  fail "zfs arc cap" "$ZFS_MODPROBE_CONF differs from the ARC cap above. Merge the cap into it by hand, then run this again"
+  fail "zfs arc cap" "$ZFS_MODPROBE_CONF differs from the ARC cap above. Move any other zfs options to a file of their own under /etc/modprobe.d, leave only the line above in it, then run this again"
 fi
 
 # The datasets, and the one property each sets. Following the appliance layout
@@ -579,10 +579,20 @@ fi
 
 # Applies from the next time the zfs module loads. The running ARC keeps its
 # ceiling until then; docs/decisions/2026-11-prod-us-east-2.md gives the
-# command that lowers it on a live host.
+# command that lowers it on a live host. An initramfs that holds the module
+# loads it before the root filesystem, with the copy of zfs.conf it was built
+# with, so it is built again.
 if [ "$zfs_conf_state" = absent ]; then
   install -d -m 0755 /etc/modprobe.d
   zfs_modprobe_conf | install_if_changed "$ZFS_MODPROBE_CONF"
+  initramfs="/boot/initrd.img-$(uname -r)"
+  initramfs_files="$(lsinitramfs "$initramfs")" ||
+    fail "zfs arc cap" "cannot list $initramfs. If it holds zfs.ko, run 'update-initramfs -u', or the cap will not apply at boot"
+  if grep -q '/zfs\.ko' <<<"$initramfs_files"; then
+    echo "  updating the initramfs, which holds the zfs module"
+    update-initramfs -u ||
+      fail "zfs arc cap" "update-initramfs failed. Run 'update-initramfs -u' by hand, or the cap will not apply at boot"
+  fi
 fi
 
 # --- 5. FilOne's paths, network, node.conf and units -------------------------

@@ -98,9 +98,11 @@ echo $((380 * 2**30)) > /sys/module/zfs/parameters/zfs_arc_max
 echo "options zfs zfs_arc_max=$((380 * 2**30))" > /etc/modprobe.d/zfs.conf
 ```
 
-This assumes the `zfs` module loads from the OS disk at boot. If
-`lsinitramfs /boot/initrd.img-$(uname -r) | grep zfs.ko` lists it, the initramfs loads it first,
-and `update-initramfs -u` puts the new `zfs.conf` there as well. After the next reboot,
+An initramfs that holds the `zfs` module loads it before the OS disk is mounted, with the copy of
+`zfs.conf` it was built with. Bootstrap runs `update-initramfs -u` after writing the file when
+`lsinitramfs` lists `zfs.ko` for the running kernel. After the hand-run commands above, run
+`lsinitramfs /boot/initrd.img-$(uname -r) | grep zfs.ko`, and `update-initramfs -u` if it lists
+the module. After the next reboot,
 `cat /sys/module/zfs/parameters/zfs_arc_max` prints 408021893120.
 
 ## Encryption
