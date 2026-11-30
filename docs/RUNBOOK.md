@@ -1413,6 +1413,38 @@ under `/opt` and one whose checkout is under `/root`.
 the install — only key generation uses these tools — so the new binary lands when the script runs,
 not when the commit merges.
 
+**Change a platform config file.** The platform deploy recreates a changed platform service only
+after `pdp-gate.sh` finds a safe window for every Piri, and it stops Piri and Ingot until the
+platform is back. Two changes skip both and stop nothing:
+
+- A change to Caddy's `Caddyfile` alone is loaded into the running Caddy with `caddy reload`.
+- A change to Alloy's `config.alloy` alone is loaded into the running Alloy through its
+  `/-/reload` endpoint. Alloy reads the file from its bind-mounted `config/alloy` directory, which
+  shows it the checkout's new file.
+
+Any other change to either service, such as an image, an environment variable, a mount or a flag,
+recreates it like any other platform service.
+
+Alloy checks a config before it loads it. A config it refuses leaves the old one running and fails
+the platform deploy with Alloy's error, after the rest of the platform has deployed. The deploy
+records no hash for Alloy, so every reconcile pass tries the reload again until a fixed config
+merges. Until then the `reconcile` deploy stamp goes stale and its alert fires. Alloy also logs `failed to reload config`. Check a config before merging it:
+
+```sh
+docker run --rm -v "$PWD/nodes/prod/us-east-2/platform/config/alloy:/etc/alloy:ro" \
+  grafana/alloy:v1.18.1 validate /etc/alloy/config.alloy
+```
+
+A reload does not relabel the container logs Alloy is already tailing: on Alloy v1.17
+`loki.source.docker` kept each tailer, and its labels, across a reload, and the changelog up to the
+v1.18.1 these nodes run lists no fix. After a change to the labels on Docker log streams,
+restart Alloy once the reload has landed. Piri and Ingot do not depend on Alloy, so nothing else
+needs to stop:
+
+```sh
+sudo docker restart filone-platform-alloy-1
+```
+
 **Rotate a secret.** Write the new value into OpenBao, then run `deploy-platform.sh` or
 `deploy-apps.sh`. Rendering compares by content, so only the services whose files changed restart.
 

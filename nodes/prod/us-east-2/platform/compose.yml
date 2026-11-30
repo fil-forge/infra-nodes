@@ -182,7 +182,10 @@ services:
       - SERVICE_NAME_PREFIX=appliance-${STAGE}-${REGION_LABEL}
       - APPLIANCE_LABEL=${STAGE}-${REGION_LABEL}
     volumes:
-      - ./config/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # The directory, not the file: the checkout replaces config.alloy on every
+      # change, and a single-file mount would keep showing Alloy the old one,
+      # so the in-place reload in deploy-platform.sh would load stale config.
+      - ./config/alloy:/etc/alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/log/journal:/var/log/journal:ro
       - /etc/machine-id:/etc/machine-id:ro
