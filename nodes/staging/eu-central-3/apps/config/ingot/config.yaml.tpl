@@ -5,8 +5,8 @@ local_blob_max_bytes: ${INGOT_LOCAL_BLOB_MAX_BYTES}
 log_level: info
 # Idle connections Ingot keeps to each Piri for its blob PUTs (HTTP/1.1, one
 # connection per PUT in flight), so a PUT reuses a connection instead of
-# opening a new TCP connection and TLS session. The three Piris share the
-# concurrent PUTs.
+# opening a new TCP connection and TLS session. Each Piri has its own
+# hostname and so its own limit; sprue picks the Piri for each blob.
 blob_put_idle_conns: 64
 cors_allowed_origins:
   - "https://staging.fil.one"
