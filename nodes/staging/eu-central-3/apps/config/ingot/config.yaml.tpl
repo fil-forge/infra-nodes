@@ -7,7 +7,7 @@ log_level: info
 # connection per PUT in flight), so a PUT reuses a connection instead of
 # opening a new TCP connection and TLS session. Each Piri has its own
 # hostname and so its own limit; sprue picks the Piri for each blob.
-blob_put_idle_conns: 64
+blob_put_max_idle_conns_per_host: 64
 cors_allowed_origins:
   - "https://staging.fil.one"
   - "https://staging.filone.ai"

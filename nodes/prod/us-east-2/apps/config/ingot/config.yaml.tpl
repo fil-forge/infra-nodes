@@ -14,7 +14,7 @@ log_level: info
 # connection per PUT in flight), so a PUT reuses a connection instead of
 # opening a new TCP connection and TLS session. Sized for the IST-1 capture
 # load, about 100 concurrent PUTs, all to this node's one Piri.
-blob_put_idle_conns: 128
+blob_put_max_idle_conns_per_host: 128
 # Browser origins the S3 listener answers CORS for.
 cors_allowed_origins:
   - "https://app.filone.com"
