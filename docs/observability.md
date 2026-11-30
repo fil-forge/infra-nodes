@@ -606,7 +606,7 @@ The state comes from the node exporter's zfs collector, which reads it from the 
 scrape. `node_zfs_zpool_state` has one series per pool and state (`online`, `degraded`, `faulted`,
 `offline`, `removed`, `unavail`, `suspended`), at 1 for the state the pool is in and 0 for the
 rest. The collector's other `node_zfs_*` series are dropped in the node's `prometheus.relabel
-"host"`. A pool that is not online:
+"host"`, except [the ARC's](#the-zfs-arc) below. A pool that is not online:
 
 ```promql
 node_zfs_zpool_state{node="prod/us-east-2", state!="online"} == 1
@@ -663,6 +663,59 @@ Each run logs to the journal of `filone-pool-health.service`:
 ```logql
 {node="prod/us-east-2", unit="filone-pool-health.service"}
 ```
+
+### The ZFS ARC
+
+ZFS caches the pool's data in RAM, in the ARC, and the kernel counts the ARC as used memory.
+`node_memory_MemAvailable_bytes` therefore leaves it out, and on `prod/us-east-2` it can read
+almost nothing available while most of the RAM is cache ZFS gives back under pressure. ZFS shrinks
+the ARC down to its floor, `c_min`, and no further. The ARC is capped at 380 GiB on that host;
+[the storage record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-380-gib) says how
+the cap was sized.
+
+Every field of `/proc/spl/kstat/zfs/arcstats` arrives as `node_zfs_arc_<field>`, about 150 series
+that do not grow with the number of datasets. The collector's other series do: each dataset adds
+about 27, which is why they are dropped. These are the ones the queries below read:
+
+| Metric | Value |
+|---|---|
+| `node_zfs_arc_size` | Bytes the ARC holds now |
+| `node_zfs_arc_c_min` | Its floor: the size ZFS does not shrink it below |
+| `node_zfs_arc_c_max` | Its ceiling, `zfs_arc_max` once that is set |
+| `node_zfs_arc_demand_data_hits`, `node_zfs_arc_demand_data_misses` | Reads of file data the ARC served, and those that went to disk |
+
+Memory available, as a fraction, counting the ARC above its floor:
+
+```promql
+(
+  node_memory_MemAvailable_bytes{node="prod/us-east-2"}
+  + clamp_min(node_zfs_arc_size - node_zfs_arc_c_min, 0)
+) / node_memory_MemTotal_bytes
+```
+
+The share of data reads the ARC served. When the cap holds it near 1, a smaller ARC is costing
+little:
+
+```promql
+rate(node_zfs_arc_demand_data_hits{node="prod/us-east-2"}[5m])
+  / (rate(node_zfs_arc_demand_data_hits{node="prod/us-east-2"}[5m])
+    + rate(node_zfs_arc_demand_data_misses{node="prod/us-east-2"}[5m]))
+```
+
+A ceiling other than the cap means `/etc/modprobe.d/zfs.conf` did not apply at the last boot:
+
+```promql
+node_zfs_arc_c_max{node="prod/us-east-2"} != 380 * 1024^3
+```
+
+On the host, the same numbers are in `/proc/spl/kstat/zfs/arcstats`, in bytes:
+
+```sh
+awk '$1 ~ /^(size|c_min|c_max|arc_sys_free)$/ { printf "%s %.1f GiB\n", $1, $3 / 2^30 }' \
+  /proc/spl/kstat/zfs/arcstats
+```
+
+`arc_summary` prints a fuller report, hit ratios included.
 
 infra-central needs three alert rules on these, with the other appliance rules: a critical one on a
 pool that is not online, a warning on scrub or data errors, and a warning when the pool's health is

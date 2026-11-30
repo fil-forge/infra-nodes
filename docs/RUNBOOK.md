@@ -913,10 +913,10 @@ checkout is not on the pool.
 Bootstrap first checks the pool, its encryption, that the key file unlocks it, the key unit, that
 the Docker drop-in holds exactly what the storage record gives, Compose 2.40 or later, the
 UFW rule admitting port 22 from `JUMP_HOST_ADDRESS`, the `filone` network's subnet if it exists,
-`/etc/docker/daemon.json`, and any datasets already under `data/fil-one`. It stops on the first
-check that fails, names it, and changes nothing. It never changes a firewall rule. The SSH rule
-counts only when it names no interface and no destination address, since a scoped rule may not
-admit the address SSH arrives on. Existing
+`/etc/docker/daemon.json`, `/etc/modprobe.d/zfs.conf`, and any datasets already under
+`data/fil-one`. It stops on the first check that fails, names it, and changes nothing. It never
+changes a firewall rule. The SSH rule counts only when it names no interface and no destination
+address, since a scoped rule may not admit the address SSH arrives on. Existing
 datasets with other quotas, reservations or mount points, that are unmounted, that have `canmount`
 set to anything but `on`, or that have an encryption root other than the pool are all reported
 before it stops, and are left for you to change by hand. So is a quota or reservation on `data`,
@@ -935,7 +935,11 @@ On a node that takes backups, the OpenBao snapshot still uploads daily.
 It then creates the datasets under `data/fil-one` with their quotas and reservations and checks
 each is mounted where it belongs. It writes `/etc/docker/daemon.json` only when there is none, and
 restarts Docker for it only when no container runs; an existing file that differs is shown as a
-diff for you to merge. It creates the FilOne tmpfs paths, the `filone` network, `node.conf` and the
+diff for you to merge. It writes the ZFS ARC cap to `/etc/modprobe.d/zfs.conf` the same way,
+only when there is none, and builds the initramfs again when it holds the `zfs` module. The cap
+applies from the next boot; [the storage
+record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-380-gib) gives the commands for
+a running host. It creates the FilOne tmpfs paths, the `filone` network, `node.conf` and the
 systemd units. A second run changes nothing. It prints the `INGOT_LOCAL_BLOB_MAX_BYTES` value;
 commit it in `nodes/prod/us-east-2/node.env` before step 6. The file already holds the value the
 2026-11-20 run printed, and the object storage endpoint and path.
