@@ -404,7 +404,11 @@ Route that scrape through a `prometheus.relabel` component that sets
 `service_name="appliance-staging-eu-central-3-host"`, `node`, `region` and
 `instance="staging/eu-central-3"` on every series, as `nodes/dev/platform/config/alloy/config.alloy`
 does for dev. Route the cAdvisor scrape through a `prometheus.relabel` component
-with the rules above; on cAdvisor series the Compose labels arrive as
+with the rules above except the Piri one, so each Piri keeps its own
+`service_name` (`appliance-staging-eu-central-3-piri-0`), which is what the host
+ships today. infra-central's container alerts group by `service_name`, and a
+shared `-piri` would keep them quiet while one Piri was down and another ran.
+On cAdvisor series the Compose labels arrive as
 `container_label_com_docker_compose_project` and
 `container_label_com_docker_compose_service`.
 

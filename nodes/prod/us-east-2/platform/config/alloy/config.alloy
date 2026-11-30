@@ -231,8 +231,8 @@ prometheus.relabel "host" {
 //
 // Only the cpu, memory and oom_event groups are collected. Disk, network and
 // process metrics are off: nothing reads them, and the network group would
-// report one series per interface per container. container_spec_* and
-// container_start_time_seconds belong to no group and always arrive.
+// report one series per interface per container. container_spec_* belong to
+// no group and always arrive.
 prometheus.exporter.cadvisor "containers" {
 	docker_only     = true
 	enabled_metrics = ["cpu", "memory", "oom_event"]
@@ -254,12 +254,15 @@ prometheus.relabel "containers" {
 	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
 
 	// The memory group alone is about twenty-five series per container. These
-	// are the ones the alerts and dashboards read, plus the start time, which
-	// says when a container last restarted. `up` is kept for the scrape-health
-	// alert.
+	// are the ones the alerts and dashboards read, plus OOM kills. `up` is kept
+	// for the scrape-health alert.
+	//
+	// container_start_time_seconds is left out: this cAdvisor reports Docker's
+	// creation time there, which a restart in place does not change. A restart
+	// shows as a reset of container_cpu_usage_seconds_total instead.
 	rule {
 		source_labels = ["__name__"]
-		regex         = "up|container_(cpu_usage_seconds_total|memory_working_set_bytes|spec_memory_limit_bytes|spec_cpu_quota|spec_cpu_period|oom_events_total|start_time_seconds)"
+		regex         = "up|container_(cpu_usage_seconds_total|memory_working_set_bytes|spec_memory_limit_bytes|spec_cpu_quota|spec_cpu_period|oom_events_total)"
 		action        = "keep"
 	}
 

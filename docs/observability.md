@@ -23,7 +23,7 @@ metrics, also every minute: counts, durations and sizes per site, handler, metho
 which is where the public error rate is read from. Staging also ships per-container CPU, memory,
 network and I/O from cAdvisor every fifteen seconds. `prod/us-east-2` ships per-container metrics
 from a cAdvisor inside its Alloy container every minute, limited to CPU usage, memory working set,
-the CPU and memory limits, OOM kills and start time; [Container metrics on
+the CPU and memory limits and OOM kills; [Container metrics on
 prod/us-east-2](#container-metrics-on-produs-east-2) below says what that takes. Dev ships none:
 its Alloy container has no cgroup mount, and container health there is read from the journal and
 the deploy stamp instead.
@@ -260,7 +260,10 @@ disk, network and per-process series:
 | `container_spec_memory_limit_bytes`      | Memory capacity alert                                       |
 | `container_spec_cpu_quota`, `container_spec_cpu_period` | CPU capacity alert                           |
 | `container_oom_events_total`             | OOM kills of a process the container survives              |
-| `container_start_time_seconds`           | When the container last started                            |
+
+`container_start_time_seconds` is not shipped. The cAdvisor in Alloy v1.18.1 (0.54.1) reports
+Docker's creation time there, which a restart in place leaves unchanged; reporting the start time
+arrived in cAdvisor 0.57.0.
 
 The scrape's `up` goes on too, with `job="cadvisor"` and `instance="prod/us-east-2"`, for the
 alert on the cAdvisor scrape's health.
@@ -280,9 +283,17 @@ cAdvisor needs three things from `compose.yml` that the rest of Alloy does not:
 `container_oom_events_total` counts a kill only while the container that took it keeps running,
 such as a Postgres backend killed under a Postgres that stays up. cAdvisor keeps the count on its
 record of the cgroup, and a container whose main process is killed restarts with a new cgroup, so
-that count is gone before the next scrape. A main-process OOM kill shows as a new
-`container_start_time_seconds` and as the kernel's `Memory cgroup out of memory` line in the host
-journal:
+that count is gone before the next scrape. The new cgroup starts its CPU counter from zero, so a
+restart in place, for an OOM kill or any other reason, shows as a reset of
+`container_cpu_usage_seconds_total`. A redeploy creates a new container and a new series instead,
+so it does not count:
+
+```promql
+resets(container_cpu_usage_seconds_total{service_name=~"appliance-prod-us-east-2-.*"}[1h]) > 0
+```
+
+The kernel's `Memory cgroup out of memory` line in the host journal says whether the restart was an
+OOM kill:
 
 ```logql
 {service_name="appliance-prod-us-east-2-host", job="journal"} |= "out of memory"
