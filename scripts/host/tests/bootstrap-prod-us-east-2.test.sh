@@ -900,14 +900,14 @@ check "leaves the initramfs alone" not_called '^(lsinitramfs|update-initramfs)'
 new_case "initramfs holding the zfs module"
 printf '%s\n' usr/lib/modules/7.0.0-1-generic/kernel/zfs/zfs.ko.zst >"$STATE/initramfs"
 expect_success
-check "builds the initramfs again" called '^update-initramfs -u$'
+check "builds the initramfs again" called '^update-initramfs -u -k all$'
 
 new_case "initramfs that cannot be listed"
 touch "$STATE/lsinitramfs-fails"
 run_bootstrap
 check "exits non-zero" failed
 check "names the check 'zfs arc cap'" said "check 'zfs arc cap' failed"
-check "says to update the initramfs by hand" said "run 'update-initramfs -u'"
+check "says to update the initramfs by hand" said "run 'update-initramfs -u -k all'"
 
 new_case "zfs.conf with other options"
 mkdir -p "$ROOT/etc/modprobe.d"

@@ -99,11 +99,16 @@ echo "options zfs zfs_arc_max=$((380 * 2**30))" > /etc/modprobe.d/zfs.conf
 ```
 
 An initramfs that holds the `zfs` module loads it before the OS disk is mounted, with the copy of
-`zfs.conf` it was built with. Bootstrap runs `update-initramfs -u` after writing the file when
-`lsinitramfs` lists `zfs.ko` for the running kernel. After the hand-run commands above, run
-`lsinitramfs /boot/initrd.img-$(uname -r) | grep zfs.ko`, and `update-initramfs -u` if it lists
-the module. After the next reboot,
+`zfs.conf` it was built with. Bootstrap runs `update-initramfs -u -k all` after writing the file
+when `lsinitramfs` lists `zfs.ko` for the running kernel. `-k all` rebuilds every installed
+kernel's initramfs, which matters when a kernel update waits for a reboot: that kernel boots from
+its own. After the hand-run commands above, run
+`lsinitramfs /boot/initrd.img-$(uname -r) | grep zfs.ko`, and `update-initramfs -u -k all` if it
+lists the module. After the next reboot,
 `cat /sys/module/zfs/parameters/zfs_arc_max` prints 408021893120.
+
+The cap was applied this way on 2026-11-30, with `update-initramfs -u -k all` because the
+initramfs held `zfs.ko`. Available memory rose from 57 GiB to 119 GiB.
 
 ## Encryption
 

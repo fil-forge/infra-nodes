@@ -581,17 +581,18 @@ fi
 # ceiling until then; docs/decisions/2026-11-prod-us-east-2.md gives the
 # command that lowers it on a live host. An initramfs that holds the module
 # loads it before the root filesystem, with the copy of zfs.conf it was built
-# with, so it is built again.
+# with, so it is built again, for every installed kernel: a kernel update
+# waiting for a reboot boots from its own initramfs.
 if [ "$zfs_conf_state" = absent ]; then
   install -d -m 0755 /etc/modprobe.d
   zfs_modprobe_conf | install_if_changed "$ZFS_MODPROBE_CONF"
   initramfs="/boot/initrd.img-$(uname -r)"
   initramfs_files="$(lsinitramfs "$initramfs")" ||
-    fail "zfs arc cap" "cannot list $initramfs. If it holds zfs.ko, run 'update-initramfs -u', or the cap will not apply at boot"
+    fail "zfs arc cap" "cannot list $initramfs. If it holds zfs.ko, run 'update-initramfs -u -k all', or the cap will not apply at boot"
   if grep -q '/zfs\.ko' <<<"$initramfs_files"; then
     echo "  updating the initramfs, which holds the zfs module"
-    update-initramfs -u ||
-      fail "zfs arc cap" "update-initramfs failed. Run 'update-initramfs -u' by hand, or the cap will not apply at boot"
+    update-initramfs -u -k all ||
+      fail "zfs arc cap" "update-initramfs failed. Run 'update-initramfs -u -k all' by hand, or the cap will not apply at boot"
   fi
 fi
 
