@@ -1564,10 +1564,10 @@ share one `service_name`; add `instance="dev/piri-1"` to read one of them.
 
 Host metrics sit in the Prometheus datasource under the same `appliance`, `node` and `region` labels, with
 `service_name="appliance-<stage>-<region>-host"` and `instance` set to the node name, so
-`node_filesystem_avail_bytes{node="dev"}` is the dev appliance's free space. On dev the series
-come from the Alloy container's node exporter; on staging they come from the host's own exporter
-and cAdvisor, so container metrics such as `container_memory_working_set_bytes` exist for staging
-only. Caddy's request metrics ship from both nodes under `service_name="appliance-<stage>-<region>-caddy"`
+`node_filesystem_avail_bytes{node="dev"}` is the dev appliance's free space. On dev and
+prod/us-east-2 the series come from the Alloy container's node exporter; on staging they come from
+the host's own exporter and cAdvisor. Container metrics such as `container_memory_working_set_bytes`
+exist for staging, and for prod/us-east-2 from the cAdvisor in its Alloy container, but not for dev. Caddy's request metrics ship from both nodes under `service_name="appliance-<stage>-<region>-caddy"`
 and `job="caddy"`; [observability.md](observability.md#caddy-requests) has the 5xx queries.
 
 **Add a Piri to a running node.** The node and central keep running: no reset, no restart of the

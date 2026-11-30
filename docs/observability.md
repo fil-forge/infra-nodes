@@ -21,9 +21,13 @@ OpenBao snapshot units, since the rest of that host's journal is not the applian
 every minute, plus the deploy stamp the reconcile timer writes on every pass. Caddy's request
 metrics, also every minute: counts, durations and sizes per site, handler, method and status code,
 which is where the public error rate is read from. Staging also ships per-container CPU, memory,
-network and I/O from cAdvisor every fifteen seconds. Dev does not: the Alloy container has no cgroup
-mount, and container health there is read from the journal and the deploy stamp instead.
-Each staging container has a CPU and memory limit in its Compose file, which cAdvisor reports as
+network and I/O from cAdvisor every fifteen seconds. `prod/us-east-2` ships per-container metrics
+from a cAdvisor inside its Alloy container every minute, limited to CPU usage, memory working set,
+the CPU and memory limits, OOM kills and start time; [Container metrics on
+prod/us-east-2](#container-metrics-on-produs-east-2) below says what that takes. Dev ships none:
+its Alloy container has no cgroup mount, and container health there is read from the journal and
+the deploy stamp instead.
+Each staging and prod container with a CPU and memory limit in its Compose file has it reported as
 `container_spec_memory_limit_bytes` and `container_spec_cpu_quota`; the capacity alerts read usage
 as a share of those.
 Piri's and Ingot's own application metrics, which each pushes over OTLP to Alloy: Piri every
@@ -183,7 +187,8 @@ built on them works on one node only.
 
 ## Metrics
 
-Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` family on staging,
+Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` family on staging
+and prod,
 Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
 `openbao_snapshot_last_success_timestamp`, and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
 labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own series), and
@@ -214,10 +219,15 @@ Memory used, as a fraction, per node:
 1 - node_memory_MemAvailable_bytes{job="integrations/unix", node!=""} / node_memory_MemTotal_bytes
 ```
 
-Piri's working set on staging, from cAdvisor:
+On `container_*` series, `service_name` names the Compose service itself, so each Piri has its
+own, such as `appliance-staging-eu-central-3-piri-0`. Its logs and OTLP metrics share one `-piri`
+name instead. The container alerts group by `service_name`, so with a shared name they would stay
+quiet while one Piri was down and another still ran.
+
+The first Piri's working set on staging, from cAdvisor:
 
 ```promql
-container_memory_working_set_bytes{service_name="appliance-staging-eu-central-3-piri"}
+container_memory_working_set_bytes{service_name="appliance-staging-eu-central-3-piri-0"}
 ```
 
 Every FilOne container's CPU on staging, per service:
@@ -226,10 +236,74 @@ Every FilOne container's CPU on staging, per service:
 sum by (service_name) (rate(container_cpu_usage_seconds_total{node="staging/eu-central-3", service_name!=""}[5m]))
 ```
 
+Which container holds the memory on prod/us-east-2, largest first:
+
+```promql
+sort_desc(container_memory_working_set_bytes{service_name=~"appliance-prod-us-east-2-.*"})
+```
+
 cAdvisor also reports the host's other containers under `job="cadvisor"`. The `service_name`
 matcher keeps the appliance's ones. On staging, `appliance` alone is not that filter: it sits on
 the metrics writer, so the host's Lotus, Sophon and other series carry it too, and a query for the
 appliance's own metrics adds `service_name=~"appliance-.*"`.
+
+### Container metrics on prod/us-east-2
+
+Alloy's `prometheus.exporter.cadvisor` runs inside the Alloy container and is scraped every minute.
+It ships these series per Compose container, and drops the rest of cAdvisor's output, including
+disk, network and per-process series:
+
+| Metric                                   | Read by                                                    |
+| ---------------------------------------- | ---------------------------------------------------------- |
+| `container_cpu_usage_seconds_total`      | "Appliance container is not running", CPU capacity alert, forge-regions Containers panel |
+| `container_memory_working_set_bytes`     | Memory capacity alert                                       |
+| `container_spec_memory_limit_bytes`      | Memory capacity alert                                       |
+| `container_spec_cpu_quota`, `container_spec_cpu_period` | CPU capacity alert                           |
+| `container_oom_events_total`             | OOM kills of a process the container survives              |
+| `container_start_time_seconds`           | When the container last started                            |
+
+The scrape's `up` goes on too, with `job="cadvisor"` and `instance="prod/us-east-2"`, for the
+alert on the cAdvisor scrape's health.
+
+cAdvisor needs three things from `compose.yml` that the rest of Alloy does not:
+
+- **`cgroup: host`** gives the container the host's cgroup namespace. In Docker's default private
+  namespace, `/sys/fs/cgroup` holds Alloy's own cgroup alone, and cAdvisor sees no other container.
+- **`/var/lib/docker` and `/run/containerd/containerd.sock`**, read-only, let cAdvisor find each
+  container's writable layer, which it does before it reports a container at all. Docker's overlay2
+  driver keeps that under `/var/lib/docker`; the containerd image store answers over the socket.
+  With neither, the only `container_*` series left is the root cgroup, which the relabel drops.
+- **`/dev/kmsg` and `CAP_SYSLOG`** let cAdvisor read OOM kills from the kernel log. Ubuntu sets
+  `kernel.dmesg_restrict`, so the device alone is not enough. Without them Alloy logs
+  `Could not configure a source for OOM detection` and `container_oom_events_total` stays at 0.
+
+`container_oom_events_total` counts a kill only while the container that took it keeps running,
+such as a Postgres backend killed under a Postgres that stays up. cAdvisor keeps the count on its
+record of the cgroup, and a container whose main process is killed restarts with a new cgroup, so
+that count is gone before the next scrape. A main-process OOM kill shows as a new
+`container_start_time_seconds` and as the kernel's `Memory cgroup out of memory` line in the host
+journal:
+
+```logql
+{service_name="appliance-prod-us-east-2-host", job="journal"} |= "out of memory"
+```
+
+The containerd socket, like the Docker socket Alloy already has, gives whoever controls the Alloy
+process control of the host's containers.
+
+On the host, the exporter's own output says whether containers are recognised. Alloy publishes no
+port, so read it through Caddy, which shares its network:
+
+```sh
+docker exec filone-platform-caddy-1 wget -qO- \
+  http://alloy:12345/api/v0/component/prometheus.exporter.cadvisor.containers/metrics \
+  | grep '^container_memory_working_set_bytes'
+```
+
+A series per container with `name="filone-..."` and a `container_label_com_docker_compose_service`
+label means cAdvisor works. Only `id="/"` means it did not recognise the containers: check
+`docker info --format '{{.Driver}}'` against the two mounts above and
+`docker logs filone-platform-alloy-1 2>&1 | grep -iE 'cadvisor|oom detection|factory'`.
 
 ### Caddy requests
 
