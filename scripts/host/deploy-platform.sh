@@ -97,6 +97,15 @@ echo "[4/7] Deciding what changed"
 # applied.
 changed_services=()
 declare -A platform_service_hash=()
+
+# Take a service reloaded in place off the list of services to recreate.
+drop_changed_service() {
+  local i
+  for i in "${!changed_services[@]}"; do
+    [ "${changed_services[$i]}" != "$1" ] || unset 'changed_services[i]'
+  done
+  changed_services=("${changed_services[@]}")
+}
 for service in $(compose_platform config --services); do
   service_changed=0
   mark service_changed image_differs compose_platform "$service"
@@ -117,10 +126,24 @@ fi
 if [[ " ${changed_services[*]} " == *" caddy "* ]] && caddy_only_caddyfile_changed; then
   echo "  caddy: only the Caddyfile changed; reloading it in place"
   reload_caddy
-  for i in "${!changed_services[@]}"; do
-    [ "${changed_services[$i]}" != caddy ] || unset 'changed_services[i]'
-  done
-  changed_services=("${changed_services[@]}")
+  drop_changed_service caddy
+fi
+
+# The same for a change to Alloy's config file alone, such as a new relabel
+# rule. A config Alloy refuses fails this deploy rather than falling back to the
+# recreate: a recreate would stop the apps only to start an Alloy that refuses
+# the same file and restarts in a loop with no telemetry at all, while the
+# refused reload leaves the old config running and shipping. The rest of the
+# platform still deploys; the failure is reported after it, with Alloy's hash
+# left unrecorded so the next pass tries the reload again.
+alloy_reload_failed=0
+if [[ " ${changed_services[*]} " == *" alloy "* ]] && alloy_only_config_changed; then
+  echo "  alloy: only its config file changed; reloading it in place"
+  if ! reload_alloy; then
+    alloy_reload_failed=1
+    unset 'platform_service_hash[alloy]'
+  fi
+  drop_changed_service alloy
 fi
 
 # --- Applying ----------------------------------------------------------------
@@ -205,8 +228,19 @@ if [ -n "${platform_service_hash[caddy]:-}" ]; then
   config_hash_record platform-caddy-definition \
     "$(compose_config_hash compose_platform caddy definition)"
 fi
+# And what alloy_only_config_changed compares against.
+if [ -n "${platform_service_hash[alloy]:-}" ]; then
+  config_hash_record platform-alloy-definition \
+    "$(compose_config_hash compose_platform alloy definition)"
+fi
 # The project-wide record the per-service ones replaced.
 rm -f "$FILONE_STATE_DIR/platform.sha256"
+
+# After everything else has deployed and recorded, so a config Alloy refuses
+# holds back no other platform change. No success stamp: the platform and
+# reconcile stamps go stale, which is what pages for it.
+[ "$alloy_reload_failed" -eq 0 ] ||
+  die "Alloy refused its new config and keeps running the old one; its answer is above"
 
 stamp_deploy_success platform
 request_openbao_snapshot
