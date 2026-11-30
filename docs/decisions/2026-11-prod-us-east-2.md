@@ -59,6 +59,50 @@ pool's state, its scrub results and its error counters, and central alerts on th
 on-call replaces the drive before a second failure loses the pool. `docs/observability.md` lists
 the series.
 
+## The ARC is capped at 380 GiB
+
+ZFS caches the pool's data in RAM, in the ARC. With `zfs_arc_max` at 0, the ZFS 2.4 default, the
+ARC may grow to 498.3 GiB of the host's 499.3 GiB. On 2026-11-30 it held 434 GiB while processes
+used about 21 GiB. The kernel counts the ARC as used memory, so `MemAvailable` fell low enough to
+fire the critical "Appliance host memory low" alert, though ZFS gives the ARC back under memory
+pressure down to its floor, `c_min`, 15.6 GiB here. The ARC is capped at 380 GiB, and the alert in
+infra-central counts the ARC above its floor as available.
+
+The cap is what the host's RAM leaves after everything else, measured on 2026-11-30:
+
+| Use | GiB | Source |
+|---|---|---|
+| Containers with a memory limit: Ingot 16, Piri 32, Postgres 4, OpenBao 0.5 | 52.5 | their `mem_limit` |
+| Containers without one: Caddy, the import service, Alloy | 7 | 3.3 measured, doubled |
+| Kernel memory outside the ARC | 11.5 | measured |
+| Processes outside containers | 0.5 | 0.2 measured |
+| `arc_sys_free`, the memory ZFS keeps free for the rest of the system | 16.3 | measured |
+| Room to grow | 32 | the Piri's limit |
+| Total | 119.8 | |
+
+499.3 − 119.8 is 379.5 GiB, rounded to 380 GiB. A container limit raised past the 32 GiB of room,
+or a new container, means lowering the cap.
+
+The smaller ARC costs little. Over five minutes on 2026-11-30 it served 389,089 demand reads with
+a 100.0% hit ratio. Its `mfu_ghost` list, the 65 GiB it had evicted most recently, was asked for 39
+times in those five minutes. The cap takes 54 GiB off the 434 GiB the ARC held, less than that
+cold 65 GiB.
+
+`scripts/host/bootstrap-prod-us-east-2.sh` writes the cap to `/etc/modprobe.d/zfs.conf` as
+`options zfs zfs_arc_max=408021893120` (380 × 2^30 bytes), which the `zfs` module reads when it
+loads at boot. On a running host, as root, the first command lowers the ceiling at once, and ZFS
+evicts down to it; the second keeps it across reboots:
+
+```sh
+echo $((380 * 2**30)) > /sys/module/zfs/parameters/zfs_arc_max
+echo "options zfs zfs_arc_max=$((380 * 2**30))" > /etc/modprobe.d/zfs.conf
+```
+
+This assumes the `zfs` module loads from the OS disk at boot. If
+`lsinitramfs /boot/initrd.img-$(uname -r) | grep zfs.ko` lists it, the initramfs loads it first,
+and `update-initramfs -u` puts the new `zfs.conf` there as well. After the next reboot,
+`cat /sys/module/zfs/parameters/zfs_arc_max` prints 408021893120.
+
 ## Encryption
 
 The whole pool is encrypted with ZFS native encryption (`aes-256-gcm`), set on the pool's root
@@ -151,7 +195,8 @@ unmounted, that has `canmount` set to anything but `on` and so would stay unmoun
 or that has an encryption root other than the pool, which the key unit would not unlock, is reported
 and left alone. So is a quota or reservation on the pool's root dataset or on a dataset above the
 six: a quota there caps them all together, and a reservation takes space they were promised. So is an existing `/etc/docker/daemon.json` that differs from the log
-rotation bootstrap would write. A smaller quota on a dataset that holds data, or a Docker restart
+rotation bootstrap would write, and an existing `/etc/modprobe.d/zfs.conf` that differs from the
+ARC cap. A smaller quota on a dataset that holds data, or a Docker restart
 under running containers, is not a change to apply unattended. A second run changes nothing.
 
 ## Platform services

@@ -43,6 +43,8 @@ EXPECT_PIRI_QUOTA=$((50 * GIB))
 EXPECT_SEGMENTS_QUOTA=$((POOL_SIZE * 5 / 100 / MIB * MIB))
 EXPECT_BLOBS_QUOTA=$((POOL_SIZE * 50 / 100 / MIB * MIB))
 EXPECT_BLOB_BUDGET=$((EXPECT_BLOBS_QUOTA * 80 / 100))
+# 380 GiB, written out so that a change to the script's arithmetic shows.
+EXPECT_ZFS_CONF='options zfs zfs_arc_max=408021893120'
 
 failures=0
 current=""
@@ -822,6 +824,8 @@ check "creates the filone network" called '^docker network create --subnet 172\.
 check "writes node.conf for prod/us-east-2" grep -qx 'FILONE_NODE=prod/us-east-2' "$ROOT/etc/fil-one/node.conf"
 check "node.conf tracks main" grep -qx 'FILONE_GIT_REF=main' "$ROOT/etc/fil-one/node.conf"
 check "node.conf names the checkout" grep -qx 'FILONE_CHECKOUT=/opt/fil-one/infra-nodes' "$ROOT/etc/fil-one/node.conf"
+check "caps the ARC from the next boot" grep -qx "$EXPECT_ZFS_CONF" "$ROOT/etc/modprobe.d/zfs.conf"
+check "leaves the running ARC alone" not_called '/sys/module/zfs'
 check "writes the tmpfiles.d entries" grep -qx 'd /run/fil-one/secrets 0700 root root -' "$ROOT/etc/tmpfiles.d/filone.conf"
 check "creates the secrets tmpfs directory" test -d "$ROOT/run/fil-one/secrets"
 check "installs the systemd units" test -f "$ROOT/etc/systemd/system/filone-reconcile.timer"
@@ -861,6 +865,21 @@ check "leaves daemon.json as it was" \
   grep -qx '{"data-root": "/srv/docker", "iptables": false}' "$ROOT/etc/docker/daemon.json"
 check "changes nothing" not_called "$CHANGES"
 check "calls ufw only to read its status" only_ufw_status
+
+# --- The ZFS ARC cap ---------------------------------------------------------
+
+new_case "zfs.conf already holds the cap"
+mkdir -p "$ROOT/etc/modprobe.d"
+printf '%s\n' "$EXPECT_ZFS_CONF" >"$ROOT/etc/modprobe.d/zfs.conf"
+expect_success
+check "leaves zfs.conf as it was" not_called '^install -m .* /etc/modprobe\.d/zfs\.conf$'
+
+new_case "zfs.conf with other options"
+mkdir -p "$ROOT/etc/modprobe.d"
+printf 'options zfs zfs_arc_max=17179869184\n' >"$ROOT/etc/modprobe.d/zfs.conf"
+ROOT_BEFORE="$(root_tree)"
+expect_check_failure "zfs arc cap"
+check "shows how the file differs" said '+options zfs zfs_arc_max=408021893120'
 
 # --- Datasets ----------------------------------------------------------------
 
