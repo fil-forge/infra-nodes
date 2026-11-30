@@ -32,7 +32,7 @@ x-piri-base: &piri-base
     # existing config served. Set PIRI_INIT_TIMEOUT in node.env to change it.
     PIRI_INIT_TIMEOUT: ${PIRI_INIT_TIMEOUT:-300}
     # Go runtime profiles, served inside each Piri's container only and
-    # fetched with `docker exec`; see "Piri uses too much memory" in
+    # fetched with `docker exec`; see "Piri or Ingot uses too much memory" in
     # docs/RUNBOOK.md. Serve reads it and init does not, so a change does not
     # re-run init. A Piri image older than fil-forge/piri#266 ignores it.
     PIRI_SERVER_PPROF_ADDRESS: 127.0.0.1:6060
@@ -190,6 +190,11 @@ services:
       # Piri sets the same attribute from its base config's [telemetry]
       # environment, so one TraceQL filter tells the stages apart for both.
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${STAGE}
+      # Go runtime profiles, served inside the container only and fetched with
+      # `docker exec`; see "Piri or Ingot uses too much memory" in
+      # docs/RUNBOOK.md. An Ingot image older than fil-forge/ingot#453 ignores
+      # it.
+      INGOT_PPROF_ADDR: 127.0.0.1:6060
     ports: ["127.0.0.1:15200:9000"]
     volumes:
       # Same tmpfs, same create_host_path reason, as Piri's mounts above.
