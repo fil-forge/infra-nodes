@@ -2238,8 +2238,29 @@ gives up on a batch, and its blobs wait until it is freed.
    advanced](#piris-proving-period-has-not-advanced): an empty one fails every AddRoots
    transaction.
    - **It holds little or no FIL:** fund it as that step describes, then go to step 5.
-   - **It holds FIL:** record the last AddRoots error from step 2 on the incident and post it in
-     `#filone-eng` on Slack. Go to step 5 once the error is understood and fixed, or straight away
+   - **The error contains `revert reason=[0x8dcd0606`:** the payer's lockup allowance for the
+     warm storage contract is used up (`OperatorLockupAllowanceExceeded(allowed, attemptedUsage)` in
+     Filecoin Pay). It hits every Piri on the node at once, because they share one payer. Each
+     AddRoots fee is deducted from the allowance as well as from the payer's funds, so the
+     allowance drains with use even when the payer holds plenty of USDFC. Read the approval from
+     any machine with `cast`, using the node's `node.env` values:
+
+     ```sh
+     cast call "$FILECOIN_PAY_ADDRESS" \
+       "operatorApprovals(address,address,address)(bool,uint256,uint256,uint256,uint256,uint256)" \
+       "$USDFC_TOKEN_ADDRESS" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
+       --rpc-url https://api.calibration.node.glif.io/rpc/v1
+     ```
+
+     The third and fifth values are the lockup allowance and its usage, in USDFC with 18
+     decimals. An AddRoots that tops up a data set's reserve adds about 0.5 USDFC of usage, so
+     allow at least 0.5 per Piri above the usage, plus room for fees. The payer wallet lives in
+     infra-central: ask whoever runs it to raise the allowance with `make fund-payer
+     FUND_ARGS="--lockup-allowance <USDFC>"` for the node's stage, and to check that the dry run
+     names this node's `PAYER_ADDRESS`. Without the flag it sets the allowance to 3 USDFC, which
+     may be lower than the usage. Once the new allowance shows in the call above, go to step 5.
+   - **It holds FIL and the error is something else:** record the last AddRoots error from step 2
+     on the incident and post it in `#filone-eng` on Slack. Go to step 5 once the error is understood and fixed, or straight away
      if the logs showed no error, since the batch may have failed on something that has passed.
 4. AddRoots sends at most 10 aggregates per transaction, three transactions at a time, so a Piri
    folding more than about 30 aggregates every 5 minutes falls behind. The node can't change this.
