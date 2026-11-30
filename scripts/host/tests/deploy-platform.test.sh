@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Tests for how scripts/host/deploy-platform.sh applies a change to Alloy, run
+# from any machine with bash 4 or later:
+#
+#   scripts/host/tests/deploy-platform.test.sh
+#
+# Covers a change to Alloy's config file alone, which is reloaded into the
+# running Alloy with no gate, no stopped apps and no recreate; a change to
+# Alloy's definition, which still recreates it behind the gate with the apps
+# stopped; and a reload Alloy refuses, which fails the deploy after the rest of
+# the platform has deployed, without recording Alloy's hash.
+#
+# deploy-platform.sh runs from a copy in a temporary directory, next to a stub
+# lib.sh that answers for OpenBao, compose and Docker, and a stub pdp-gate.sh.
+# Each case sets which services changed, whether Alloy's change is to its
+# config file alone, and whether Alloy refuses the reload. Every compose up,
+# gate, app stop and start, reload, hash record and stamp is appended to
+# $STUB_STATE/calls.
+set -euo pipefail
+
+# deploy-platform.sh uses associative arrays, which the bash 3.2 macOS ships
+# lacks. CI runs this on Linux.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+  echo "SKIPPED: deploy-platform.sh needs bash 4 or later; this is bash $BASH_VERSION"
+  exit 0
+fi
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SCRIPTS="$(cd "$HERE/.." && pwd)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/deploy-platform-test.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+failures=0
+current=""
+
+pass() { printf '  ok   %s\n' "$current: $1"; }
+flunk() {
+  printf '  FAIL %s\n' "$current: $1"
+  failures=$((failures + 1))
+}
+check() { # check <description> <command...>
+  local description="$1"
+  shift
+  if "$@"; then pass "$description"; else flunk "$description"; fi
+}
+
+# --- Stubs -------------------------------------------------------------------
+
+HOST="$WORK/host"
+mkdir -p "$HOST"
+cp "$SCRIPTS/deploy-platform.sh" "$HOST/"
+
+# STUB_CHANGED lists the platform services whose hash differs from the
+# recorded one. STUB_ALLOY_CONFIG_ONLY and STUB_RELOAD_FAILS are 1 or 0.
+cat >"$HOST/lib.sh" <<'STUB'
+die() { echo "DIE: $*" >&2; exit 1; }
+listed() { [[ " $1 " == *" $2 "* ]]; }
+filone_init() {
+  FILONE_NODE=test FILONE_NODE_DIR="$STUB_STATE" FILONE_SECRETS_DIR="$STUB_STATE"
+  FILONE_STATE_DIR="$STUB_STATE"
+}
+take_deploy_lock() { :; }
+node_ships_telemetry() { :; }
+require_configured() { :; }
+create_volume_dirs() { :; }
+write_openbao_env() { :; }
+bao_is_unsealed() { :; }
+renew_bao_token() { :; }
+renew_ingot_regionkey_token() { :; }
+bao_get() { echo value; }
+render_template() { return 1; }
+mark() {
+  local -n flag="$1"
+  shift
+  if "$@"; then flag=1; fi
+}
+compose_platform() {
+  case "$1" in
+    config) [ "$2" = --services ] && printf '%s\n' openbao postgres caddy alloy ;;
+    up) echo "$*" >>"$STUB_STATE/calls" ;;
+  esac
+}
+image_differs() { return 1; }
+compose_config_hash() { echo "hash-$2${3:+-$3}"; }
+config_changed() { listed "$STUB_CHANGED" "${1#platform-}"; }
+caddy_only_caddyfile_changed() { return 1; }
+reload_caddy() { echo "reload caddy" >>"$STUB_STATE/calls"; }
+alloy_only_config_changed() { [ "$STUB_ALLOY_CONFIG_ONLY" -eq 1 ]; }
+reload_alloy() {
+  echo "reload alloy" >>"$STUB_STATE/calls"
+  if [ "$STUB_RELOAD_FAILS" -eq 1 ]; then
+    echo 'ERROR: Alloy did not load the new config: unrecognized block name "bogus"' >&2
+    return 1
+  fi
+}
+piri_containers() { printf '%s\n' filone-piri-0; }
+stop_apps() {
+  echo "stop apps" >>"$STUB_STATE/calls"
+  FILONE_STOPPED_APPS="filone-piri-0 filone-ingot"
+}
+start_apps() { echo "start apps" >>"$STUB_STATE/calls"; }
+wait_healthy() { :; }
+config_hash_record() { echo "record $1 $2" >>"$STUB_STATE/calls"; }
+stamp_deploy_success() { echo "stamp $1" >>"$STUB_STATE/calls"; }
+request_openbao_snapshot() { :; }
+STUB
+
+cat >"$HOST/pdp-gate.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "gate $*" >>"$STUB_STATE/calls"
+STUB
+chmod +x "$HOST"/*.sh
+
+# --- Cases -------------------------------------------------------------------
+
+case_count=0
+# deploy <description> <changed> <alloy config only> <reload fails>
+deploy() {
+  current="$1"
+  case_count=$((case_count + 1))
+  STUB_STATE="$WORK/case$case_count"
+  mkdir -p "$STUB_STATE"
+  : >"$STUB_STATE/calls"
+  export STUB_STATE STUB_CHANGED="$2" STUB_ALLOY_CONFIG_ONLY="$3" STUB_RELOAD_FAILS="$4"
+  status=0
+  bash "$HOST/deploy-platform.sh" >"$STUB_STATE/output" 2>&1 || status=$?
+}
+called() { grep -qxE "$1" "$STUB_STATE/calls"; }
+not_called() { ! called "$1"; }
+said() { grep -qF -- "$1" "$STUB_STATE/output"; }
+
+deploy "only Alloy's config file changed" alloy 1 0
+check "reloads Alloy" called "reload alloy"
+check "takes no gate" not_called "gate .*"
+check "stops no app" not_called "stop apps"
+check "recreates nothing" not_called "up -d --force-recreate.*"
+check "records Alloy's hash" called "record platform-alloy hash-alloy"
+check "records Alloy's definition" called "record platform-alloy-definition hash-alloy-definition"
+check "stamps success" called "stamp platform"
+check "succeeds" test "$status" -eq 0
+
+deploy "Alloy's definition changed" alloy 0 0
+check "does not reload Alloy" not_called "reload alloy"
+check "takes the gate" called "gate piri-0"
+check "stops the apps" called "stop apps"
+check "recreates Alloy" called "up -d --force-recreate alloy"
+check "starts the apps again" called "start apps"
+check "records Alloy's hash" called "record platform-alloy hash-alloy"
+check "succeeds" test "$status" -eq 0
+
+deploy "Alloy refuses its new config, Postgres also changed" "alloy postgres" 1 1
+check "tries the reload" called "reload alloy"
+check "does not recreate Alloy" not_called "up -d --force-recreate.*alloy.*"
+check "still recreates Postgres" called "up -d --force-recreate postgres"
+check "records Postgres's hash" called "record platform-postgres hash-postgres"
+check "does not record Alloy's hash" not_called "record platform-alloy .*"
+check "does not record Alloy's definition" not_called "record platform-alloy-definition .*"
+check "stamps no success" not_called "stamp platform"
+check "fails" test "$status" -ne 0
+check "passes on Alloy's error" said 'unrecognized block name "bogus"'
+
+echo
+if [ "$failures" -gt 0 ]; then
+  echo "$failures failure(s)"
+  exit 1
+fi
+echo "all passed"

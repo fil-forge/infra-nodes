@@ -1409,6 +1409,38 @@ under `/opt` and one whose checkout is under `/root`.
 the install — only key generation uses these tools — so the new binary lands when the script runs,
 not when the commit merges.
 
+**Change a platform config file.** The platform deploy recreates a changed platform service only
+after `pdp-gate.sh` finds a safe window for every Piri, and it stops Piri and Ingot until the
+platform is back. Two changes skip both and stop nothing:
+
+- A change to Caddy's `Caddyfile` alone is loaded into the running Caddy with `caddy reload`.
+- A change to Alloy's `config.alloy` alone is loaded into the running Alloy through its
+  `/-/reload` endpoint. Alloy reads the file from its bind-mounted `config/alloy` directory, which
+  shows it the checkout's new file.
+
+Any other change to either service, such as an image, an environment variable, a mount or a flag,
+recreates it like any other platform service.
+
+Alloy checks a config before it loads it. A config it refuses leaves the old one running and fails
+the platform deploy with Alloy's error, after the rest of the platform has deployed. The deploy
+records no hash for Alloy, so every reconcile pass tries the reload again until a fixed config
+merges. Until then the `reconcile` deploy stamp goes stale and its alert fires. Alloy also logs `failed to reload config`. Check a config before merging it:
+
+```sh
+docker run --rm -v "$PWD/nodes/prod/us-east-2/platform/config/alloy:/etc/alloy:ro" \
+  grafana/alloy:v1.18.1 validate /etc/alloy/config.alloy
+```
+
+A reload does not relabel the container logs Alloy is already tailing: on Alloy v1.17
+`loki.source.docker` kept each tailer, and its labels, across a reload, and the changelog up to the
+v1.18.1 these nodes run lists no fix. After a change to the labels on Docker log streams,
+restart Alloy once the reload has landed. Piri and Ingot do not depend on Alloy, so nothing else
+needs to stop:
+
+```sh
+sudo docker restart filone-platform-alloy-1
+```
+
 **Rotate a secret.** Write the new value into OpenBao, then run `deploy-platform.sh` or
 `deploy-apps.sh`. Rendering compares by content, so only the services whose files changed restart.
 
@@ -2238,9 +2270,39 @@ gives up on a batch, and its blobs wait until it is freed.
    advanced](#piris-proving-period-has-not-advanced): an empty one fails every AddRoots
    transaction.
    - **It holds little or no FIL:** fund it as that step describes, then go to step 5.
-   - **It holds FIL:** record the last AddRoots error from step 2 on the incident and post it in
-     `#filone-eng` on Slack. Go to step 5 once the error is understood and fixed, or straight away
-     if the logs showed no error, since the batch may have failed on something that has passed.
+   - **The error contains `revert reason=[0x8dcd0606`:** the payer's lockup allowance for the
+     warm storage contract is used up (`OperatorLockupAllowanceExceeded(allowed, attemptedUsage)` in
+     Filecoin Pay). It hits every Piri on the node at once, because they share one payer. Each
+     AddRoots fee is deducted from the allowance as well as from the payer's funds, so the
+     allowance drains with use even when the payer holds plenty of USDFC. Read the approval from
+     an infra-nodes checkout on any machine with `cast`, setting `node` to the node's directory
+     under `nodes/`, for example `staging/eu-central-3`:
+
+     ```sh
+     node=staging/eu-central-3
+     set -a; . "nodes/${node:?}/node.env"; set +a
+     cast call "$FILECOIN_PAY_ADDRESS" \
+       "operatorApprovals(address,address,address)(bool,uint256,uint256,uint256,uint256,uint256)" \
+       "$USDFC_TOKEN_ADDRESS" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
+       --rpc-url https://api.calibration.node.glif.io/rpc/v1
+     ```
+
+     The third and fifth values are the lockup allowance and its usage, in USDFC with 18
+     decimals. An AddRoots that tops up a data set's reserve adds about 0.5 USDFC of usage, so
+     allow at least 0.5 per Piri above the usage, plus room for fees. The payer wallet lives in
+     infra-central: ask whoever runs it to raise the allowance there, with the node's stage in
+     `STAGE` (`staging` for `staging/eu-central-3`):
+
+     ```sh
+     make fund-payer STAGE=staging FUND_ARGS="--lockup-allowance <USDFC>"
+     ```
+
+     Its dry run must name this node's `PAYER_ADDRESS`, or `STAGE` names the wrong stage. Without
+     `--lockup-allowance` it sets the allowance to 3 USDFC, which may be lower than the usage. Once the new allowance shows in the call above, go to step 5.
+   - **It holds FIL and the error is something else:** record the last AddRoots error from step 2
+     on the incident and post it in `#filone-eng` on Slack. Go to step 5 once the error is
+     understood and fixed, or straight away if the logs showed no error, since the batch may have
+     failed on something that has passed.
 4. AddRoots sends at most 10 aggregates per transaction, three transactions at a time, so a Piri
    folding more than about 30 aggregates every 5 minutes falls behind. The node can't change this.
    Post the alert and the logs' rate of confirmed transactions in `#filone-eng`; the fix is a larger
