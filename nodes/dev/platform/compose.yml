@@ -211,7 +211,10 @@ services:
       # variable or a quick Explore query.
       - APPLIANCE_LABEL=${STAGE}-${REGION_LABEL}
     volumes:
-      - ./config/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # The directory, not the file: the checkout replaces config.alloy on every
+      # change, and a single-file mount would keep showing Alloy the old one,
+      # so the in-place reload in deploy-platform.sh would load stale config.
+      - ./config/alloy:/etc/alloy:ro
       # Read-only, all three. Alloy discovers containers and reads their logs
       # through the socket, and needs the machine id to join journal entries to
       # a host.
