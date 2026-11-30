@@ -21,9 +21,9 @@
 # docs/decisions/2026-11-prod-us-east-2.md records. Section 1 checks
 # all of that, and everything the later sections would refuse, before
 # anything changes; a failed check stops the run and names itself. Section 2
-# creates the node's datasets, section 3 sets Docker's log rotation, and
-# section 4 does what the staging bootstrap does for FilOne's own paths,
-# network, node.conf and units.
+# creates the node's datasets, section 3 sets Docker's log rotation, section 4
+# caps the ZFS ARC from the next boot on, and section 5 does what the staging
+# bootstrap does for FilOne's own paths, network, node.conf and units.
 #
 # It never adds, removes or reorders a firewall rule. The host has no
 # out-of-band console, so a lost SSH rule leaves a provider ticket as the only
@@ -51,6 +51,7 @@ KEY_UNIT=zfs-load-key-data.service
 DOCKER_DROPIN=/etc/systemd/system/docker.service.d/10-zfs-mounted.conf
 KEY_UNIT_FILE=/etc/systemd/system/$KEY_UNIT
 DAEMON_JSON=/etc/docker/daemon.json
+ZFS_MODPROBE_CONF=/etc/modprobe.d/zfs.conf
 STAMP=/etc/fil-one/bootstrap-complete
 # The same fixed subnet as staging. Nothing on this host filters by it today;
 # it is fixed so that a later rule can.
@@ -58,6 +59,9 @@ FILONE_SUBNET=172.18.0.0/16
 
 MIB=1048576
 GIB=$((1024 * MIB))
+# The ZFS ARC's ceiling, sized in docs/decisions/2026-11-prod-us-east-2.md
+# from the memory everything else on the host needs.
+ARC_MAX=$((380 * GIB))
 
 fail() { die "check '$1' failed: $2"; }
 
@@ -131,6 +135,13 @@ daemon_json() {
   }
 }
 JSON
+}
+
+# The ARC cap: the zfs module reads it when it loads, at boot. The file holds
+# this one line, exactly what the runbook's hand-run command writes, so a run
+# after that command finds it the same.
+zfs_modprobe_conf() {
+  echo "options zfs zfs_arc_max=$ARC_MAX"
 }
 
 # The key unit, as docs/decisions/2026-11-prod-us-east-2.md gives it: it loads
@@ -429,6 +440,14 @@ case "$daemon_json_state" in
     ;;
 esac
 
+# zfs.conf is written only where none exists. A file someone else wrote may
+# hold other zfs module options, so a different one is shown and left alone.
+zfs_conf_state="$(zfs_modprobe_conf | compare_file "$ZFS_MODPROBE_CONF")"
+if [ "$zfs_conf_state" = differs ]; then
+  zfs_modprobe_conf | diff -u "$ZFS_MODPROBE_CONF" - >&2 || true
+  fail "zfs arc cap" "$ZFS_MODPROBE_CONF differs from the ARC cap above. Move any other zfs options to a file of their own under /etc/modprobe.d, leave only the line above in it, then run this again"
+fi
+
 # The datasets, and the one property each sets. Following the appliance layout
 # RFC's fast pool: control state is reserved or capped, Ingot's two are capped.
 #
@@ -556,7 +575,28 @@ if [ "$daemon_json_state" = absent ]; then
   docker info >/dev/null || fail "docker restart" "Docker did not come back after the restart"
 fi
 
-# --- 4. FilOne's paths, network, node.conf and units -------------------------
+# --- 4. The ZFS ARC cap ------------------------------------------------------
+
+# Applies from the next time the zfs module loads. The running ARC keeps its
+# ceiling until then; docs/decisions/2026-11-prod-us-east-2.md gives the
+# command that lowers it on a live host. An initramfs that holds the module
+# loads it before the root filesystem, with the copy of zfs.conf it was built
+# with, so it is built again, for every installed kernel: a kernel update
+# waiting for a reboot boots from its own initramfs.
+if [ "$zfs_conf_state" = absent ]; then
+  install -d -m 0755 /etc/modprobe.d
+  zfs_modprobe_conf | install_if_changed "$ZFS_MODPROBE_CONF"
+  initramfs="/boot/initrd.img-$(uname -r)"
+  initramfs_files="$(lsinitramfs "$initramfs")" ||
+    fail "zfs arc cap" "cannot list $initramfs. If it holds zfs.ko, run 'update-initramfs -u -k all', or the cap will not apply at boot"
+  if grep -q '/zfs\.ko' <<<"$initramfs_files"; then
+    echo "  updating the initramfs, which holds the zfs module"
+    update-initramfs -u -k all ||
+      fail "zfs arc cap" "update-initramfs failed. Run 'update-initramfs -u -k all' by hand, or the cap will not apply at boot"
+  fi
+fi
+
+# --- 5. FilOne's paths, network, node.conf and units -------------------------
 
 install -d -m 0700 /run/fil-one /run/fil-one/secrets /run/fil-one/bao
 install -d -m 0755 /etc/fil-one /etc/tmpfiles.d

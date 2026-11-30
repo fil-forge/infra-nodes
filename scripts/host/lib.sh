@@ -553,7 +553,8 @@ mark() {
 # applied.
 #
 # Only bind sources under the node directory are read. That is where the
-# committed files live. The rendered secrets on the tmpfs are already covered by
+# committed files live. A bind-mounted directory, such as Alloy's config
+# directory, counts with every file under it. The rendered secrets on the tmpfs are already covered by
 # what render_template and write_secret_file return, and the data volumes are
 # not configuration.
 #
@@ -602,10 +603,18 @@ for name in sorted(services) if os.environ["FILONE_HASH_SCOPE"] != "definition" 
         if not source:
             continue
         resolved = os.path.realpath(source)
-        if not resolved.startswith(root) or not os.path.isfile(resolved):
+        if not resolved.startswith(root):
             continue
-        with open(resolved, "rb") as handle:
-            mounted[resolved] = hashlib.sha256(handle.read()).hexdigest()
+        if os.path.isdir(resolved):
+            files = sorted(os.path.join(directory, file)
+                           for directory, _, names in os.walk(resolved) for file in names)
+        else:
+            files = [resolved]
+        for path in files:
+            if not os.path.isfile(path):
+                continue
+            with open(path, "rb") as handle:
+                mounted[path] = hashlib.sha256(handle.read()).hexdigest()
 
 payload = {"config": config, "mounted": mounted}
 print(hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest())
@@ -687,6 +696,60 @@ reload_caddy() {
     'cat >/tmp/Caddyfile && caddy reload --config /tmp/Caddyfile --adapter caddyfile' \
     <"$FILONE_NODE_DIR/platform/config/caddy/Caddyfile" ||
     die "Caddy refused the new Caddyfile and kept serving the old one"
+}
+
+# --- Alloy -----------------------------------------------------------------
+
+# Where the checkout keeps the platform Alloy's config, and where the container
+# reads it. compose.yml mounts the directory rather than the file: a single-file
+# bind mount keeps the file the container started with after the checkout
+# replaces it, so a reload would read the old config.
+ALLOY_CONFIG_PATH=platform/config/alloy/config.alloy
+ALLOY_CONTAINER_CONFIG=/etc/alloy/config.alloy
+
+# Whether the platform's Alloy changed in its config file alone: same image,
+# same definition as the last deploy recorded under platform-alloy-definition,
+# and a running container that already sees the checkout's file. Such a change
+# is applied by reload_alloy without a restart. A stopped Alloy, one that has
+# never recorded a definition, and one still on a single-file mount that shows
+# it the old file all need the recreate.
+alloy_only_config_changed() {
+  local container
+  container="$(compose_platform ps -q alloy)"
+  [ -n "$container" ] &&
+    ! image_differs compose_platform alloy &&
+    ! config_changed platform-alloy-definition "$(compose_config_hash compose_platform alloy definition)" &&
+    docker exec "$container" cat "$ALLOY_CONTAINER_CONFIG" 2>/dev/null |
+    cmp -s - "$FILONE_NODE_DIR/$ALLOY_CONFIG_PATH"
+}
+
+# Ask the running Alloy to load its config file again, through its
+# /-/reload endpoint. Alloy validates the new config first and keeps running
+# the old one when it does not load. The image has no HTTP client, so the
+# request goes through bash's /dev/tcp inside the container.
+#
+# Returns non-zero, after printing Alloy's answer, for anything but HTTP 200:
+# a refused config, a refused connection, or no answer within a minute.
+reload_alloy() {
+  local container response status_line
+  container="$(compose_platform ps -q alloy)"
+  if [ -z "$container" ]; then
+    echo "ERROR: Alloy is not running, so there is nothing to reload" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2016 # expanded by bash inside the container
+  response="$(docker exec "$container" timeout 60 bash -c '
+    exec 3<>/dev/tcp/127.0.0.1/12345 || exit 1
+    printf "POST /-/reload HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n" >&3
+    cat <&3' 2>&1)" || true
+  status_line="${response%%$'\n'*}"
+  if [[ "$status_line" =~ ^HTTP/1\.[01]\ 200 ]]; then
+    return 0
+  fi
+  echo "ERROR: Alloy did not load the new config and keeps running the old one." >&2
+  echo "       Its answer to POST /-/reload:" >&2
+  printf '%s\n' "${response:-<none>}" | tr -d '\r' | sed 's/^/       /' >&2
+  return 1
 }
 
 # --- Piri ------------------------------------------------------------------

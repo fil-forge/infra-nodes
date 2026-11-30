@@ -404,7 +404,11 @@ Route that scrape through a `prometheus.relabel` component that sets
 `service_name="appliance-staging-eu-central-3-host"`, `node`, `region` and
 `instance="staging/eu-central-3"` on every series, as `nodes/dev/platform/config/alloy/config.alloy`
 does for dev. Route the cAdvisor scrape through a `prometheus.relabel` component
-with the rules above; on cAdvisor series the Compose labels arrive as
+with the rules above except the Piri one, so each Piri keeps its own
+`service_name` (`appliance-staging-eu-central-3-piri-0`), which is what the host
+ships today. infra-central's container alerts group by `service_name`, and a
+shared `-piri` would keep them quiet while one Piri was down and another ran.
+On cAdvisor series the Compose labels arrive as
 `container_label_com_docker_compose_project` and
 `container_label_com_docker_compose_service`.
 
@@ -909,10 +913,10 @@ checkout is not on the pool.
 Bootstrap first checks the pool, its encryption, that the key file unlocks it, the key unit, that
 the Docker drop-in holds exactly what the storage record gives, Compose 2.40 or later, the
 UFW rule admitting port 22 from `JUMP_HOST_ADDRESS`, the `filone` network's subnet if it exists,
-`/etc/docker/daemon.json`, and any datasets already under `data/fil-one`. It stops on the first
-check that fails, names it, and changes nothing. It never changes a firewall rule. The SSH rule
-counts only when it names no interface and no destination address, since a scoped rule may not
-admit the address SSH arrives on. Existing
+`/etc/docker/daemon.json`, `/etc/modprobe.d/zfs.conf`, and any datasets already under
+`data/fil-one`. It stops on the first check that fails, names it, and changes nothing. It never
+changes a firewall rule. The SSH rule counts only when it names no interface and no destination
+address, since a scoped rule may not admit the address SSH arrives on. Existing
 datasets with other quotas, reservations or mount points, that are unmounted, that have `canmount`
 set to anything but `on`, or that have an encryption root other than the pool are all reported
 before it stops, and are left for you to change by hand. So is a quota or reservation on `data`,
@@ -931,7 +935,11 @@ On a node that takes backups, the OpenBao snapshot still uploads daily.
 It then creates the datasets under `data/fil-one` with their quotas and reservations and checks
 each is mounted where it belongs. It writes `/etc/docker/daemon.json` only when there is none, and
 restarts Docker for it only when no container runs; an existing file that differs is shown as a
-diff for you to merge. It creates the FilOne tmpfs paths, the `filone` network, `node.conf` and the
+diff for you to merge. It writes the ZFS ARC cap to `/etc/modprobe.d/zfs.conf` the same way,
+only when there is none, and builds the initramfs again when it holds the `zfs` module. The cap
+applies from the next boot; [the storage
+record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-380-gib) gives the commands for
+a running host. It creates the FilOne tmpfs paths, the `filone` network, `node.conf` and the
 systemd units. A second run changes nothing. It prints the `INGOT_LOCAL_BLOB_MAX_BYTES` value;
 commit it in `nodes/prod/us-east-2/node.env` before step 6. The file already holds the value the
 2026-11-20 run printed, and the object storage endpoint and path.
@@ -1409,6 +1417,38 @@ under `/opt` and one whose checkout is under `/root`.
 the install — only key generation uses these tools — so the new binary lands when the script runs,
 not when the commit merges.
 
+**Change a platform config file.** The platform deploy recreates a changed platform service only
+after `pdp-gate.sh` finds a safe window for every Piri, and it stops Piri and Ingot until the
+platform is back. Two changes skip both and stop nothing:
+
+- A change to Caddy's `Caddyfile` alone is loaded into the running Caddy with `caddy reload`.
+- A change to Alloy's `config.alloy` alone is loaded into the running Alloy through its
+  `/-/reload` endpoint. Alloy reads the file from its bind-mounted `config/alloy` directory, which
+  shows it the checkout's new file.
+
+Any other change to either service, such as an image, an environment variable, a mount or a flag,
+recreates it like any other platform service.
+
+Alloy checks a config before it loads it. A config it refuses leaves the old one running and fails
+the platform deploy with Alloy's error, after the rest of the platform has deployed. The deploy
+records no hash for Alloy, so every reconcile pass tries the reload again until a fixed config
+merges. Until then the `reconcile` deploy stamp goes stale and its alert fires. Alloy also logs `failed to reload config`. Check a config before merging it:
+
+```sh
+docker run --rm -v "$PWD/nodes/prod/us-east-2/platform/config/alloy:/etc/alloy:ro" \
+  grafana/alloy:v1.18.1 validate /etc/alloy/config.alloy
+```
+
+A reload does not relabel the container logs Alloy is already tailing: on Alloy v1.17
+`loki.source.docker` kept each tailer, and its labels, across a reload, and the changelog up to the
+v1.18.1 these nodes run lists no fix. After a change to the labels on Docker log streams,
+restart Alloy once the reload has landed. Piri and Ingot do not depend on Alloy, so nothing else
+needs to stop:
+
+```sh
+sudo docker restart filone-platform-alloy-1
+```
+
 **Rotate a secret.** Write the new value into OpenBao, then run `deploy-platform.sh` or
 `deploy-apps.sh`. Rendering compares by content, so only the services whose files changed restart.
 
@@ -1568,10 +1608,10 @@ share one `service_name`; add `instance="dev/piri-1"` to read one of them.
 
 Host metrics sit in the Prometheus datasource under the same `appliance`, `node` and `region` labels, with
 `service_name="appliance-<stage>-<region>-host"` and `instance` set to the node name, so
-`node_filesystem_avail_bytes{node="dev"}` is the dev appliance's free space. On dev the series
-come from the Alloy container's node exporter; on staging they come from the host's own exporter
-and cAdvisor, so container metrics such as `container_memory_working_set_bytes` exist for staging
-only. Caddy's request metrics ship from both nodes under `service_name="appliance-<stage>-<region>-caddy"`
+`node_filesystem_avail_bytes{node="dev"}` is the dev appliance's free space. On dev and
+prod/us-east-2 the series come from the Alloy container's node exporter; on staging they come from
+the host's own exporter and cAdvisor. Container metrics such as `container_memory_working_set_bytes`
+exist for staging, and for prod/us-east-2 from the cAdvisor in its Alloy container, but not for dev. Caddy's request metrics ship from both nodes under `service_name="appliance-<stage>-<region>-caddy"`
 and `job="caddy"`; [observability.md](observability.md#caddy-requests) has the 5xx queries.
 
 **Add a Piri to a running node.** The node and central keep running: no reset, no restart of the
