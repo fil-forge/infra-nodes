@@ -21,15 +21,21 @@ OpenBao snapshot units, since the rest of that host's journal is not the applian
 every minute, plus the deploy stamp the reconcile timer writes on every pass. Caddy's request
 metrics, also every minute: counts, durations and sizes per site, handler, method and status code,
 which is where the public error rate is read from. Staging also ships per-container CPU, memory,
-network and I/O from cAdvisor every fifteen seconds. Dev does not: the Alloy container has no cgroup
-mount, and container health there is read from the journal and the deploy stamp instead.
-Each staging container has a CPU and memory limit in its Compose file, which cAdvisor reports as
+network and I/O from cAdvisor every fifteen seconds. `prod/us-east-2` ships per-container metrics
+from a cAdvisor inside its Alloy container every minute, limited to CPU usage, memory working set,
+the CPU and memory limits and OOM kills; [Container metrics on
+prod/us-east-2](#container-metrics-on-produs-east-2) below says what that takes. Dev ships none:
+its Alloy container has no cgroup mount, and container health there is read from the journal and
+the deploy stamp instead.
+Each staging and prod container with a CPU and memory limit in its Compose file has it reported as
 `container_spec_memory_limit_bytes` and `container_spec_cpu_quota`; the capacity alerts read usage
 as a share of those.
 Piri's and Ingot's own application metrics, which each pushes over OTLP to Alloy: Piri every
 thirty seconds, Ingot every minute.
 Ingot's metrics arrive under `job="forge/ingot"`, among them `ingot_local_blobs_usage_bytes` and
 `ingot_local_blobs_budget_bytes`, which infra-central's "Ingot local disk over budget" alert reads.
+On `prod/us-east-2`, the import service also pushes its metrics over OTLP, every minute, under
+`job="forge/import-service"`; [The import service](#the-import-service) below lists them.
 On `prod/us-east-2`, whose state is on a ZFS mirror, the pool's state and what its last scrub found;
 [The ZFS pool](#the-zfs-pool) below says what arrives.
 
@@ -181,7 +187,8 @@ built on them works on one node only.
 
 ## Metrics
 
-Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` family on staging,
+Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` family on staging
+and prod,
 Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
 `openbao_snapshot_last_success_timestamp`, and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
 labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own series), and
@@ -212,10 +219,15 @@ Memory used, as a fraction, per node:
 1 - node_memory_MemAvailable_bytes{job="integrations/unix", node!=""} / node_memory_MemTotal_bytes
 ```
 
-Piri's working set on staging, from cAdvisor:
+On `container_*` series, `service_name` names the Compose service itself, so each Piri has its
+own, such as `appliance-staging-eu-central-3-piri-0`. Its logs and OTLP metrics share one `-piri`
+name instead. The container alerts group by `service_name`, so with a shared name they would stay
+quiet while one Piri was down and another still ran.
+
+The first Piri's working set on staging, from cAdvisor:
 
 ```promql
-container_memory_working_set_bytes{service_name="appliance-staging-eu-central-3-piri"}
+container_memory_working_set_bytes{service_name="appliance-staging-eu-central-3-piri-0"}
 ```
 
 Every FilOne container's CPU on staging, per service:
@@ -224,10 +236,85 @@ Every FilOne container's CPU on staging, per service:
 sum by (service_name) (rate(container_cpu_usage_seconds_total{node="staging/eu-central-3", service_name!=""}[5m]))
 ```
 
+Which container holds the memory on prod/us-east-2, largest first:
+
+```promql
+sort_desc(container_memory_working_set_bytes{service_name=~"appliance-prod-us-east-2-.*"})
+```
+
 cAdvisor also reports the host's other containers under `job="cadvisor"`. The `service_name`
 matcher keeps the appliance's ones. On staging, `appliance` alone is not that filter: it sits on
 the metrics writer, so the host's Lotus, Sophon and other series carry it too, and a query for the
 appliance's own metrics adds `service_name=~"appliance-.*"`.
+
+### Container metrics on prod/us-east-2
+
+Alloy's `prometheus.exporter.cadvisor` runs inside the Alloy container and is scraped every minute.
+It ships these series per Compose container, and drops the rest of cAdvisor's output, including
+disk, network and per-process series:
+
+| Metric                                   | Read by                                                    |
+| ---------------------------------------- | ---------------------------------------------------------- |
+| `container_cpu_usage_seconds_total`      | "Appliance container is not running", CPU capacity alert, forge-regions Containers panel |
+| `container_memory_working_set_bytes`     | Memory capacity alert                                       |
+| `container_spec_memory_limit_bytes`      | Memory capacity alert                                       |
+| `container_spec_cpu_quota`, `container_spec_cpu_period` | CPU capacity alert                           |
+| `container_oom_events_total`             | OOM kills of a process the container survives              |
+
+`container_start_time_seconds` is not shipped. The cAdvisor in Alloy v1.18.1 (0.54.1) reports
+Docker's creation time there, which a restart in place leaves unchanged; reporting the start time
+arrived in cAdvisor 0.57.0.
+
+The scrape's `up` goes on too, with `job="cadvisor"` and `instance="prod/us-east-2"`, for the
+alert on the cAdvisor scrape's health.
+
+cAdvisor needs three things from `compose.yml` that the rest of Alloy does not:
+
+- **`cgroup: host`** gives the container the host's cgroup namespace. In Docker's default private
+  namespace, `/sys/fs/cgroup` holds Alloy's own cgroup alone, and cAdvisor sees no other container.
+- **`/var/lib/docker` and `/run/containerd/containerd.sock`**, read-only, let cAdvisor find each
+  container's writable layer, which it does before it reports a container at all. Docker's overlay2
+  driver keeps that under `/var/lib/docker`; the containerd image store answers over the socket.
+  With neither, the only `container_*` series left is the root cgroup, which the relabel drops.
+- **`/dev/kmsg` and `CAP_SYSLOG`** let cAdvisor read OOM kills from the kernel log. Ubuntu sets
+  `kernel.dmesg_restrict`, so the device alone is not enough. Without them Alloy logs
+  `Could not configure a source for OOM detection` and `container_oom_events_total` stays at 0.
+
+`container_oom_events_total` counts a kill only while the container that took it keeps running,
+such as a Postgres backend killed under a Postgres that stays up. cAdvisor keeps the count on its
+record of the cgroup, and a container whose main process is killed restarts with a new cgroup, so
+that count is gone before the next scrape. The new cgroup starts its CPU counter from zero, so a
+restart in place, for an OOM kill or any other reason, shows as a reset of
+`container_cpu_usage_seconds_total`. A redeploy creates a new container and a new series instead,
+so it does not count:
+
+```promql
+resets(container_cpu_usage_seconds_total{service_name=~"appliance-prod-us-east-2-.*"}[1h]) > 0
+```
+
+The kernel's `Memory cgroup out of memory` line in the host journal says whether the restart was an
+OOM kill:
+
+```logql
+{service_name="appliance-prod-us-east-2-host", job="journal"} |= "out of memory"
+```
+
+The containerd socket, like the Docker socket Alloy already has, gives whoever controls the Alloy
+process control of the host's containers.
+
+On the host, the exporter's own output says whether containers are recognised. Alloy publishes no
+port, so read it through Caddy, which shares its network:
+
+```sh
+docker exec filone-platform-caddy-1 wget -qO- \
+  http://alloy:12345/api/v0/component/prometheus.exporter.cadvisor.containers/metrics \
+  | grep '^container_memory_working_set_bytes'
+```
+
+A series per container with `name="filone-..."` and a `container_label_com_docker_compose_service`
+label means cAdvisor works. Only `id="/"` means it did not recognise the containers: check
+`docker info --format '{{.Driver}}'` against the two mounts above and
+`docker logs filone-platform-alloy-1 2>&1 | grep -iE 'cadvisor|oom detection|factory'`.
 
 ### Caddy requests
 
@@ -414,6 +501,57 @@ imports.
 [Set up the import service](runbook/set-up-import-service.md) covers its settings, deploy and
 checks.
 
+The service also pushes its own metrics over OTLP to the node's Alloy, every minute, at the
+`OTEL_EXPORTER_OTLP_ENDPOINT` prod/us-east-2's `apps/compose.yml` sets. Compose names it
+`import-service` in the `forge` namespace, so the series arrive under `job="forge/import-service"`
+and `service_name="appliance-prod-us-east-2-import-service"`, the same `service_name` as its logs.
+They are the stage timings the capture clients send with their imports, the service's own imports
+and read-backs, and the read guard's per-node summaries. No account id is ever a label. In
+Prometheus the dots become underscores and the converter adds the unit and `_total` suffixes:
+`ist1.stage.bytes` arrives as `ist1_stage_bytes_total`.
+
+| Metric                                                  | Type    | Labels                                   | Meaning                                                                                                    |
+| ------------------------------------------------------- | ------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `ist1.stage.bytes`                                      | counter | `client`, `stage`, `node` (fetch only)   | Bytes a stage moved. `stage` is `fetch`, `build`, `upload`, `import` or `read-back`                        |
+| `ist1.stage.seconds`                                    | counter | `client`, `stage`, `node` (fetch only)   | Seconds the stage spent moving them. A stage's throughput is the rate of its bytes over its seconds' rate  |
+| `ist1.stage.packs`                                      | counter | `client`, `stage` (`upload`, `import`)   | Packs a client uploaded or the service imported                                                            |
+| `ist1.node.read.bytes`                                  | counter | `client`, `node`                         | Bytes the client's read guard saw a source node send                                                       |
+| `ist1.node.read.pauses`                                 | counter | `client`, `node`                         | Times the read guard paused a source node's stream                                                         |
+| `ist1.node.read.rate.mean`, `ist1.node.read.rate.peak`  | gauge   | `client`, `node`                         | A source node's mean and peak read rate, bytes per second, over the last summary's minute                  |
+| `ist1.node.load.peak`, `ist1.node.iowait.peak`          | gauge   | `client`, `node`                         | A source node's highest 1-minute load average and iowait percentage over the last summary's minute         |
+
+`client` is the capture client's certificate common name, and `node` the source node it read. A
+gauge is sent only after a summary sets it, so a node no client reads any more goes stale.
+
+Everything the service ships:
+
+```promql
+count by (__name__) ({job="forge/import-service"})
+```
+
+Each stage's throughput in bytes per second, per client:
+
+```promql
+sum by (client, stage) (rate(ist1_stage_bytes_total{job="forge/import-service"}[15m]))
+  / sum by (client, stage) (rate(ist1_stage_seconds_total{job="forge/import-service"}[15m]))
+```
+
+Read guard pauses per source node in the last hour:
+
+```promql
+sum by (node) (increase(ist1_node_read_pauses_total{job="forge/import-service"}[1h]))
+```
+
+A running service that stops pushing shows as an absence:
+
+```promql
+absent(target_info{job="forge/import-service", node="prod/us-east-2"})
+```
+
+Nothing alerts on these metrics and no dashboard reads them yet. They report capture progress and
+the load on the source nodes; the service's health is covered by the container alert and the
+reconcile warning above.
+
 ### The deploy stamp
 
 `deploy_last_success_timestamp` is the Unix time of the last successful pass of each project, with
@@ -468,7 +606,7 @@ The state comes from the node exporter's zfs collector, which reads it from the 
 scrape. `node_zfs_zpool_state` has one series per pool and state (`online`, `degraded`, `faulted`,
 `offline`, `removed`, `unavail`, `suspended`), at 1 for the state the pool is in and 0 for the
 rest. The collector's other `node_zfs_*` series are dropped in the node's `prometheus.relabel
-"host"`. A pool that is not online:
+"host"`, except [the ARC's](#the-zfs-arc) below. A pool that is not online:
 
 ```promql
 node_zfs_zpool_state{node="prod/us-east-2", state!="online"} == 1
@@ -525,6 +663,59 @@ Each run logs to the journal of `filone-pool-health.service`:
 ```logql
 {node="prod/us-east-2", unit="filone-pool-health.service"}
 ```
+
+### The ZFS ARC
+
+ZFS caches the pool's data in RAM, in the ARC, and the kernel counts the ARC as used memory.
+`node_memory_MemAvailable_bytes` therefore leaves it out, and on `prod/us-east-2` it can read
+almost nothing available while most of the RAM is cache ZFS gives back under pressure. ZFS shrinks
+the ARC down to its floor, `c_min`, and no further. The ARC is capped at 380 GiB on that host;
+[the storage record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-380-gib) says how
+the cap was sized.
+
+Every field of `/proc/spl/kstat/zfs/arcstats` arrives as `node_zfs_arc_<field>`, about 150 series
+that do not grow with the number of datasets. The collector's other series do: each dataset adds
+about 27, which is why they are dropped. These are the ones the queries below read:
+
+| Metric | Value |
+|---|---|
+| `node_zfs_arc_size` | Bytes the ARC holds now |
+| `node_zfs_arc_c_min` | Its floor: the size ZFS does not shrink it below |
+| `node_zfs_arc_c_max` | Its ceiling, `zfs_arc_max` once that is set |
+| `node_zfs_arc_demand_data_hits`, `node_zfs_arc_demand_data_misses` | Reads of file data the ARC served, and those that went to disk |
+
+Memory available, as a fraction, counting the ARC above its floor:
+
+```promql
+(
+  node_memory_MemAvailable_bytes{node="prod/us-east-2"}
+  + clamp_min(node_zfs_arc_size - node_zfs_arc_c_min, 0)
+) / node_memory_MemTotal_bytes
+```
+
+The share of data reads the ARC served. When the cap holds it near 1, a smaller ARC is costing
+little:
+
+```promql
+rate(node_zfs_arc_demand_data_hits{node="prod/us-east-2"}[5m])
+  / (rate(node_zfs_arc_demand_data_hits{node="prod/us-east-2"}[5m])
+    + rate(node_zfs_arc_demand_data_misses{node="prod/us-east-2"}[5m]))
+```
+
+A ceiling other than the cap means `/etc/modprobe.d/zfs.conf` did not apply at the last boot:
+
+```promql
+node_zfs_arc_c_max{node="prod/us-east-2"} != 380 * 1024^3
+```
+
+On the host, the same numbers are in `/proc/spl/kstat/zfs/arcstats`, in bytes:
+
+```sh
+awk '$1 ~ /^(size|c_min|c_max|arc_sys_free)$/ { printf "%s %.1f GiB\n", $1, $3 / 2^30 }' \
+  /proc/spl/kstat/zfs/arcstats
+```
+
+`arc_summary` prints a fuller report, hit ratios included.
 
 infra-central needs three alert rules on these, with the other appliance rules: a critical one on a
 pool that is not online, a warning on scrub or data errors, and a warning when the pool's health is
@@ -616,8 +807,18 @@ works. On staging it is the host's `alloy` systemd service, `journalctl -u alloy
 container streams have no equivalent of `up`; a node whose metrics arrive and whose logs do not has
 a Loki push problem, and Alloy logs that as a write error.
 
-Dev picks up an Alloy config change on the next reconcile pass after it merges: the platform deploy
-hashes the file's content along with the service definition and recreates the Alloy container, and
-only that one, inside the proving-window gate. Staging picks one up
+Dev and prod/us-east-2 pick up an Alloy config change on the next reconcile pass after it merges:
+the platform deploy hashes the file's content along with the service definition and, when only the
+file changed, loads it into the running Alloy through `/-/reload`, with no restart and no stopped
+apps. A change to Alloy's definition recreates the container inside the proving-window gate. A
+config Alloy refuses keeps the old one running and fails the platform deploy on every pass, so
+the `reconcile` deploy stamp goes stale and Alloy logs `failed to reload config`:
+
+```logql
+{service_name=~"appliance-.*-alloy"} |= "failed to reload config"
+```
+
+A reload does not relabel container logs Alloy is already tailing; the runbook's "Change a
+platform config file" says when to restart Alloy. Staging picks one up
 after the operator restarts the host's Alloy; a reload is not enough for the container log labels,
 as the runbook explains.

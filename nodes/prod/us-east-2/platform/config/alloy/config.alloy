@@ -1,6 +1,6 @@
-// Telemetry out of the node: journald, container logs, host metrics, the
-// deploy stamp and Piri's and Ingot's OTLP metrics and traces, all pushed to
-// Grafana Cloud.
+// Telemetry out of the node: journald, container logs, host and container
+// metrics, the deploy stamp and Piri's and Ingot's OTLP metrics and traces, all
+// pushed to Grafana Cloud.
 //
 // Push-only credentials, so this is a one-way pipe: nothing in Grafana Cloud
 // can reach back into the node.
@@ -138,9 +138,9 @@ loki.source.docker "containers" {
 // directory and Alloy picks it up on the next scrape.
 //
 // The collector list is deliberately short. Anything that needs a host mount
-// this container does not have — cgroups for cAdvisor, the dbus socket for the
-// systemd collector — is left out rather than shipped broken; container health
-// is already visible through the deploy gate and the journal.
+// this container does not have, such as the dbus socket for the systemd
+// collector, is left out rather than shipped broken. Per-container metrics come
+// from the cAdvisor exporter further down.
 //
 // netdev is out for the same reason and cannot be brought back by a mount:
 // /proc/net resolves through /proc/self, so it reports whichever network
@@ -153,11 +153,13 @@ loki.source.docker "containers" {
 // and describe none of the ZFS datasets this node's capacity actually depends
 // on.
 //
-// zfs is here for one series, node_zfs_zpool_state{zpool, state}: 1 for the
+// zfs is here for node_zfs_zpool_state{zpool, state}: 1 for the
 // state each pool is in and 0 for the others, read from the kernel's
 // /proc/spl/kstat/zfs/<pool>/state through the /host/proc mount. That file is
 // world-readable and not namespaced, so the existing mount is enough. It is what
 // says a drive of the mirror has failed while every container keeps running.
+// The ARC's statistics come from /proc/spl/kstat/zfs/arcstats the same way;
+// prometheus.relabel "host" says why they go on.
 // What the last scrub found is not in the kernel's statistics;
 // scripts/host/report-pool-health.sh writes that to the textfile directory.
 prometheus.exporter.unix "host" {
@@ -184,12 +186,18 @@ prometheus.scrape "host" {
 prometheus.relabel "host" {
 	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
 
-	// The zfs collector also exports the ARC's and every dataset's I/O
-	// statistics, a few hundred series nothing reads. Only the pool state goes
-	// on: it is marked first, and every other node_zfs_ series is dropped.
+	// The zfs collector exports about 560 series on this host, and the
+	// per-dataset ones, about 27 each, grow with every dataset. Two groups go
+	// on. The pool state is one. The ARC's statistics are the other, about 150
+	// series that no dataset multiplies: its size, floor and ceiling, and its
+	// hit, miss and ghost-list counters. The kernel counts the ARC as used
+	// memory, so MemAvailable alone reads a host with a full ARC as out of
+	// memory; the host memory alert adds back the ARC above its floor, which
+	// ZFS gives up under pressure. The kept series are marked first, and every
+	// other node_zfs_ series is dropped.
 	rule {
 		source_labels = ["__name__"]
-		regex         = "node_zfs_zpool_state"
+		regex         = "node_zfs_zpool_state|node_zfs_arc_.+"
 		replacement   = "keep"
 		target_label  = "__tmp_zfs_keep"
 	}
@@ -214,6 +222,87 @@ prometheus.relabel "host" {
 	// The exporter runs inside this container, so the scrape's instance label
 	// is the container's hostname: a Docker id that changes on every recreate
 	// and restarts every series under a new label set. Name the node instead.
+	rule {
+		replacement  = sys.env("FILONE_NODE")
+		target_label = "instance"
+	}
+}
+
+// Per-container CPU, memory, limits and OOM kills, from cAdvisor. Without these
+// the host's memory and CPU cannot be attributed to a container from Grafana.
+// infra-central's "Appliance container is not running" and container capacity
+// alerts, and the forge-regions dashboard's Containers panel, read them.
+//
+// compose.yml gives this container the host's cgroup namespace, /dev/kmsg for
+// OOM kills, and the Docker and containerd state cAdvisor needs to recognise a
+// cgroup as a container; its comments there say which does what.
+//
+// Only the cpu, memory and oom_event groups are collected. Disk, network and
+// process metrics are off: nothing reads them, and the network group would
+// report one series per interface per container. container_spec_* belong to
+// no group and always arrive.
+prometheus.exporter.cadvisor "containers" {
+	docker_only     = true
+	enabled_metrics = ["cpu", "memory", "oom_event"]
+
+	// cAdvisor turns every Docker label into a label on every series, about
+	// thirty per container. The two Compose labels are the ones the relabel
+	// below reads.
+	store_container_labels       = false
+	allowlisted_container_labels = ["com.docker.compose.project", "com.docker.compose.service"]
+}
+
+prometheus.scrape "containers" {
+	targets         = prometheus.exporter.cadvisor.containers.targets
+	forward_to      = [prometheus.relabel.containers.receiver]
+	scrape_interval = "60s"
+}
+
+prometheus.relabel "containers" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// The memory group alone is about twenty-five series per container. These
+	// are the ones the alerts and dashboards read, plus OOM kills. `up` is kept
+	// for the scrape-health alert.
+	//
+	// container_start_time_seconds is left out: this cAdvisor reports Docker's
+	// creation time there, which a restart in place does not change. A restart
+	// shows as a reset of container_cpu_usage_seconds_total instead.
+	rule {
+		source_labels = ["__name__"]
+		regex         = "up|container_(cpu_usage_seconds_total|memory_working_set_bytes|spec_memory_limit_bytes|spec_cpu_quota|spec_cpu_period|oom_events_total)"
+		action        = "keep"
+	}
+
+	// cAdvisor also reports the root cgroup, which has no Compose labels. The
+	// host exporter already covers the whole machine, so only Compose
+	// containers go on. Scoped to container_ so `up` survives.
+	rule {
+		source_labels = ["__name__", "container_label_com_docker_compose_service"]
+		separator     = ";"
+		regex         = "container_.+;"
+		action        = "drop"
+	}
+
+	// One service_name per Compose service, piri-0 included, as on staging. The
+	// container logs above give every Piri one -piri service_name. The alerts
+	// group these series by service_name, so a shared name would keep them quiet
+	// while one Piri was down and another still ran.
+	rule {
+		source_labels = ["container_label_com_docker_compose_service"]
+		regex         = "(.+)"
+		replacement   = sys.env("SERVICE_NAME_PREFIX") + "-$1"
+		target_label  = "service_name"
+	}
+
+	// The exporter's own job is integrations/cadvisor; infra-central's alerts
+	// select job="cadvisor", the name staging's cAdvisor arrives under.
+	rule {
+		replacement  = "cadvisor"
+		target_label = "job"
+	}
+
+	// Same reason as the host relabel above: name the node, not the scrape.
 	rule {
 		replacement  = sys.env("FILONE_NODE")
 		target_label = "instance"
