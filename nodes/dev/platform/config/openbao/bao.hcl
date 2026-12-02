@@ -81,8 +81,4 @@ seal "transit" {
 cluster_addr = "http://127.0.0.1:8201"
 api_addr     = "http://127.0.0.1:8200"
 
-# The container has no swap to leak into and mlock needs a capability that would
-# otherwise have to be granted to it.
-disable_mlock = true
-
 ui = false
