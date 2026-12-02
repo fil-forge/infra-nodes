@@ -180,10 +180,11 @@ the store there and empties the mount point once the copy is complete:
 scripts/host/restore-openbao.sh --move-aside-damaged-store /run/fil-one/bao/restore.snap
 ```
 
-OpenBao 2.6.2 prints `Error properly closing policy file: … file already closed` during the
-restore. The line is harmless and mislabelled: the upload closes the snapshot file, and the restore
-command then closes it a second time. A failed restore prints `Error installing the snapshot`
-instead, and the script stops with `refused the snapshot`.
+OpenBao 2.6.2, which the dev node still runs, prints `Error properly closing policy file: … file
+already closed` during the restore. The line is harmless and mislabelled: the upload closes the
+snapshot file, and the restore command then closes it a second time. From 2.7.3 the upload leaves
+the file open, so the line is gone. A failed restore prints `Error installing the snapshot` instead,
+and the script stops with `refused the snapshot`.
 
 The script disables the reconcile, snapshot and seal-token-renew timers and leaves them disabled. It
 stops the apps and OpenBao and claims the new seal token when none is on disk. Then it initialises a
@@ -284,8 +285,8 @@ scripts/host/verify-openbao-snapshot.sh /run/fil-one/bao/verify.snap
 rm /run/fil-one/bao/verify.snap
 ```
 
-It asks for the root token from 1Password, which the restored copy accepts. It prints the same
-harmless `Error properly closing policy file` line as a restore.
+It asks for the root token from 1Password, which the restored copy accepts. On OpenBao 2.6.2 it
+prints the same harmless `Error properly closing policy file` line as a restore.
 
 ## Rehearse the restore
 
