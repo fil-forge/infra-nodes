@@ -1,3 +1,10 @@
+# Piri's base config for the staging/eu-central-3 node.
+#
+# "Base" is Piri's own term: the operator supplies this, `piri init` merges it
+# with what it discovers and writes the node's real config into the data
+# directory. Everything the node learns at init (its DID, its proof set, its
+# public URL) is absent here on purpose.
+
 # The Postgres URL is not here: the entrypoint passes it to `piri init` from
 # PIRI_DB_POSTGRES_URL in compose.yml, and its pool_max_conns parameter sizes
 # the PDP pipeline's connection pool. The entrypoint hashes init's arguments
@@ -19,7 +26,10 @@ service_view = "${FWSS_VIEW_ADDRESS}"
 payments = "${FILECOIN_PAY_ADDRESS}"
 usdfc_token = "${USDFC_TOKEN_ADDRESS}"
 
-# Staging has no Indexer/IPNI dependency.
+# Where Piri uploads to. There is no [ucan.services.indexer] block and no
+# ipni_announce_urls because no indexing service is deployed: with both omitted
+# Piri skips claim caching and IPNI announcements, and with them present
+# blob/accept fails trying to POST to a service that is not there.
 [ucan.services.upload]
 did = "${SPRUE_DID}"
 url = "${SPRUE_URL}"

@@ -21,13 +21,12 @@ flunk() {
   failures=$((failures + 1))
 }
 
-# make_tree <dir> — a checkout with select.sh and four fixture nodes: one per
+# make_tree <dir> — a checkout with select.sh and three fixture nodes: one per
 # stage, and a second prod node that is still being brought up.
 make_tree() {
   local tree="$1"
   mkdir -p "$tree/scripts/ci/test-nodes"
   cp "$SCRIPT" "$tree/scripts/ci/test-nodes/select.sh"
-  add_node "$tree" dev dev
   add_node "$tree" staging/eu-central-3 staging
   add_node "$tree" prod/us-east-2 prod
   add_node "$tree" prod/us-east-3 prod FILONE_TESTED=false
@@ -49,9 +48,8 @@ select_in() {
 TREE="$WORK/tree"
 make_tree "$TREE"
 
-echo "Each tested node gets the smoke test, and only dev and staging the e2e test"
+echo "Each tested node gets the smoke test, and only staging the e2e test"
 expected_entries=(
-  '{"node":"dev","env":"dev","e2e":true}'
   '{"node":"staging/eu-central-3","env":"staging","e2e":true}'
   '{"node":"prod/us-east-2","env":"","e2e":false}'
 )
@@ -68,8 +66,8 @@ echo "Narrowing the selection"
 selection_cases=(
   'stage prod|prod||{"include":[{"node":"prod/us-east-2","env":"","e2e":false}]}'
   'node prod/us-east-2||prod/us-east-2|{"include":[{"node":"prod/us-east-2","env":"","e2e":false}]}'
-  'stage dev, unchanged|dev||{"include":[{"node":"dev","env":"dev","e2e":true}]}'
-  'every node, leaving out a FILONE_TESTED=false node|||{"include":[{"node":"dev","env":"dev","e2e":true},{"node":"prod/us-east-2","env":"","e2e":false},{"node":"staging/eu-central-3","env":"staging","e2e":true}]}'
+  'stage staging, unchanged|staging||{"include":[{"node":"staging/eu-central-3","env":"staging","e2e":true}]}'
+  'every node, leaving out a FILONE_TESTED=false node|||{"include":[{"node":"prod/us-east-2","env":"","e2e":false},{"node":"staging/eu-central-3","env":"staging","e2e":true}]}'
 )
 for case in "${selection_cases[@]}"; do
   IFS='|' read -r description stages nodes expected <<<"$case"
@@ -103,7 +101,7 @@ echo "A stage whose every node sets FILONE_TESTED=false"
 UNTESTED="$WORK/untested"
 mkdir -p "$UNTESTED/scripts/ci/test-nodes"
 cp "$SCRIPT" "$UNTESTED/scripts/ci/test-nodes/select.sh"
-add_node "$UNTESTED" dev dev
+add_node "$UNTESTED" staging/eu-central-3 staging
 add_node "$UNTESTED" prod/us-east-2 prod FILONE_TESTED=false
 GITHUB_OUTPUT="$WORK/untested-output" bash "$UNTESTED/scripts/ci/test-nodes/select.sh" prod >/dev/null 2>&1
 if grep -qx 'has_nodes=false' "$WORK/untested-output"; then
@@ -116,7 +114,7 @@ fi
 # the script refuses it instead of selecting without it.
 BAD_E2E="$WORK/bad-e2e"
 make_tree "$BAD_E2E"
-sed -i.orig "s/^E2E_STAGES=.*/E2E_STAGES='[\"dev\", \"staging\", \"qa\"]'/" \
+sed -i.orig "s/^E2E_STAGES=.*/E2E_STAGES='[\"staging\", \"qa\"]'/" \
   "$BAD_E2E/scripts/ci/test-nodes/select.sh"
 if output=$(bash "$BAD_E2E/scripts/ci/test-nodes/select.sh" 2>&1); then
   flunk "rejects an E2E_STAGES stage outside TESTED_STAGES: it passed with $output"

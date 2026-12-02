@@ -117,8 +117,8 @@ is_mounted() {
 #
 # Declared in node.env, because a state directory that is missing because its
 # dataset is not mounted looks the same as one that was never created. Left out,
-# it is false, as on dev and staging, where the state directory is a plain
-# directory on the control volume.
+# it is false, as on staging, where the state directory is a plain directory on
+# the control volume.
 require_state_mount() {
   case "${FILONE_STATE_DIR_IS_MOUNT-false}" in
     false) return 0 ;;
@@ -136,9 +136,9 @@ require_state_mount() {
 # Create the bind sources a compose project keeps on the control and data
 # volumes. compose.yml sets create_host_path: false on them, so Docker no longer
 # creates a missing one. Only under a mounted volume, so nothing lands on the
-# root disk. Never a Piri's data directory: provision-apps.sh and, on EC2,
-# mount-piri-volumes.sh create those on an empty volume only, and a missing one
-# means the Piri's data is gone, which an empty directory would hide.
+# root disk. Never a Piri's data directory: provision-apps.sh creates those on
+# an empty volume only, and a missing one means the Piri's data is gone, which
+# an empty directory would hide.
 create_volume_dirs() {
   local project_dir="$1" root roots=() dirs
   for root in "$FILONE_CONTROL_DIR" "$FILONE_DATA_DIR"; do
@@ -986,8 +986,8 @@ piri_did() {
 }
 
 # The host directory a Piri service mounts at /data/piri, read from compose.yml
-# because it differs per node: an EBS volume per Piri on dev, a directory on the
-# shared data disk on staging.
+# because it differs per node: a directory on the shared data disk on staging,
+# one on the piri dataset on prod.
 piri_data_dir() {
   local service="$1" definition dir
   definition="$(docker compose --project-directory "$FILONE_NODE_DIR/apps" -p filone-apps \

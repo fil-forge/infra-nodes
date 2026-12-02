@@ -41,7 +41,7 @@ bao_is_unsealed || die "OpenBao is sealed; run deploy-platform.sh first"
 
 [ "$PAYER_ADDRESS" != "0x0000000000000000000000000000000000000000" ] ||
   die "PAYER_ADDRESS in nodes/$FILONE_NODE/node.env is still the placeholder.
-       Read the real address from the central dev stage (docs/RUNBOOK.md says how) and commit it."
+       Read the real address from central's $STAGE stage (docs/RUNBOOK.md says how) and commit it."
 
 require_apps_inputs
 

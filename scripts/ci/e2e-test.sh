@@ -12,8 +12,8 @@
 #   scripts/ci/e2e-test.sh <node> --cleanup
 #
 # Example:
-#   E2E_RUN_ID=manual-1 HILT_PARTNER_KEY=... scripts/ci/e2e-test.sh dev
-#   E2E_RUN_ID=manual-1 HILT_PARTNER_KEY=... scripts/ci/e2e-test.sh dev --cleanup
+#   E2E_RUN_ID=manual-1 HILT_PARTNER_KEY=... scripts/ci/e2e-test.sh staging/eu-central-3
+#   E2E_RUN_ID=manual-1 HILT_PARTNER_KEY=... scripts/ci/e2e-test.sh staging/eu-central-3 --cleanup
 #
 # The tenant and the bucket are both named infra-nodes-e2e-<node>-<run id>, so
 # --cleanup finds them from the same inputs. It deletes only what the test

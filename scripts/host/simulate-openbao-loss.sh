@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Put a staging or dev node into the state a lost OpenBao store leaves it in,
+# Put a staging node into the state a lost OpenBao store leaves it in,
 # for a restore drill. Moves things aside and deletes nothing, and prints the
 # commands that put them back.
 #
@@ -44,8 +44,8 @@ done
 filone_init
 
 case "$STAGE" in
-  staging | dev) ;;
-  *) die "this node's stage is $STAGE. Restore drills run on staging and dev only." ;;
+  staging) ;;
+  *) die "this node's stage is $STAGE. Restore drills run on staging only." ;;
 esac
 
 raft_dir="$FILONE_CONTROL_DIR/openbao"

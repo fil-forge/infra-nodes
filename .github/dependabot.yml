@@ -55,10 +55,10 @@ updates:
   # the only thing in a versions.tf in this repository is the constraint that
   # stops Terraform.
   #
-  # The bootstrap entry is a glob, so a second bootstrap region is covered the
-  # day someone adds it. A stage root needs a line of its own: a glob over
-  # `/terraform/envs/*` would also match envs/bootstrap, which holds no
-  # configuration of its own.
+  # Each entry is a glob over one directory of roots, so a second bootstrap or
+  # staging region is covered the day someone adds it. A new stage needs a line
+  # of its own: a glob over `/terraform/envs/*` would also match envs/bootstrap,
+  # which holds no configuration of its own.
   #
   # Grouped by dependency name, which is what collapses a provider bump across
   # roots into a single pull request. A plain `patterns` group has no effect
@@ -67,6 +67,7 @@ updates:
   - package-ecosystem: opentofu
     directories:
       - /terraform/envs/bootstrap/*
+      - /terraform/envs/staging/*
     schedule:
       interval: weekly
       day: thursday

@@ -19,8 +19,8 @@
 # flight blocks the deploy until it answers or the timeout runs out; only a Piri
 # with no proof set at all skips the wait.
 #
-# The gate runs in dev as well as production, because a gate that only runs in
-# production is a gate nobody has tested.
+# The gate runs in staging as well as production, because a gate that only runs
+# in production is a gate nobody has tested.
 #
 # Env:
 #   PDP_GATE_TIMEOUT   seconds to wait (default 2700, comfortably past one

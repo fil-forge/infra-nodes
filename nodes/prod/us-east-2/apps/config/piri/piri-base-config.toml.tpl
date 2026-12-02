@@ -1,6 +1,6 @@
 # Piri's base config for the prod/us-east-2 node. `piri init` merges it with
 # what it discovers and writes the node's real config into the data directory;
-# see the dev node's base config.
+# see the staging node's base config.
 #
 # The Postgres URL is not here: the entrypoint passes it to `piri init` from
 # PIRI_DB_POSTGRES_URL in compose.yml, and its pool_max_conns parameter sizes
@@ -39,14 +39,16 @@ path = "${PIRI_S3_PATH}"
 access_key_id = "${PIRI_S3_ACCESS_KEY_ID}"
 secret_access_key = "${PIRI_S3_SECRET_ACCESS_KEY}"
 
-# No indexer and no IPNI, as on dev and staging.
+# No indexer and no IPNI, as on staging.
 [ucan.services.upload]
 did = "${SPRUE_DID}"
 url = "${SPRUE_URL}"
 
-# OTLP metrics and traces go to the platform project's Alloy, on the filone
-# network, as on dev. `environment` becomes the deployment.environment.name
-# resource attribute.
+# OTLP metrics and traces go to the platform project's Alloy, which labels them
+# and pushes them to Grafana Cloud. `alloy` is its Compose service name on the
+# shared filone network; the port is not published. Plain HTTP, because the hop
+# never leaves that network. `environment` becomes the
+# deployment.environment.name resource attribute.
 [telemetry]
 environment = "${STAGE}"
 

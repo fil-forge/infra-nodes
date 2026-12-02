@@ -7,16 +7,27 @@ BASE_CONFIG=/config/piri-base-config.toml
 DATA_DIR=/data/piri
 TEMP_DIR=/tmp/piri
 CONFIG_FILE="$DATA_DIR/piri-config.toml"
-# A hash of the base config and init's arguments; see the dev entrypoint.
+# A hash of everything init's output depends on apart from the binary: the base
+# config and init's own arguments. Compared on every boot, because a changed
+# address, service URL or flag has to reach the generated config. A hash rather
+# than a copy, so the arguments' Postgres password is not written out once more;
+# that is tidiness rather than protection, since the config beside it holds the
+# same DSN.
 INIT_STAMP="$DATA_DIR/piri-init.stamp"
 # Earlier versions' copy of the base config. No longer written, and left in
 # place so a revert, and pdp-gate.sh, still find it.
 LEGACY_SNAPSHOT="$DATA_DIR/piri-base-config.applied.toml"
-# Written when a re-run of init fails and the existing config is served: the
-# binary's hash, config version and inputs hash attempted. While all three
-# match, later starts skip init; see the dev entrypoint.
+# Written when a re-run of init fails and the existing config is served
+# instead. It holds what was attempted: the binary's hash, the config version
+# it writes and the inputs hash. While all three match, later starts skip init
+# rather than hold off serving for another failed run on every restart. A new
+# image or a change to the inputs retries; so does deleting it. A successful
+# init, or a start that needs none, removes it.
 INIT_FAILED="$DATA_DIR/piri-init.failed"
-# The config as it was before a re-run of init; see the dev entrypoint.
+# The config as it was before a re-run of init, kept for the length of the run
+# so the proof set check after it can put it back. One still here at the next
+# start is from a run that never finished, and is put back before anything
+# else reads the config.
 CONFIG_BEFORE="$DATA_DIR/piri-config.toml.before-init"
 
 # The proof set IDs a config names, sorted and on one line; empty if none.
@@ -69,8 +80,10 @@ set -- /usr/bin/piri init \
 # wallet could create a new proof set on chain as a side effect of a restart.
 INPUTS=$( { cat "$BASE_CONFIG"; printf '%s\n' "$@"; } | sha256sum | cut -d' ' -f1)
 
-# A copy left by a re-run that never finished goes back first; see the dev
-# entrypoint.
+# A copy left by a re-run that never finished goes back first. Such a copy means
+# the container was killed after init wrote its config and before the check
+# below ran. Otherwise this start would read, and copy as its baseline, whatever
+# that run wrote, proof set and all.
 if [ -f "$CONFIG_BEFORE" ]; then
   echo "WARNING: restoring the config from before an init that did not finish" >&2
   mv -f "$CONFIG_BEFORE" "$CONFIG_FILE" || {
@@ -127,8 +140,10 @@ else
   if [ "$REASON" != "no config yet" ]; then
     set -- timeout -s KILL "$INIT_TIMEOUT" "$@"
   fi
-  # On a re-run, the proof set the node has been proving, for the check after
-  # init; see the dev entrypoint for why.
+  # On a re-run, the proof set the node has been proving and a copy of the
+  # config that names it, for the check after init. Without the copy the check
+  # has nothing to put back, so init does not run and the outcome is decided as
+  # for a failed run.
   OLD_PROOF_SET=""
   INIT_SKIPPED=""
   if [ "$REASON" != "no config yet" ]; then
@@ -169,10 +184,18 @@ else
   if [ "$REASON" != "no config yet" ]; then
     case "$INIT_STATUS" in 124|137) INIT_TIMED_OUT=1 ;; esac
   fi
-  # A config naming a different proof set means init created or adopted one;
-  # put the old config back and serve it. The copy also goes back after any run
-  # that did not succeed, or that exited 0 leaving no proof set, and such a run
-  # is not a success. See the dev entrypoint.
+  # A re-run must leave the node on the proof set it had. If the config now
+  # names a different one, init created or adopted it, on chain or from the
+  # database it used, and serving it would move the node off the proof set its
+  # data is in. The old config goes back and is served; the new proof set
+  # is left for an operator.
+  #
+  # The copy also goes back after any run that did not succeed, and after one
+  # that exited 0 but left no proof set (an older binary truncates the config
+  # before writing it, and returns 0 when the write fails). Either way the
+  # config on disk is not one init finished, so it is not served, and such a
+  # run is not counted as a success: its stamp would claim inputs the config
+  # does not reflect.
   PROOF_SET_CHANGED=""
   if [ -f "$CONFIG_BEFORE" ]; then
     NEW_PROOF_SET=$(proof_sets "$CONFIG_FILE")

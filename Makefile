@@ -35,7 +35,7 @@ check-tofu:
 # The CI scripts source nothing, so they need neither flag.
 .PHONY: check-shell
 check-shell:
-	shellcheck -x -P SCRIPTDIR scripts/host/*.sh $(SCRIPT_TESTS) scripts/operator/*.sh
+	shellcheck -x -P SCRIPTDIR scripts/host/*.sh $(SCRIPT_TESTS)
 	find nodes -name entrypoint.sh -exec shellcheck {} +
 	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh
 
@@ -62,9 +62,9 @@ check-script-tests:
 # compose file expects and no env file supplies — which on a node shows up as a
 # service starting with an empty password.
 #
-# The loop finds nodes by their node.env rather than by a fixed glob depth: dev
-# sits at nodes/dev, and a stage with more than one node nests them one level
-# deeper, as nodes/staging/eu-central-3 does.
+# The loop finds nodes by their node.env rather than by a fixed glob depth, so
+# a node may sit directly at nodes/<stage> or one level deeper, as
+# nodes/staging/eu-central-3 does.
 .PHONY: check-compose
 check-compose:
 	@set -euo pipefail; \

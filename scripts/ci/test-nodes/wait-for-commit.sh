@@ -10,7 +10,7 @@
 #   scripts/ci/test-nodes/wait-for-commit.sh <node> <commit>
 #
 # Example:
-#   scripts/ci/test-nodes/wait-for-commit.sh dev "$(git rev-parse HEAD)"
+#   scripts/ci/test-nodes/wait-for-commit.sh staging/eu-central-3 "$(git rev-parse HEAD)"
 #
 # The document is served at /.well-known/filone-node-status.json under the
 # node's Piri hostname, read from nodes/<node>/node.env.
