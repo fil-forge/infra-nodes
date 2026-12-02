@@ -23,11 +23,10 @@ that, and nothing in that one can read this node's keys.
 
 ## Bringing up a node
 
-A node's host decides how it is built. Terraform creates the dev node's EC2 host, which you then
-provision over SSM. The eu-central-3 appliance is bare metal that already runs Lotus, Caddy and
-Alloy; Terraform only points DNS at it. The prod/us-east-2 appliance is bare metal on the IST-1 host,
-with its state on a ZFS pool and Caddy and Alloy in its platform project. Each stage has one node
-today, so step 3 names all three, but hosting is what decides, not stage.
+A node's host decides how it is built. The eu-central-3 appliance is bare metal that already runs
+Lotus, Caddy and Alloy; Terraform only points DNS at it. The prod/us-east-2 appliance is bare metal
+on the IST-1 host, with its state on a ZFS pool and Caddy and Alloy in its platform project. Each
+stage has one node, so step 3 names both. The differences between them come from hosting.
 
 Steps 1 and 2 are the same for any node. Step 3 is where they differ. Steps 4 to 7 are one
 procedure run with the values step 3 establishes.
@@ -38,9 +37,8 @@ procedure run with the values step 3 establishes.
 cd terraform/envs/bootstrap/nonprod
 ```
 
-Every node's root keeps its state in a bucket this root creates, one per AWS account, so dev and
-staging, which share an account, share it. The `bootstrap/nonprod` root keeps its own state there
-too, so its first apply cannot use the S3 backend. Comment out the `backend "s3"` block in
+Every node's root keeps its state in a bucket this root creates, one per AWS account. The
+`bootstrap/nonprod` root keeps its own state there too, so its first apply cannot use the S3 backend. Comment out the `backend "s3"` block in
 `versions.tofu`, apply against the local backend, restore the block, and migrate:
 
 ```sh
@@ -54,9 +52,9 @@ Every node's root after this one is ordinary: `tofu init` and go.
 
 ### 2. The node.env values
 
-`nodes/dev/node.env` describes the EC2 dev node and the accounts it talks to, and the values below name
-those accounts rather than anything in this repository. They are set for dev. A node added later
-needs its own copy of them, and the deploys in steps 5 and 6 refuse to run while any is still the
+A node's `node.env` describes the node and the accounts it talks to, and the values below name
+those accounts rather than anything in this repository. A new node needs its own copy of them, and
+the deploys in steps 5 and 6 refuse to run while any is still the
 placeholder it was committed with. Set them in the checkout, commit and merge: the node resets to
 `origin/main` on every reconcile pass, so an edit made on the box is gone within five minutes.
 
@@ -90,16 +88,15 @@ they get it. It is a public address, so any channel will do.
 which holds copies of bodies Piri already holds. Bodies still being written count towards it as
 their bytes land. Every 30 seconds a sweeper evicts cached bodies, oldest first, down to 90% of it.
 Ingot reads 0 as no budget, and its cache then keeps every body until the disk fills, so `provision-apps.sh`
-and `deploy-apps.sh` refuse anything but a positive byte count. On the EC2 nodes Ingot has the data volume to itself,
-so size the budget from that volume's filesystem:
+and `deploy-apps.sh` refuse anything but a positive byte count. Where Ingot has a filesystem to
+itself, size the budget from that filesystem:
 
 1. Start from 90% of the filesystem's size, the most it can hold before infra-central's "Ingot
    volume free space below 10%" alert fires. The cache stays near the budget, so a budget above
    that line keeps the alert firing. The 40% free-space alert leaves this volume out.
-2. Subtract the filesystem's root reserve (5% on the ext4 volumes bootstrap creates), which the
-   alert counts as used.
+2. Subtract the filesystem's root reserve (5% on ext4), which the alert counts as used.
 3. Subtract the ingest rate × 30 seconds, by which usage can exceed the budget between sweeps. With
-   no measured rate, use the volume's write throughput: every body is teed there as it streams.
+   no measured rate, use the disk's write throughput: every body is teed there as it streams.
 4. Subtract room for the catalog log, `/data/segments`, which the budget does not cover. With
    Ingot's defaults it holds up to 6 shipped segments of 64 MiB per bucket, plus the open and
    unshipped ones.
@@ -107,12 +104,6 @@ so size the budget from that volume's filesystem:
 What is left is the budget. It should also exceed the ingest rate × 10 minutes; below that, the
 sweeper evicts bodies written within that window. Ingot's README, "Local disk", has the full sizing
 list.
-
-Dev: the 500 GiB data volume (`data_volume_size` in `terraform/envs/dev/terraform.tfvars`) formats
-to a 491 GiB filesystem. 90% of it is 442 GiB; less the 25 GiB root reserve, 417 GiB; less gp3's
-default 125 MiB/s for 30 seconds, about 4 GiB; less about 31 GiB for the catalog log: 382 GiB,
-rounded down to 380 GiB, or 408021893120 bytes. That exceeds the 73 GiB that 125 MiB/s writes in ten
-minutes.
 
 A node where Ingot shares its filesystem is sized from ingest instead, so the budget does not crowd
 out what else lives there. Take at least twice the peak ingest rate × 10 minutes, using the highest
@@ -162,46 +153,23 @@ would fail every hour. Step 7 removes the line once the node is up.
 Everything before this step is the same for any node; everything after it is the same procedure run
 with this node's own values:
 
-| | dev | eu-central-3 | prod/us-east-2 |
-|---|---|---|---|
-| `STAGE` | `dev` | `staging` | `prod` |
-| `REGION` | `us-east-9` | `eu-central-3` | `us-east-2` |
-| `NODE_IP` | the Elastic IP the apply allocated | `23.83.66.244` | the host's egress address, recorded at provisioning |
-| Shell on the node | `scripts/operator/ssm-session.sh dev`, then `sudo -i` | `ssh root@23.83.66.244` | SSH through the jump host |
-| Checkout | `/opt/fil-one/infra-nodes` | `/root/fil-one/infra-nodes` | `/opt/fil-one/infra-nodes`, on the OS disk |
-| Platform services | Postgres, Caddy, Alloy | Postgres; the host owns Caddy and Alloy | Postgres 18, Caddy, Alloy |
-| Piris | `piri-0` to `piri-2`, each on its own EBS volume at `/mnt/fil-one/piri-<n>`, in `piri-<n>/` on it | `piri-0` to `piri-2`, in `/mnt/data/fil-one/data/piri-<n>`, on loopback ports 15100 to 15102 | `piri-0`, in `piri-0/` on the `piri` dataset at `/mnt/data/fil-one/piri` |
-| Piri hostnames | `piri-<n>.us-east-9.latest.dev.fil-forge.com` | `piri-<n>.eu-central-3.staging.fil-forge.com` | `piri-0.us-east-2.fil-forge.com` |
-| `provision-platform.sh` also asks for | the Grafana Cloud token | nothing; Alloy is the host's | the Grafana Cloud token |
-| `provision-apps.sh` asks for | the chain.love token | the chain.love token | the chain.love token and the object storage credentials |
-
-#### The dev node on EC2
-
-```sh
-tofu -chdir=terraform/envs/dev init
-tofu -chdir=terraform/envs/dev apply
-```
-
-This creates the VM, both volumes, the Elastic IP, the security group, the DNS records and the IAM
-role, and hands cloud-init the bootstrap script. Bootstrap takes two to three minutes after the
-apply returns.
-
-Check it finished:
-
-```sh
-scripts/operator/ssm-session.sh dev
-sudo -i
-cat /etc/fil-one/bootstrap-complete     # a timestamp; absent means bootstrap died
-tail -50 /var/log/filone-bootstrap.log
-findmnt /mnt/fil-one/control
-findmnt /mnt/fil-one/data
-docker network ls | grep filone
-```
+| | eu-central-3 | prod/us-east-2 |
+|---|---|---|
+| `STAGE` | `staging` | `prod` |
+| `REGION` | `eu-central-3` | `us-east-2` |
+| `NODE_IP` | `23.83.66.244` | the host's egress address, recorded at provisioning |
+| Shell on the node | `ssh root@23.83.66.244` | SSH through the jump host |
+| Checkout | `/root/fil-one/infra-nodes` | `/opt/fil-one/infra-nodes`, on the OS disk |
+| Platform services | Postgres; the host owns Caddy and Alloy | Postgres 18, Caddy, Alloy |
+| Piris | `piri-0` to `piri-2`, in `/mnt/data/fil-one/data/piri-<n>`, on loopback ports 15100 to 15102 | `piri-0`, in `piri-0/` on the `piri` dataset at `/mnt/data/fil-one/piri` |
+| Piri hostnames | `piri-<n>.eu-central-3.staging.fil-forge.com` | `piri-0.us-east-2.fil-forge.com` |
+| `provision-platform.sh` also asks for | nothing; Alloy is the host's | the Grafana Cloud token |
+| `provision-apps.sh` asks for | the chain.love token | the chain.love token and the object storage credentials |
 
 #### The eu-central-3 staging appliance on Servers.com
 
-The staging appliance is not an EC2 node. Its host owns Lotus, Caddy and Alloy,
-and FilOne must leave them intact. Its checkout is `/root/fil-one/infra-nodes`; its
+The staging appliance's host owns Lotus, Caddy and Alloy, and FilOne must leave
+them intact. Its checkout is `/root/fil-one/infra-nodes`; its
 control and data directories are `/mnt/data/fil-one/control` and
 `/mnt/data/fil-one/data`. The host's Docker must include Compose 2.40 or later;
 bootstrap stops on an older one.
@@ -265,8 +233,8 @@ ufw status numbered
 The two rules let Piri call its public Ingot URL and send telemetry to the host's Alloy. Remove old
 FilOne rules tied to `docker0` or another Docker bridge after confirming these source-subnet rules.
 
-Piri dials Chain.Love for chain RPC. Staging has its own chain.love token,
-separate from dev's, in OpenBao at `external#chain_rpc_token`. The token is the bare API key, not
+Piri dials Chain.Love for chain RPC. Staging has its own chain.love token, in
+OpenBao at `external#chain_rpc_token`. The token is the bare API key, not
 the endpoint URL the Chain.Love dashboard shows with it. The key accepts WebSocket connections only,
 so check it with a WebSocket upgrade request. The host token goes to `docker exec` through its
 environment and the chain.love token through a file descriptor, so neither appears in a command
@@ -333,7 +301,7 @@ missing:
 
 The host-owned Alloy ships the FilOne container logs and the host's metrics, and
 its configuration is maintained outside this repository. The appliance's output
-needs the same labels the dev node's Alloy attaches, so that one Grafana query
+needs the same labels prod/us-east-2's Alloy attaches, so that one Grafana query
 selects a service across nodes: `node="staging/eu-central-3"`, `region="eu-central-3"`,
 `appliance="staging-eu-central-3"`, and a `service_name` of the form
 `appliance-staging-eu-central-3-<service>`.
@@ -402,8 +370,8 @@ rule {
 The FilOne host metrics come from their own `prometheus.exporter.unix` scrape.
 Route that scrape through a `prometheus.relabel` component that sets
 `service_name="appliance-staging-eu-central-3-host"`, `node`, `region` and
-`instance="staging/eu-central-3"` on every series, as `nodes/dev/platform/config/alloy/config.alloy`
-does for dev. Route the cAdvisor scrape through a `prometheus.relabel` component
+`instance="staging/eu-central-3"` on every series, as
+`nodes/prod/us-east-2/platform/config/alloy/config.alloy` does for prod/us-east-2. Route the cAdvisor scrape through a `prometheus.relabel` component
 with the rules above, the Piri ones included, so every Piri's container metrics
 carry the `service_name` and `instance` its logs and OTLP metrics carry:
 `appliance-staging-eu-central-3-piri` and `staging/eu-central-3/piri-<n>`.
@@ -484,8 +452,8 @@ once it is — so this does not depend on anyone remembering to check.
 
 Give the reconcile journal source the same `service_name`, `node`, `region` and `appliance` as
 static labels, plus the shared journal relabel rules so the unit lands on its own label. The OpenBao
-snapshot unit gets a second source of the same shape, so the query for a failed snapshot is the
-same as on dev:
+snapshot unit gets a second source of the same shape, so a failed snapshot is found by the same
+`service_name` and `unit` labels as on prod/us-east-2:
 
 ```alloy
 loki.source.journal "filone_openbao_snapshot" {
@@ -716,7 +684,7 @@ systemctl show alloy -p EnvironmentFiles
 grep -h '^GRAFANA_PROM_USER=' <each file listed above>
 ```
 
-`GRAFANA_PROM_USER=475506` is that stack (it's the `GRAFANA_METRICS_USER` in `nodes/dev/node.env`),
+`GRAFANA_PROM_USER=475506` is that stack (it's the `GRAFANA_METRICS_USER` in `nodes/prod/us-east-2/node.env`),
 and the snippet as written is right. If the password comes from somewhere other than
 `GRAFANA_PROM_PASSWORD`, change the snippet's `password` to match. Any other username is a different
 stack: the snippet's Tempo endpoint and user are wrong for it, so leave out the two
@@ -768,7 +736,7 @@ otelcol.processor.batch "filone" {
 }
 
 // The stack's Tempo, over gRPC: OTLP over HTTP to this host gets a 404. Values
-// from GRAFANA_TRACES_URL and GRAFANA_TRACES_USER in nodes/dev/node.env. The
+// from GRAFANA_TRACES_URL and GRAFANA_TRACES_USER in nodes/prod/us-east-2/node.env. The
 // password is the host's own push token, step 4.
 otelcol.exporter.otlp "grafanacloud_traces" {
   client {
@@ -1007,14 +975,8 @@ to deploy and check it and how to take it off the node.
 
 ### 4. The unseal token
 
-Central mints it, and only now: the token is bound to the node's address. For the appliance that is
-its host's fixed address. For dev it is the Elastic IP the apply allocated; to read it again:
-
-```sh
-tofu -chdir=terraform/envs/dev output -raw public_ip
-```
-
-Send that address to whoever runs infra-central, and they run
+Central mints it, and only now: the token is bound to the node's address, its host's fixed address
+(`NODE_IP` in step 3). Send that address to whoever runs infra-central, and they run
 
 ```sh
 make mint-appliance-credentials STAGE=<stage> REGION=<region> NODE_IP=<the address>
@@ -1068,7 +1030,7 @@ A lapsed or revoked Ingot region-key token is replaced by a separate run of the 
 scripts/host/provision-regionkey.sh
 ```
 
-It asks for the root token, enables the transit engine, creates the node's transit key (`region-us-east-9` on dev), writes the
+It asks for the root token, enables the transit engine, creates the node's transit key (`region-eu-central-3` on staging), writes the
 `ingot-regionkey` policy and mints the token Ingot holds. Whatever already exists is left alone, so
 on a provisioned node only the token is new, and it overwrites the old one.
 
@@ -1191,7 +1153,7 @@ From here, changes reach the node by being merged. The node tracks whatever `FIL
 Finish with the node's smoke test:
 
 ```sh
-scripts/ci/smoke-test.sh <node>          # `dev`, or `staging/eu-central-3`
+scripts/ci/smoke-test.sh <node>          # such as `staging/eu-central-3`
 ```
 
 Once it passes, delete the `FILONE_TESTED=false` line from step 2 and merge, so `test-nodes.yml`
@@ -1199,34 +1161,14 @@ starts testing the node after every merge and every hour.
 
 ## Day-to-day operations
 
-Commands in this section run from the infra-nodes checkout: `/opt/fil-one/infra-nodes` on the
-cloud nodes and on prod/us-east-2, and `/root/fil-one/infra-nodes` on staging, the
-`FILONE_CHECKOUT` value in
+Commands in this section run from the infra-nodes checkout: `/opt/fil-one/infra-nodes` on
+prod/us-east-2 and `/root/fil-one/infra-nodes` on staging, the `FILONE_CHECKOUT` value in
 `/etc/fil-one/node.conf`.
 
 ### Open a shell on a node.
 
-The two nodes are reached differently.
-
-#### dev
-
-Dev has no SSH: no inbound port 22, no key pair, no bastion. The way in is AWS Systems Manager
-Session Manager, which works because the SSM agent on the node dials out. You need credentials for
-the filone-sandbox account, the Session Manager plugin for the AWS CLI (`brew install --cask
-session-manager-plugin`), and an initialised `terraform/envs/dev`, because the script reads the
-instance id from state rather than taking one as an argument. The node and its state bucket are in
-us-east-2, so the CLI needs that region:
-
-```sh
-tofu -chdir=terraform/envs/dev init      # once
-AWS_REGION=us-east-2 scripts/operator/ssm-session.sh dev
-sudo -i
-cd /opt/fil-one/infra-nodes
-```
-
-The session starts as `ssm-user`; the secrets tmpfs, the token files and the docker socket are
-root's, hence `sudo -i`.
-
+Each node is reached differently; the table in step 3 says how. The rest of this section uses
+staging as its example.
 
 #### staging
 
@@ -1254,10 +1196,6 @@ restarts the Piris one at a time, each after waiting for its own safe proving wi
 health-gated before the next goes down, and then Ingot. A Piri taken out of `compose.yml` is
 stopped before any of that, also behind its own gate, and then removed.
 
-The dev node takes no bumps. It runs the pins it had when bumps moved to staging and stays up, still
-tested by Test nodes, until it is torn down; see the
-[RFC](https://github.com/fil-one/RFC/blob/main/rfcs/2026-11-continuous-deployment-to-staging.md).
-
 Two ways in by hand. Run the same workflow with a digest you read off the registry:
 
 ```sh
@@ -1282,8 +1220,7 @@ merge its pull request and not before. It sets each of the node's pins to what
 `nodes/staging/eu-central-3/apps/versions.env` pins, lists what each service brings over the
 node's current pin, and closes itself once the two match. After every push to `main`, Test nodes
 waits for staging to reach the commit and pass its smoke and end-to-end tests, then calls
-`promote-prod.yml`, which rebuilds each prod pull request on that commit. A dev failure does not
-hold prod back; a staging failure leaves the prod pull requests as they were, and the `main`
+`promote-prod.yml`, which rebuilds each prod pull request on that commit. A staging failure leaves the prod pull requests as they were, and the `main`
 ruleset keeps them from merging until a later push passes. Running `promote-prod.yml` by hand
 rebuilds every prod pull request on current `main` without waiting for staging, and the pull
 request says so. That is also the way to bring a prod pull request that is behind `main` up to
@@ -1311,8 +1248,8 @@ commit stays outstanding until a deploy of it succeeds.
 sees it:
 
 ```sh
-scripts/ci/smoke-test.sh dev
-curl -s https://piri-0.us-east-9.latest.dev.fil-forge.com/.well-known/filone-node-status.json | jq
+scripts/ci/smoke-test.sh staging/eu-central-3
+curl -s https://piri-0.eu-central-3.staging.fil-forge.com/.well-known/filone-node-status.json | jq
 ```
 
 The document carries a revision per stamp. `reconcile` is the commit the node has reached, advanced
@@ -1326,7 +1263,7 @@ infra-central deploy, and hourly.
 bucket on the node's Ingot, uploads a 4 KiB object with PutObject and a 16 MiB one with a multipart
 upload, downloads both and compares them. `--cleanup` then deletes the objects and the bucket,
 disables the tenant and deletes it. `test-nodes.yml` runs it right after the smoke test, on every
-dev and staging node that passed. Prod nodes get the smoke test alone until
+staging node that passed. Prod nodes get the smoke test alone until
 [FIL-1491](https://linear.app/filecoin-foundation/issue/FIL-1491). A push to main tests every node once it has reached the commit, an infra-central
 deploy tests every node of the stages it deployed, and the hourly run tests every node. To start the
 workflow on some stages or nodes, pass comma-separated lists:
@@ -1334,18 +1271,18 @@ workflow on some stages or nodes, pass comma-separated lists:
 ```sh
 gh workflow run test-nodes.yml --repo fil-forge/infra-nodes --ref main -f stages=staging
 gh workflow run test-nodes.yml --repo fil-forge/infra-nodes --ref main -f nodes=staging/eu-central-3
-gh workflow run test-nodes.yml --repo fil-forge/infra-nodes --ref main -f stages=dev,staging
+gh workflow run test-nodes.yml --repo fil-forge/infra-nodes --ref main -f stages=staging,prod
 ```
 
 Leave both empty to test every node. Only `main` can run the workflow, because the end-to-end test
 reads its key from a GitHub Environment that admits `main` alone. To smoke-test a branch, run
 `scripts/ci/smoke-test.sh` from your machine as above.
 
-The workflow tests every node under `nodes/` whose stage is dev, staging or prod, unless its
+The workflow tests every node under `nodes/` whose stage is staging or prod, unless its
 node.env sets `FILONE_TESTED=false`; steps 2 and 7 of bringing up a node set and remove that line.
 The stages are listed in `TESTED_STAGES` in `scripts/ci/test-nodes/select.sh`, and the run titles
 in `.github/workflows/test-nodes.yml` name them too. `E2E_STAGES` beside it lists the stages that
-also get the end-to-end test: dev and staging. A failed prod smoke test posts to `filone-alerts`
+also get the end-to-end test: staging. A failed prod smoke test posts to `filone-alerts`
 like any other.
 
 Running `scripts/ci/e2e-test.sh` from your machine needs Hilt's partner key, the one FilOne uses, which central
@@ -1353,12 +1290,12 @@ keeps in SSM and the workflow reads from the `HILT_PARTNER_KEY` secret of the Gi
 named after the stage:
 
 ```sh
-export HILT_PARTNER_KEY="$(aws ssm get-parameter --name /forge-central/dev/hilt/partner-key --with-decryption --query Parameter.Value --output text)"
-E2E_RUN_ID=manual-1 scripts/ci/e2e-test.sh dev
-E2E_RUN_ID=manual-1 scripts/ci/e2e-test.sh dev --cleanup
+export HILT_PARTNER_KEY="$(aws ssm get-parameter --name /forge-central/staging/hilt/partner-key --with-decryption --query Parameter.Value --output text)"
+E2E_RUN_ID=manual-1 scripts/ci/e2e-test.sh staging/eu-central-3
+E2E_RUN_ID=manual-1 scripts/ci/e2e-test.sh staging/eu-central-3 --cleanup
 ```
 
-`E2E_RUN_ID` names the tenant and the bucket (`infra-nodes-e2e-dev-manual-1`), so use a new one for
+`E2E_RUN_ID` names the tenant and the bucket (`infra-nodes-e2e-staging-eu-central-3-manual-1`), so use a new one for
 each run. The partner key can manage every tenant on that Hilt, FilOne's customers included; keep it
 out of shell history and logs.
 
@@ -1437,10 +1374,10 @@ environment variable passed to a single run would be undone five minutes later. 
 `FILONE_CHECKOUT` from the same file, which is how one unit file serves a node whose checkout is
 under `/opt` and one whose checkout is under `/root`.
 
-**Upgrade ucantool or cast.** Edit the pins in `nodes/dev/node.env`, merge, then run
-`sudo scripts/host/install-tools.sh` on the node. Reconcile does not run
-the install — only key generation uses these tools — so the new binary lands when the script runs,
-not when the commit merges.
+**Upgrade ucantool or cast.** Edit the `UCANTOOL_*` or `FOUNDRY_*` pins in the node's `node.env`,
+merge, then run `sudo scripts/host/install-tools.sh` on the node. Reconcile does not run the
+install, because only key generation uses these tools, so the new binary lands when the script
+runs.
 
 **Change a platform config file.** The platform deploy recreates a changed platform service only
 after `pdp-gate.sh` finds a safe window for every Piri, and it stops Piri and Ingot until the
@@ -1502,8 +1439,9 @@ asks for the root token, which is in 1Password; if that copy is lost, read the o
 token is left valid until it lapses; revoke it at `bao token revoke -accessor <accessor>` if it was
 taken rather than merely aged.
 
-The region KEK itself is a different matter. Rotating `transit/keys/region-us-east-9` leaves every
-stored wrap on the old version, which transit still decrypts, so a rotation is safe and a
+The region KEK itself is a different matter. Rotating a region's key, such as
+`transit/keys/region-eu-central-3`, leaves every stored wrap on the old version, which transit still
+decrypts, so a rotation is safe and a
 `min_decryption_version` bump is not: it makes every object written before it unreadable. There is
 no rewrap campaign in this repository yet, and Ingot's token cannot run one.
 
@@ -1624,19 +1562,20 @@ journalctl -u filone-reconcile.service -n 200
 docker logs --tail 200 filone-piri-0
 ```
 
-In Grafana Explore, select the Loki datasource and query `{appliance="dev-us-east-9"}` for
-everything the node ships, or `{node="dev"}` for one box. Docker logs carry
-`service_name="appliance-<stage>-<region>-<compose-service>"`, so Piri on dev is
-`{service_name="appliance-dev-us-east-9-piri"}`, Piri on staging is
-`{service_name="appliance-staging-eu-central-3-piri"}`, and Ingot ends in `-ingot`. The Piris
-share one `service_name`; add `instance="dev/piri-1"` to read one of them.
+In Grafana Explore, select the Loki datasource and query `{appliance="staging-eu-central-3"}` for
+everything the node ships, or `{node="staging/eu-central-3"}` for one box. Docker logs carry
+`service_name="appliance-<stage>-<region>-<compose-service>"`, so Piri on staging is
+`{service_name="appliance-staging-eu-central-3-piri"}`, Piri on prod is
+`{service_name="appliance-prod-us-east-2-piri"}`, and Ingot ends in `-ingot`. The Piris
+share one `service_name`; add `instance="staging/eu-central-3/piri-1"` to read one of them.
 
 Host metrics sit in the Prometheus datasource under the same `appliance`, `node` and `region` labels, with
 `service_name="appliance-<stage>-<region>-host"` and `instance` set to the node name, so
-`node_filesystem_avail_bytes{node="dev"}` is the dev appliance's free space. On dev and
-prod/us-east-2 the series come from the Alloy container's node exporter; on staging they come from
-the host's own exporter and cAdvisor. Container metrics such as `container_memory_working_set_bytes`
-exist for staging, and for prod/us-east-2 from the cAdvisor in its Alloy container, but not for dev. Caddy's request metrics ship from both nodes under `service_name="appliance-<stage>-<region>-caddy"`
+`node_filesystem_avail_bytes{node="staging/eu-central-3"}` is the staging appliance's free space.
+On prod/us-east-2 the series come from the Alloy container's node exporter; on staging they come
+from the host's own exporter and cAdvisor. Container metrics such as
+`container_memory_working_set_bytes` come from the host's cAdvisor on staging and from the cAdvisor
+in the Alloy container on prod/us-east-2. Caddy's request metrics ship from both nodes under `service_name="appliance-<stage>-<region>-caddy"`
 and `job="caddy"`; [observability.md](observability.md#caddy-requests) has the 5xx queries.
 
 **Add a Piri to a running node.** The node and central keep running: no reset, no restart of the
@@ -1711,7 +1650,7 @@ Two steps differ on prod:
    one proving period its Prove task runs and its proving alerts stay quiet; [Piri's proving
    alerts](#piris-proving-alerts) say where to look when they do not.
 
-**Reset the apps on dev or staging.** This drops the `ingot` and Piri databases and empties the apps'
+**Reset the apps on staging.** This drops the `ingot` and Piri databases and empties the apps'
 data directories; the next `deploy-apps.sh` recreates the databases empty. It keeps the node's identity: OpenBao and its
 unseal token, every key and wallet, and the hilt proof. The node is reset first, and the apps stay
 stopped until central has been reset too:
@@ -1812,19 +1751,19 @@ On a node that takes backups, first
 [restore its OpenBao from a snapshot](runbook/restore-openbao-from-snapshot.md), which keeps every
 identity and needs no re-onboarding. This section is for a node with no snapshot that restores.
 
-Losing the control volume loses the node's keys, so the rebuilt node comes back with new Piri
+Losing the control storage loses the node's keys, so the rebuilt node comes back with new Piri
 DIDs and central still carries the old ones. Ingot is unaffected as long as its hostname holds: the
 `did:web` is derived from the region label and the content domain, both of which central also holds,
 so a rebuilt node publishes a new key at the same DID and hilt's delegation to it stays valid.
 Everything below is about Piri. A node whose Ingot hostname *does* change is a different case, at
 the end of this section.
 
-**1. Rebuild.** Attach a fresh control volume (or replace the instance and let cloud-init mount
-one), then run `provision-platform.sh`. It initialises an empty OpenBao and generates new
+**1. Rebuild.** Give the node empty control storage at its control directory
+(`FILONE_CONTROL_DIR` in `node.env`), then run `provision-platform.sh`. It initialises an empty OpenBao and generates new
 identities. The new OpenBao prints a new root token and recovery key: replace the 1Password entry,
 and run `make store-appliance-root-credentials` in infra-central again to replace central's copy. The transit key at central is per-node, not per-identity, so it stays. The unseal token
-lives on the root volume and survives unless the instance was replaced too; if it was, ask central
-for a new wrapping token. The backup key lived in the old OpenBao and is gone with it, so on a node
+lives on the root disk and survives unless the host was rebuilt too; if it was, ask central for a
+new wrapping token. The backup key lived in the old OpenBao and is gone with it, so on a node
 that takes backups ask central to run the mint with `MINT_ARGS=--reissue-backup-key` too: a plain
 run would see the region's old key in IAM and skip it.
 
@@ -1838,8 +1777,9 @@ is.
 it in SSM, so ask for the same `ingot-proof.txt` back rather than a reissue, and store it with
 `store-hilt-proof.sh`: the rebuilt OpenBao has no copy of it.
 
-The Piri volumes and the data volume still hold the old identities' blobs and cache. Dev data is
-disposable; wipe it and start clean rather than carry data the new identity cannot serve.
+The Piri data directories and Ingot's data directory still hold the old identities' blobs and
+cache. Staging data is disposable; wipe it and start clean rather than carry data the new identity
+cannot serve.
 
 **When the Ingot DID changes too**, because the region label or the content domain moved, central
 carries two pieces of state addressed to an identity that no longer exists: hilt's `provider` row,
@@ -1848,7 +1788,7 @@ keyed by the DID, and the delegation stored at
 runs infra-central to clear both before you onboard:
 
 ```sh
-make retire-region STAGE=dev REGION=us-east-9
+make retire-region STAGE=staging REGION=eu-central-3
 ```
 
 It prints what it found, asks for confirmation, then deletes the row and the parameter. Run it
@@ -1915,7 +1855,7 @@ state in the meantime.
 
 **OpenBao is sealed.** `docker logs filone-openbao` names which half failed: the token was refused
 (revoked, expired, or the request came from an address the token is not bound to) or the transit key
-does not exist. A node whose Elastic IP changed has a token bound to the old one and needs a new
+does not exist. A node whose address changed has a token bound to the old one and needs a new
 token. [Recover from an expired appliance unseal token](runbook/recover-expired-unseal-token.md)
 replaces it. A store restored from a snapshot that stays sealed is missing one of the things
 [a restore needs](runbook/restore-openbao-from-snapshot.md#what-a-restore-needs).
@@ -1941,11 +1881,11 @@ on the first PutObject or GetObject. Three causes, in the order worth checking:
 
 **A write fails for one tenant and works for others.** That tenant's `did:plc` document carries no
 `#wrap` verification method, so there is no key to encrypt to. The region wrap is unaffected and the
-rest of the region keeps working. `curl https://plc.latest.dev.fil-forge.com/<did>` shows the
+rest of the region keeps working. `curl https://plc.staging.fil-forge.com/<did>` shows the
 document Ingot resolved.
 
 **`deploy-apps.sh` says PAYER_ADDRESS is still the placeholder.** Ask whoever runs infra-central for
-the address the stage's signing service pays from, and commit it to `nodes/dev/node.env`.
+the address the stage's signing service pays from, and commit it to the node's `node.env`.
 
 **A Piri crash-loops with a 403 from the registrar.** Its DID is not on the delegator's allow list.
 
@@ -1975,7 +1915,8 @@ infra-central's `docs/observability.md`.
 
 #### Before you start
 
-Dev and staging each run three Piris, `piri-0` to `piri-2`. Most alerts say which one:
+Staging runs three Piris, `piri-0` to `piri-2`, and prod/us-east-2 runs `piri-0`. Most alerts say
+which one:
 
 - The chain-head, proving-failing, proving-period, deletion-drain, Prove-task and AddRoots alerts
   carry the Piri's `instance` label, for example `staging/eu-central-3/piri-1`. Its last digit is the Piri's
@@ -2085,8 +2026,8 @@ Run this only after the cause is fixed, on the host:
 chain, and after a few hours it gives up on them (see [Free stranded
 batches](#free-stranded-batches)).
 
-Dev and staging read the chain from Chain.Love (`LOTUS_RPC_URL` in `node.env`), not from a Lotus of
-their own.
+Staging and prod/us-east-2 read the chain from Chain.Love (`LOTUS_RPC_URL` in `node.env`) and run
+no Lotus of their own.
 
 1. In the Piri's shell, run `piri client pdp proofset state`.
    - **It fails with `failed to get chain head`:** Piri cannot reach Chain.Love. Go to step 2.
@@ -2094,8 +2035,8 @@ their own.
      step 4.
    - **It prints a Current Epoch:** that is Chain.Love's head right now. Go to step 3.
 2. On the host, check the Chain.Love token with the key check under [The eu-central-3 staging
-   appliance on Servers.com](#the-eu-central-3-staging-appliance-on-serverscom); it works on dev
-   too.
+   appliance on Servers.com](#the-eu-central-3-staging-appliance-on-serverscom); it works on
+   prod/us-east-2 too.
    - **403:** fix it as in "A Piri crash-loops on the chain endpoint" above, then go to step 5.
    - **101 Switching Protocols:** the token is fine. Go to step 4.
    - **No `HTTP/1.1` line at all, only curl's timeout, or another status:** the host can't reach
@@ -2490,16 +2431,15 @@ checkout, holding the deploy lock so a reconcile can neither reset the checkout 
 recreate Piri around the restart:
 
 ```sh
-cd /opt/fil-one/infra-nodes
-sudo flock /run/fil-one/deploy.lock sh -c 'scripts/host/pdp-gate.sh piri-0 \
-  && rm /mnt/fil-one/piri-0/piri-0/piri-init.failed \
+cd /root/fil-one/infra-nodes
+flock /run/fil-one/deploy.lock sh -c 'scripts/host/pdp-gate.sh piri-0 \
+  && rm /mnt/data/fil-one/data/piri-0/piri-init.failed \
   && docker restart filone-piri-0'
 ```
 
-Those are dev's checkout and `piri-0`'s service, data directory and container; the other Piris are
-`piri-1` and `piri-2`. Staging runs the same three Piris, with the same service and container names;
-only its checkout (`/root/fil-one/infra-nodes`) and data directories
-(`/mnt/data/fil-one/data/piri-<n>/`) differ.
+Those are staging's checkout and `piri-0`'s service, data directory and container; the other Piris
+are `piri-1` and `piri-2`. On prod/us-east-2 the checkout is `/opt/fil-one/infra-nodes` and
+`piri-0`'s data directory is `/mnt/data/fil-one/piri/piri-0/`.
 Deleting the file without the restart retries on the next start of any kind, gated or not;
 `deploy-apps.sh` does not recreate Piri when nothing has changed.
 
@@ -2532,13 +2472,14 @@ not run again, for instance because the change to its inputs was reverted in the
 wallet's proof sets on chain for one the interrupted run created.
 
 **Caddy will not get a certificate.** ACME needs port 80 reachable and DNS pointing at this node.
-Check that the A records resolve to the Elastic IP and that the security group still allows 80.
+Check that the A records resolve to the node's address (`NODE_IP` in step 3) and that the host
+firewall still allows 80.
 
 **Uploads fail with `CandidateUnavailable`.** sprue does not know about this provider: registration
 step 2 did not happen, or its weight is zero.
 
 **Hilt rejects every tenant in the region.** The region label does not match. It has to be identical
-in `nodes/dev/node.env`, in Ingot's rendered config, in hilt's `provider add`, and in the
+in the node's `node.env` (`REGION_LABEL`), in Ingot's rendered config, in hilt's `provider add`, and in the
 `AWS_REGION` the client signs with.
 
 **A `filone-alerts` message arrived.** One message covers one run of `test-nodes.yml`. Its
@@ -2554,31 +2495,31 @@ commit that produced the image and who wrote it, read from the source commit lin
 the commit body. A lookup that fails drops the line and sends the alert anyway, and the run log names
 the repository and commit it could not read.
 
-*The dev node never reached the commit.* The commit merged and the node has not deployed it within
+*The node never reached the commit.* The commit merged and the node has not deployed it within
 an hour. `journalctl -u filone-reconcile.service -n 200` on the box shows which: a pass that never
 ran, a proving gate that has not opened, a deploy that failed, or a node pointed at another ref by
 `FILONE_GIT_REF` in `/etc/fil-one/node.conf`. The entries below cover each.
 
-*The dev node failed its smoke test.* After a push, the node has the commit and is not serving what
+*The node failed its smoke test.* After a push, the node has the commit and is not serving what
 the commit pins, so suspect the image. After any other trigger, the node stopped serving what it
 already ran, so check its services. The run's log names the failing check. A check that says the
 deployed revision is not in this checkout usually means the clone is behind, so `git fetch` and run
 it again; if the revision is still nowhere on origin, the node is following another ref and
 `FILONE_GIT_REF` in `/etc/fil-one/node.conf` says which. Rolling back is a pin change like any
-other. The bump workflow pins staging only, so on dev, which takes no bumps, write the pin in a
-branch of your own and open the pull request yourself:
-
-```sh
-scripts/ci/set-node-pin.sh --node dev piri <the digest that worked>
-```
-
-On staging, dispatch the digest that worked:
+other. On staging, dispatch the digest that worked:
 
 ```sh
 gh workflow run bump-deployed-image.yml -f service=piri -f digest=<the digest that worked>
 ```
 
-*The dev node failed its end-to-end test.* The node answers its health checks, but cannot create a
+The bump workflow pins staging only, so on a prod node write the pin in a branch of your own and
+open the pull request yourself:
+
+```sh
+scripts/ci/set-node-pin.sh --node prod/us-east-2 piri <the digest that worked>
+```
+
+*The node failed its end-to-end test.* The node answers its health checks, but cannot create a
 tenant, create a bucket, store an object or serve it back. The node's line names the operation that
 failed, and the run log has the error Hilt or Ingot returned. A failure creating the tenant or its
 key points at Hilt, or at the partner key: an HTTP 401 means the `HILT_PARTNER_KEY` secret no
@@ -2605,18 +2546,18 @@ The line after the nodes says what started the run, and that decides where to lo
   Nothing was deployed for either, so suspect drift on the node or in central, such as a rotated
   partner key.
 
-*The dev node passed its end-to-end test, but the cleanup failed.* Each delete was tried four times,
+*The node passed its end-to-end test, but the cleanup failed.* Each delete was tried four times,
 and the message names the tenant and bucket left behind. A failed end-to-end test can leave them
 too, and its line then ends with the same list. Cleanup stops at the first delete that keeps failing
 and never deletes a tenant whose bucket may still hold data, because Hilt cannot recover a deleted
 tenant's storage. Delete them by hand as below.
 
-*The dev node hit its time limit.* The node's job ran past its own time limit, and GitHub stopped it
+*The node hit its time limit.* The node's job ran past its own time limit, and GitHub stopped it
 during the step the line names. Each step has a shorter limit of its own and fails when it runs out,
 so this means the job spent its time somewhere else, such as a slow checkout. The run log shows
 where.
 
-*The dev node ended without reporting a result.* Its job stopped before it recorded how its tests
+*The node ended without reporting a result.* Its job stopped before it recorded how its tests
 went, usually because the checkout failed or GitHub lost the runner. The run log says where.
 
 *Node test could not start.* The run failed while choosing which nodes to test, before it touched
@@ -2641,7 +2582,7 @@ gh workflow run bump-deployed-image.yml -f service=piri -f digest=sha256:...
 ### Setting up the end-to-end test's credential
 
 The end-to-end test reads Hilt's partner key from the `HILT_PARTNER_KEY` secret of a GitHub
-Environment named after the stage, `dev` or `staging`. It is the key FilOne uses, and it can manage
+Environment named after the stage, `staging`. It is the key FilOne uses, and it can manage
 every tenant on that stage's Hilt, so the only thing keeping a pushed branch from reading it is the
 Environment's branch rule. Production gets no Environment until
 [FIL-1491](https://linear.app/filecoin-foundation/issue/FIL-1491) finds a credential that cannot
@@ -2649,26 +2590,26 @@ reach customer tenants.
 
 Create the Environment with its branch rule before the secret goes in, and before the stage joins
 `E2E_STAGES` in `scripts/ci/test-nodes/select.sh`: a workflow that names a missing Environment
-creates it with no rules. The commands below are for dev; repeat them with `staging`.
+creates it with no rules. The commands below are for staging.
 
 ```sh
-gh api -X PUT repos/fil-forge/infra-nodes/environments/dev --input - <<<'{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
-gh api -X POST repos/fil-forge/infra-nodes/environments/dev/deployment-branch-policies -f name=main -f type=branch
-gh api repos/fil-forge/infra-nodes/environments/dev/deployment-branch-policies --jq '.branch_policies[].name'
+gh api -X PUT repos/fil-forge/infra-nodes/environments/staging --input - <<<'{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+gh api -X POST repos/fil-forge/infra-nodes/environments/staging/deployment-branch-policies -f name=main -f type=branch
+gh api repos/fil-forge/infra-nodes/environments/staging/deployment-branch-policies --jq '.branch_policies[].name'
 ```
 
 The last command must print `main` and nothing else. Then copy the key from central's SSM into the
 Environment without printing it, with AWS credentials for the stage's account:
 
 ```sh
-aws ssm get-parameter --name /forge-central/dev/hilt/partner-key --with-decryption --query Parameter.Value --output text | gh secret set HILT_PARTNER_KEY --env dev --repo fil-forge/infra-nodes
+aws ssm get-parameter --name /forge-central/staging/hilt/partner-key --with-decryption --query Parameter.Value --output text | gh secret set HILT_PARTNER_KEY --env staging --repo fil-forge/infra-nodes
 ```
 
 Repeat that whenever central's `hilt/partner-key` changes. Until then, every end-to-end test on
 that stage fails with HTTP 401.
 
 The workflow names the Environment with `deployment: false`, so its runs create no deployment
-records. Each dev and staging node's job names its stage's Environment, so `test-nodes.yml` runs
+records. Each staging node's job names its stage's Environment, so `test-nodes.yml` runs
 from `main` alone, smoke test included. A prod node's job names no Environment and reads no secret.
 
 ### Cleaning up after the end-to-end test
@@ -2679,18 +2620,18 @@ names lead back to them. The S3 key the test minted has expired by now, so mint 
 
 Read the partner key while your AWS credentials still point at central, then give the S3 client
 its own files, so the credentials in your environment do not override them. The values below are
-dev's; take `HILT_URL`, `REGION_LABEL` and `INGOT_HOSTNAME` from the node's `node.env`.
+staging/eu-central-3's; take `HILT_URL`, `REGION_LABEL` and `INGOT_HOSTNAME` from the node's `node.env`.
 
 ```sh
-NAME=infra-nodes-e2e-dev-1234567890-1
-HILT_URL=https://auth.latest.dev.fil-forge.com
-HILT_PARTNER_KEY="$(aws ssm get-parameter --name /forge-central/dev/hilt/partner-key --with-decryption --query Parameter.Value --output text)"
+NAME=infra-nodes-e2e-staging-eu-central-3-1234567890-1
+HILT_URL=https://auth.staging.fil-forge.com
+HILT_PARTNER_KEY="$(aws ssm get-parameter --name /forge-central/staging/hilt/partner-key --with-decryption --query Parameter.Value --output text)"
 hilt() { curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$HILT_PARTNER_KEY") -H 'Content-Type: application/json' "$@"; }
 
 dir="$(mktemp -d)"
 unset AWS_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 export AWS_CONFIG_FILE="$dir/config" AWS_SHARED_CREDENTIALS_FILE="$dir/credentials"
-printf '[default]\nregion = us-east-9\nendpoint_url = https://s3.us-east-9.latest.dev.filonecontent.com\ns3 =\n  addressing_style = path\n' >"$AWS_CONFIG_FILE"
+printf '[default]\nregion = eu-central-3\nendpoint_url = https://s3.eu-central-3.staging.filonecontent.com\ns3 =\n  addressing_style = path\n' >"$AWS_CONFIG_FILE"
 hilt -X POST "$HILT_URL/tenants/$NAME/access-keys" \
   -d '{"name":"manual-cleanup-'"$(date +%s)"'","permissions":["s3:ListBucket","s3:DeleteObject","s3:DeleteBucket","s3:ListBucketMultipartUploads","s3:AbortMultipartUpload"]}' |
   jq -r '"[default]\naws_access_key_id = \(.accessKeyId)\naws_secret_access_key = \(.secretAccessKey)"' >"$AWS_SHARED_CREDENTIALS_FILE"

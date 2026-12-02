@@ -1,5 +1,12 @@
 # An appliance runs one Piri per storage volume
 
+> **Update 2026-12-02:** The dev node and its Terraform were removed. Staging runs three Piris and
+> tests this setup before production; the per-Piri EBS volumes described below existed on dev
+> alone. Every merged change deploys to staging. Promotion goes from staging to prod;
+> see the RFC "Continuous Deployment to Staging"
+> ([fil-one/RFC#43](https://github.com/fil-one/RFC/pull/43),
+> `rfcs/2026-11-continuous-deployment-to-staging.md`).
+
 Production appliances attach several storage volumes to one machine. Each volume gets its own Piri,
 and one Ingot serves them all. Dev and staging run three Piris each, so this setup is tested against
 the current Forge version before production runs it (FIL-1503).

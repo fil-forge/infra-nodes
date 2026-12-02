@@ -3,13 +3,14 @@
 Deployment configuration for FilOne Appliance nodes: the regional half of the Forge network.
 
 An appliance is one Piri storage node per storage volume and one Ingot S3 gateway in front of them,
-running under Docker Compose on a single host, with the local OpenBao and Postgres they need. Dev
+running under Docker Compose on a single host, with the local OpenBao and Postgres they need. Prod
 runs Grafana Alloy in the platform project; staging uses the host-owned Alloy service. Central
 services live in [infra-central](https://github.com/fil-forge/infra-central); a node talks to them
 over public HTTPS and unseals its OpenBao against theirs.
 
-Two nodes: `dev`, an EC2 node in us-east-2 paired with infra-central's dev stage; and
-`staging/eu-central-3`, a bare-metal Servers.com appliance paired with the staging services.
+Two nodes: `staging/eu-central-3`, a bare-metal Servers.com appliance paired with infra-central's
+staging stage; and `prod/us-east-2`, a bare-metal appliance on the IST-1 host paired with the prod
+stage.
 
 ## Contents
 
@@ -18,7 +19,6 @@ Two nodes: `dev`, an EC2 node in us-east-2 paired with infra-central's dev stage
 - [How a change reaches a node](#how-a-change-reaches-a-node)
 - [Secrets](#secrets)
 - [Bringing up a node](#bringing-up-a-node)
-- [What survives a destroy](#what-survives-a-destroy)
 - [Before production](#before-production)
 - [Development](#development)
 - [Related](#related)
@@ -38,52 +38,50 @@ Two nodes: `dev`, an EC2 node in us-east-2 paired with infra-central's dev stage
      chain.love      OpenBao ──── unseals against ssm.<forge> (infra-central)
 ```
 
-On the dev node `<forge>` is `latest.dev.fil-forge.com`, `<content>` is
-`latest.dev.filonecontent.com` and `<region>` is `us-east-9`. The Piris and the central services
+On the staging node `<forge>` is `staging.fil-forge.com`, `<content>` is
+`staging.filonecontent.com` and `<region>` is `eu-central-3`. The Piris and the central services
 answer on the Forge domain; Ingot answers on the content one, and that hostname with `did:web:` in
 front is the identity central addresses its delegation to. Both names come from [RFC 16][rfc-16].
 Each Piri is a storage node of its own, with its own key, wallet and database; sprue spreads
-uploads across them. On dev each Piri also has its own volume, as it will in production, while
-staging's Piris share one data disk.
+uploads across them. Staging runs three Piris on one data disk. Prod runs one Piri, whose blobs go
+to object storage over S3.
 [The decision record](docs/decisions/2026-10-multiple-piri-per-appliance.md) explains the layout.
 
 [rfc-16]: https://github.com/fil-one/RFC/blob/main/rfcs/2026-07-forge-service-identities.md
 
-Two Compose projects. **platform** is OpenBao and Postgres; dev also runs Caddy and Alloy there,
+Two Compose projects. **platform** is OpenBao and Postgres; prod also runs Caddy and Alloy there,
 while staging imports its Caddy configuration into the host-owned service and uses its host-owned
 Alloy. **apps** is the Piris and Ingot. They are separate because they restart on different terms:
 an apps deploy restarts only the apps whose files changed, one Piri at a time, while a platform
 deploy that has anything to apply stops all of them first, because they run on top of Postgres and
 Caddy. Both wait for the Piris' proving windows.
 
-The Piris, Ingot, Postgres and OpenBao publish no public ports. Dev Caddy reaches the apps on the
-shared `filone` Docker network. On staging, the Piris and Ingot bind only to host loopback and the
-host-owned Caddy proxies them; OpenBao is not on the Docker network.
+The Piris, Ingot, Postgres and OpenBao publish no public ports. On prod, Caddy reaches the apps on
+the shared `filone` Docker network. On staging, the Piris and Ingot bind only to host loopback and
+the host-owned Caddy proxies them; OpenBao is not on the Docker network.
 
 ## Repository layout
 
 ```
 terraform/
   modules/
-    shared/constants/   account ids, the Route53 zones, the state bucket name
+    shared/constants/   account ids, the state bucket name
     tfstate/            the state bucket, created by the bootstrap root
-    node/               a node: EC2, its EBS volumes, an Elastic IP, a security
-                        group, DNS, IAM, and the cloud-init that prepares the box
   envs/
     bootstrap/nonprod/  applied by hand, once per account
-    dev/                the EC2 dev node
     staging/
-      eu-central-3/     the bare-metal staging appliance
+      eu-central-3/     DNS records for the bare-metal staging appliance
 nodes/
-  dev/
-    node.env            everything about this node that is not a secret
-    platform/           OpenBao, Postgres, Caddy, Alloy
-    apps/               the Piris, Ingot
   staging/
-    eu-central-3/       the same three, for the staging appliance
+    eu-central-3/
+      node.env          everything about this node that is not a secret
+      platform/         OpenBao, Postgres
+      apps/             the Piris, Ingot
+  prod/
+    us-east-2/          the same three, for the prod appliance, with Caddy and
+                        Alloy in its platform project
 scripts/
   host/                 run on the node: provision, deploy, reconcile, keygen, onboarding
-  operator/             run from a laptop with AWS credentials for the node's account
   ci/                   run by the workflows, and by a person at a terminal
     test-nodes/         helpers that only one workflow runs, in a directory named after it
 systemd/                the reconcile timer and the seal-token renewal timer
@@ -94,8 +92,7 @@ docs/
 ```
 
 A node's directory under `nodes/` is its name: `FILONE_NODE` in `/etc/fil-one/node.conf` is the
-path, so a stage with one node states it flat and a stage with several nests them by region label.
-`dev` is the first, `staging/eu-central-3` the second.
+path, nested by region label: `staging/eu-central-3`, `prod/us-east-2`.
 
 Each node owns its Compose files and templates rather than sharing a parameterized stack. A change
 is made on one node, watched, and copied to the next; a shared stack would change every node at the
@@ -116,13 +113,12 @@ pass.
 
 A prod node takes staging's pins only when a person merges its promotion pull request, which
 [`promote-prod.yml`](.github/workflows/promote-prod.yml) rebuilds on each commit staging passes
-Test nodes on. Each prod node has its own, so regions upgrade one at a time. The dev node no longer
-receives bumps: it runs the pins it had at the cutover until it is torn down
+Test nodes on. Each prod node has its own, so regions upgrade one at a time
 ([RFC](https://github.com/fil-one/RFC/blob/main/rfcs/2026-11-continuous-deployment-to-staging.md)).
 
 An apps deploy waits for `piri status upgrade-check` to report a safe window before restarting each
-Piri, so an image bump never costs a proof. The gate runs in dev too — a mechanism that only runs in
-production is a mechanism nobody has tested.
+Piri, so an image bump never costs a proof. The gate runs on staging too, because a mechanism that
+only runs in production is a mechanism nobody has tested.
 
 Each completed pass stamps `deploy_last_success_timestamp`, which Alloy ships to Grafana Cloud. It
 is stamped even when nothing was deployed, because it exists to go stale when the node stops
@@ -158,13 +154,12 @@ nothing. Nothing secret is written to a disk that survives a reboot.
 Six steps, in [docs/RUNBOOK.md](docs/RUNBOOK.md) with the commands:
 
 1. Apply `terraform/envs/bootstrap/nonprod` by hand, once per account.
-2. Apply `terraform/envs/dev` for EC2 dev. For bare-metal staging, apply the DNS-only
-   `terraform/envs/staging/eu-central-3` root, configure Caddy's public and Docker-only firewall
-   rules, and run `scripts/host/bootstrap-staging-eu-central-3.sh` on the server. The staging
-   runbook has the exact UFW rules.
-3. Have central mint the unseal token, which is bound to the Elastic IP the apply just allocated,
-   and on a node that takes backups the backup key, and send back the wrapping tokens that claim
-   them.
+2. Prepare the host. For staging, apply the DNS-only `terraform/envs/staging/eu-central-3` root,
+   configure Caddy's public and Docker-only firewall rules, and run
+   `scripts/host/bootstrap-staging-eu-central-3.sh` on the server. The staging runbook has the
+   exact UFW rules. For prod, run `scripts/host/bootstrap-prod-us-east-2.sh` on the host.
+3. Have central mint the unseal token, which is bound to the host's fixed address, and on a node
+   that takes backups the backup key, and send back the wrapping tokens that claim them.
 4. Run `provision-platform.sh` on the node: initialise OpenBao, store and check the backup key, install the
    identity tooling, generate keys, start the platform.
 5. Run `onboarding-request.sh`, send what it prints to Forge Central, and install the delegation
@@ -174,29 +169,12 @@ Six steps, in [docs/RUNBOOK.md](docs/RUNBOOK.md) with the commands:
 Steps 3 and 5 are a conversation with Forge Central. Each side sends the other what it cannot
 produce itself, and neither needs a credential for the other's account.
 
-## What survives a destroy
-
-The instance is disposable. Terminating and replacing it loses the OS, the images and the checkout,
-all of which are rebuilt from this repository.
-
-`prevent_destroy` is on the EBS volumes and the Elastic IP:
-
-- the **control volume** holds the node's identity, its Postgres data and its certificates
-- the **data volume** holds Ingot's cache and catalog log
-- each **Piri volume** holds that Piri's blobs
-- the **Elastic IP** is what the unseal token is bound to and what every hostname resolves to
-
-Losing the control volume loses the node's keys, which means new Piri DIDs and a full
-re-onboarding at central. Ingot's `did:web` is derived from the region label and the content domain,
-both of which central holds, so a rebuilt node publishes a new key under the same DID and central's
-delegation to it survives. Dev takes no backups, by decision.
-
 ## Before production
 
 What this repository should have before a node carries anything that matters. Each is tracked in
 Linear.
 
-**A backup strategy.** Dev runs with none. Staging uploads a daily OpenBao raft snapshot to
+**A backup strategy.** Staging uploads a daily OpenBao raft snapshot to
 central's backup bucket, and another after each write to OpenBao.
 [Restore the appliance's OpenBao from a snapshot](docs/runbook/restore-openbao-from-snapshot.md)
 brings a lost store back, and [FIL-1166][] tracks the first restore drill on staging. Postgres
@@ -207,9 +185,9 @@ OpenBao's transit engine over a unix socket; everything else is still a file ren
 by the deploy scripts. [FIL-1167][] is Piri, [FIL-1168][] is Ingot, and [FIL-1183][] removes the
 rendering step once both have landed.
 
-**A decision about who owns the reverse proxy.** Dev runs Caddy in its own Compose project; staging
-imports a snippet into the host's. Production is the staging arrangement, on hardware belonging to a
-storage provider. Caddy is the only component that sees a request before Piri or Ingot, and the only
+**A decision about who owns the reverse proxy.** Prod runs Caddy in its own Compose project; staging
+imports a snippet into the host's. A production node on hardware belonging to a storage provider
+takes the staging arrangement. Caddy is the only component that sees a request before Piri or Ingot, and the only
 one that sees a request they never answered, so a proxy we do not control takes certificate expiry,
 error rate and latency with it. [FIL-1385][] is the decision; [FIL-1384][] is the part worth doing
 whichever way it goes.
@@ -262,9 +240,10 @@ merging on the previous head's decision.
 
 The container images are outside all of this, and no ecosystem reads them. Piri and Ingot have a
 mechanism of their own: each dispatches its new digest here when it publishes, which is
-[how a change reaches a node](#how-a-change-reaches-a-node) above. The platform images in
-`nodes/dev/platform/versions.env` stay on mutable tags and are a hand edit; pinning them by digest
-with automated bump pull requests is [FIL-1165][].
+[how a change reaches a node](#how-a-change-reaches-a-node) above. The platform images are a hand
+edit: `nodes/staging/eu-central-3/platform/versions.env` names mutable tags, and
+`nodes/prod/us-east-2/platform/versions.env` pins digests. Automated bump pull requests for them are
+[FIL-1165][].
 
 [FIL-1165]: https://linear.app/filecoin-foundation/issue/FIL-1165
 
