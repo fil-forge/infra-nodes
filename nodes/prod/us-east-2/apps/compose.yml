@@ -111,10 +111,6 @@ services:
       # The node's Alloy, on the filone network, as on dev.
       OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${STAGE}
-      # One HTTP/1.1 connection per blob PUT to a Piri. Over HTTP/2 Go's client
-      # multiplexes every concurrent PUT on one connection to Caddy, and that
-      # connection held all uploads to a single connection's throughput.
-      GODEBUG: http2client=0
       # Go runtime profiles, served inside the container only and fetched with
       # `docker exec`; see "Piri or Ingot uses too much memory" in
       # docs/RUNBOOK.md. An Ingot image older than fil-forge/ingot#453 ignores
