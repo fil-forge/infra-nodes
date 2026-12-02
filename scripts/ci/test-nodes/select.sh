@@ -9,8 +9,8 @@
 # the chosen stages:
 #
 #   scripts/ci/test-nodes/select.sh                       every node
-#   scripts/ci/test-nodes/select.sh dev                   every dev node
-#   scripts/ci/test-nodes/select.sh dev,staging           every dev and staging node
+#   scripts/ci/test-nodes/select.sh staging               every staging node
+#   scripts/ci/test-nodes/select.sh staging,prod          every staging and prod node
 #   scripts/ci/test-nodes/select.sh "" staging/eu-central-3
 #   scripts/ci/test-nodes/select.sh staging staging/eu-central-3
 #
@@ -35,12 +35,12 @@ set -euo pipefail
 
 # The stages whose nodes Test nodes checks. The run-name in
 # .github/workflows/test-nodes.yml names these stages too; change both together.
-TESTED_STAGES='["dev", "staging", "prod"]'
+TESTED_STAGES='["staging", "prod"]'
 
 # The tested stages whose nodes also get the end-to-end test. Each has a GitHub
 # Environment named after it, holding the partner key the test uses. Prod stays
 # out until FIL-1491 finds a credential that cannot reach customer tenants.
-E2E_STAGES='["dev", "staging"]'
+E2E_STAGES='["staging"]'
 
 usage="usage: scripts/ci/test-nodes/select.sh [<stages> [<nodes>]]"
 [ $# -le 2 ] || { echo "$usage" >&2; exit 2; }

@@ -286,8 +286,8 @@ services:
       ENGINE_PORT: "8080"
       # Requests for this region go to Ingot over the filone network rather
       # than out through the host Caddy and back. SigV4 signs the host the
-      # engine contacts, so the tenant's key still verifies. Other regions
-      # (the dev node's) go to the endpoint the console sends.
+      # engine contacts, so the tenant's key still verifies. Other regions go
+      # to the endpoint the console sends.
       ENGINE_S3_ENDPOINT_OVERRIDE: ${REGION_LABEL}=http://ingot:9000
       # TEI serves the OpenAI-compatible API under /v1; the engine appends
       # /embeddings.

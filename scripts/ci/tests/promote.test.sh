@@ -94,8 +94,8 @@ pins() {
 
 # A repository whose history holds two dev bumps of piri from before staging
 # took bumps directly, each naming the commit it was built from. Staging has
-# taken the second through a promotion; dev too. Both prod nodes still pin the
-# first.
+# taken the second through a promotion, and nodes/dev has since left the tree,
+# so the bumps are found in history alone. Both prod nodes still pin the first.
 setup() {
   current="$1"
   CASE="$WORK/case-$((++case_count))"
@@ -131,6 +131,8 @@ setup() {
   commit "Bump piri on dev to sha256:0000000 (#11)" "- Commit: https://github.com/fil-forge/piri/commit/$COMMIT_NEW"
   pins nodes/staging/eu-central-3/apps/versions.env "$PIRI_NEW"
   commit "Promote dev's images to staging (#12)"
+  rm -r nodes/dev
+  commit "Remove the dev node"
 
   git remote add origin "$CASE/origin.git"
   git push --quiet origin main
@@ -239,8 +241,8 @@ git push --quiet --force origin held:bot/promote-prod-us-east-2
 git checkout --quiet main
 held=$(git rev-parse held)
 echo https://github.com/fil-forge/infra-nodes/pull/1 >"$STUB_STATE/pr_url"
-pins nodes/dev/apps/versions.env "$(digest 3)"
-commit "Bump piri on dev (#16)"
+pins nodes/staging/eu-central-3/apps/versions.env "$(digest 3)"
+commit "Bump piri on staging (#16)"
 git push --quiet origin main
 promote prod/us-east-2
 check "origin still has the person's head" test "$(origin_head bot/promote-prod-us-east-2)" = "$held"
@@ -266,28 +268,28 @@ check "both prod nodes are in the matrix" \
 
 echo "node-passed.sh"
 
-# jobs <dev conclusion> <staging conclusion>: a run's jobs, as the API lists them.
+# jobs <prod conclusion> <staging conclusion>: a run's jobs, as the API lists them.
 jobs() {
-  jq -n --arg dev "$1" --arg staging "$2" \
-    '{jobs: [{name: "Test dev", conclusion: $dev}, {name: "Test staging/eu-central-3", conclusion: $staging}]}'
+  jq -n --arg prod "$1" --arg staging "$2" \
+    '{jobs: [{name: "Test prod/us-east-2", conclusion: $prod}, {name: "Test staging/eu-central-3", conclusion: $staging}]}'
 }
-# <node>:<dev conclusion>:<staging conclusion>:<expected>
-gate_cases="dev:success:failure:true dev:failure:success:false dev:cancelled:success:false
+# <node>:<prod conclusion>:<staging conclusion>:<expected>
+gate_cases="prod/us-east-2:success:failure:true prod/us-east-2:failure:success:false prod/us-east-2:cancelled:success:false
 staging/eu-central-3:failure:success:true staging/eu-central-3:success:failure:false"
 for gate_case in $gate_cases; do
   gate_node=${gate_case%%:*}
   rest=${gate_case#*:}
-  dev=${rest%%:*}
+  prod=${rest%%:*}
   rest=${rest#*:}
   staging=${rest%%:*}
   expected=${rest#*:}
-  setup "$gate_node, with dev $dev and staging $staging"
-  jobs "$dev" "$staging" >"$STUB_STATE/jobs.json"
+  setup "$gate_node, with prod $prod and staging $staging"
+  jobs "$prod" "$staging" >"$STUB_STATE/jobs.json"
   check "prints passed=$expected" test "$(scripts/ci/node-passed.sh 77 "$gate_node" 2>/dev/null)" = "passed=$expected"
 done
 
 setup "a run without the node's job"
-echo '{"jobs": [{"name": "Test dev", "conclusion": "success"}]}' >"$STUB_STATE/jobs.json"
+echo '{"jobs": [{"name": "Test prod/us-east-2", "conclusion": "success"}]}' >"$STUB_STATE/jobs.json"
 check "fails" not scripts/ci/node-passed.sh 77 staging/eu-central-3
 
 echo

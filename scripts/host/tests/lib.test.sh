@@ -8,7 +8,7 @@
 # directory, on a node whose node.env says it is a mount point of its own.
 #
 # Covers moving OpenBao's store aside and back, on a node where the raft
-# directory shares its parent's filesystem (dev, staging) and on one where it
+# directory shares its parent's filesystem (staging) and on one where it
 # is a mount point of its own (prod/us-east-2's control/openbao dataset); the
 # node.env values provision-apps.sh and deploy-apps.sh require for the
 # apps, and the secrets they need in OpenBao; the
@@ -416,7 +416,7 @@ object storage, chain.love token missing|yes|piri_s3_access_key_id piri_s3_secre
 object storage, all three stored|yes|chain_rpc_token piri_s3_access_key_id piri_s3_secret_access_key|-
 CASES
 
-for node in dev staging/eu-central-3 prod/us-east-2; do
+for node in staging/eu-central-3 prod/us-east-2; do
   current="$node"
   # shellcheck disable=SC1090
   check "passes require_apps_inputs" \
@@ -517,7 +517,6 @@ check_placeholders() { # check_placeholders <node> pass|refuse [name that passes
     check "${line#require_configured }: $want" test "$result" = "$want"
   done <<<"$refusals"
 }
-check_placeholders dev pass
 check_placeholders staging/eu-central-3 pass
 check_placeholders prod/us-east-2 pass
 
@@ -526,7 +525,7 @@ check_placeholders prod/us-east-2 pass
 current="a value left at its placeholder"
 while read -r _ name placeholder; do
   result=pass
-  (FILONE_NODE_DIR="$NODES/dev"; printf -v "$name" '%s' "$placeholder"; require_configured "$name" "$placeholder") \
+  (FILONE_NODE_DIR="$NODES/staging/eu-central-3"; printf -v "$name" '%s' "$placeholder"; require_configured "$name" "$placeholder") \
     2>/dev/null || result=refuse
   check "$name $placeholder: refuse" test "$result" = refuse
 done <<<"$refusals"

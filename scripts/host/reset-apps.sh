@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Wipe Piri's and Ingot's state on a node, and keep everything that identifies
-# the node. For dev and staging. Production is refused unless --production is
+# the node. For staging. Production is refused unless --production is
 # given, for a production stage that holds nothing worth keeping.
 #
 # Wiped: the ingot database, every Piri database (piri on a one-Piri node,
@@ -96,7 +96,7 @@ done
 filone_init
 
 case "$STAGE" in
-  dev | staging)
+  staging)
     [ "$production" -eq 0 ] || die "--production is for the prod stage; this node's stage is '$STAGE'"
     ;;
   prod)
@@ -105,7 +105,7 @@ case "$STAGE" in
     [ "$assume_yes" -eq 0 ] ||
       die "--yes is refused with --production; the confirmation is always asked for on prod"
     ;;
-  *) die "refusing to reset the apps on stage '$STAGE'; only dev, staging and prod can be reset" ;;
+  *) die "refusing to reset the apps on stage '$STAGE'; only staging and prod can be reset" ;;
 esac
 
 container_running "$POSTGRES_CONTAINER" ||

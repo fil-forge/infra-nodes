@@ -1,10 +1,10 @@
 # Platform services for the prod/us-east-2 node: OpenBao, Postgres, Caddy and
 # Alloy.
 #
-# The dev node's four services, with bare-metal paths: every bind below from
-# /mnt sits on a ZFS dataset scripts/host/bootstrap-prod-us-east-2.sh creates
-# under /mnt/data/fil-one, which its test checks. OpenBao and Postgres carry staging's limits; Caddy and
-# Alloy have none, as on dev.
+# Every bind below from /mnt sits on a ZFS dataset
+# scripts/host/bootstrap-prod-us-east-2.sh creates under /mnt/data/fil-one,
+# which its test checks. OpenBao and Postgres carry staging's limits; Caddy and
+# Alloy have none.
 #
 # Run through scripts/host/deploy-platform.sh, which supplies the env files and
 # renders the secrets these definitions point at.
@@ -19,7 +19,7 @@ services:
     image: ${OPENBAO_IMAGE}
     container_name: filone-openbao
     # Root so the entrypoint can chown the raft directory before it drops to
-    # the `openbao` user; see the dev node's compose.yml.
+    # the `openbao` user; see the staging node's compose.yml.
     user: "0:0"
     command: ["server", "-config=/etc/openbao/bao.hcl"]
     environment: ["VAULT_TRANSIT_SEAL_TOKEN=${SEAL_TOKEN}"]
@@ -59,8 +59,8 @@ services:
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
       # Read only when the data directory is empty. PostgreSQL's builtin
-      # C.UTF-8 sorts by code point, the order dev and staging get from
-      # glibc's C.UTF-8, and does not depend on the image's C library.
+      # C.UTF-8 sorts by code point, the order staging gets from glibc's
+      # C.UTF-8, and does not depend on the image's C library.
       POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8 --encoding=UTF8
     volumes:
       - type: bind
@@ -69,7 +69,7 @@ services:
         bind:
           create_host_path: false
     healthcheck:
-      # -h 127.0.0.1 forces a TCP check; see the dev node's compose.yml.
+      # -h 127.0.0.1 forces a TCP check; see the staging node's compose.yml.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U admin -d admin"]
       start_interval: 1s
       interval: 5s
@@ -81,7 +81,7 @@ services:
     restart: unless-stopped
     networks: [filone]
 
-  # Idempotent role and database creation; see the dev node's compose.yml.
+  # Idempotent role and database creation; see the staging node's compose.yml.
   postgres-init:
     image: ${POSTGRES_IMAGE}
     depends_on: { postgres: { condition: service_healthy } }
@@ -107,8 +107,8 @@ services:
     networks: [filone]
 
   # Terminates TLS for the node's public hostnames and obtains and renews their
-  # certificates over ACME. Publishes 80 and 443 on every host address, as on
-  # dev. The host has one public address, so that is the one it serves. If the
+  # certificates over ACME. Publishes 80 and 443 on every host address. The
+  # host has one public address, so that is the one it serves. If the
   # host gains a second, bind both ports to the public address alone, as
   # "<address>:80:80" and "<address>:443:443".
   caddy:

@@ -2,7 +2,7 @@
 # DSN and the region-key token, so it is rendered into the root-only tmpfs.
 #
 # Caddy terminates TLS and forwards here over the filone network. Path-style
-# only, as on dev: there is no wildcard certificate for bucket hostnames.
+# only: there is no wildcard certificate for bucket hostnames.
 addr: "0.0.0.0:9000"
 region: ${REGION_LABEL}
 data_dir: /data

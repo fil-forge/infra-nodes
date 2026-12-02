@@ -4,6 +4,10 @@ services:
   openbao:
     image: ${OPENBAO_IMAGE}
     container_name: filone-openbao
+    # Start the entrypoint as root so it can chown the bind mount below. It
+    # chowns /openbao/file, /openbao/config and /openbao/logs and then drops to
+    # the `openbao` user, so the server itself never runs as root and the raft
+    # path has to be one of those three.
     user: "0:0"
     command: ["server", "-config=/etc/openbao/bao.hcl"]
     environment: ["VAULT_TRANSIT_SEAL_TOKEN=${SEAL_TOKEN}"]
@@ -45,6 +49,10 @@ services:
         bind:
           create_host_path: false
     healthcheck:
+      # -h 127.0.0.1 forces a TCP check. On a fresh data directory the image
+      # runs a temporary bootstrap server on the unix socket only while initdb
+      # runs; a socket-based pg_isready reports healthy during that window, so
+      # postgres-init connects too early and psql exits 2.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U admin -d admin"]
       start_interval: 1s
       interval: 5s
@@ -61,6 +69,10 @@ services:
     restart: unless-stopped
     networks: [filone]
 
+  # Create the per-service roles once Postgres is up. Idempotent: a guarded
+  # CREATE via \gexec, plus an unconditional ALTER ROLE so a re-rendered
+  # password applies. Passwords land inside SQL string literals, which is safe
+  # only because every password this node generates is hex.
   postgres-init:
     image: ${POSTGRES_IMAGE}
     depends_on: { postgres: { condition: service_healthy } }

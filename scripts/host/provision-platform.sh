@@ -60,7 +60,7 @@ else
   echo
   # One recovery share. A transit-sealed OpenBao unseals without them, so these
   # exist only to regenerate a root token, and splitting that across several
-  # operators buys nothing for a dev node.
+  # operators buys nothing.
   docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 "$FILONE_BAO_CONTAINER" \
     bao operator init -recovery-shares=1 -recovery-threshold=1
   echo

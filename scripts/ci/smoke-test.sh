@@ -15,8 +15,8 @@
 #   scripts/ci/smoke-test.sh <node> [--revision <sha>]
 #
 # Example:
-#   scripts/ci/smoke-test.sh dev
-#   scripts/ci/smoke-test.sh dev --revision "$(git rev-parse HEAD)"
+#   scripts/ci/smoke-test.sh staging/eu-central-3
+#   scripts/ci/smoke-test.sh staging/eu-central-3 --revision "$(git rev-parse HEAD)"
 #
 # --revision also requires the node to have reached that commit or a descendant
 # of it, which is what a run after a merge checks. The node stamps a commit on

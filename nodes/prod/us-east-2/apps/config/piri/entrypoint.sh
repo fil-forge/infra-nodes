@@ -7,16 +7,16 @@ BASE_CONFIG=/config/piri-base-config.toml
 DATA_DIR=/data/piri
 TEMP_DIR=/tmp/piri
 CONFIG_FILE="$DATA_DIR/piri-config.toml"
-# A hash of the base config and init's arguments; see the dev entrypoint.
+# A hash of the base config and init's arguments; see the staging entrypoint.
 INIT_STAMP="$DATA_DIR/piri-init.stamp"
 # Earlier versions' copy of the base config. No longer written, and left in
 # place so a revert, and pdp-gate.sh, still find it.
 LEGACY_SNAPSHOT="$DATA_DIR/piri-base-config.applied.toml"
 # Written when a re-run of init fails and the existing config is served: the
 # binary's hash, config version and inputs hash attempted. While all three
-# match, later starts skip init; see the dev entrypoint.
+# match, later starts skip init; see the staging entrypoint.
 INIT_FAILED="$DATA_DIR/piri-init.failed"
-# The config as it was before a re-run of init; see the dev entrypoint.
+# The config as it was before a re-run of init; see the staging entrypoint.
 CONFIG_BEFORE="$DATA_DIR/piri-config.toml.before-init"
 
 # The proof set IDs a config names, sorted and on one line; empty if none.
@@ -70,7 +70,7 @@ set -- /usr/bin/piri init \
 # wallet could create a new proof set on chain as a side effect of a restart.
 INPUTS=$( { cat "$BASE_CONFIG"; printf '%s\n' "$@"; } | sha256sum | cut -d' ' -f1)
 
-# A copy left by a re-run that never finished goes back first; see the dev
+# A copy left by a re-run that never finished goes back first; see the staging
 # entrypoint.
 if [ -f "$CONFIG_BEFORE" ]; then
   echo "WARNING: restoring the config from before an init that did not finish" >&2
@@ -129,7 +129,7 @@ else
     set -- timeout -s KILL "$INIT_TIMEOUT" "$@"
   fi
   # On a re-run, the proof set the node has been proving, for the check after
-  # init; see the dev entrypoint for why.
+  # init; see the staging entrypoint for why.
   OLD_PROOF_SET=""
   INIT_SKIPPED=""
   if [ "$REASON" != "no config yet" ]; then
@@ -173,7 +173,7 @@ else
   # A config naming a different proof set means init created or adopted one;
   # put the old config back and serve it. The copy also goes back after any run
   # that did not succeed, or that exited 0 leaving no proof set, and such a run
-  # is not a success. See the dev entrypoint.
+  # is not a success. See the staging entrypoint.
   PROOF_SET_CHANGED=""
   if [ -f "$CONFIG_BEFORE" ]; then
     NEW_PROOF_SET=$(proof_sets "$CONFIG_FILE")
