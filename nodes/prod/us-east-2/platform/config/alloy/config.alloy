@@ -107,9 +107,9 @@ discovery.relabel "containers" {
 	}
 
 	// The Piris are one service with one instance per storage volume, so
-	// piri-0, piri-1 and piri-2 share service_name ...-piri, the name their
-	// metrics carry too, and are told apart by instance: <node>/piri-<n>, the
-	// service.instance.id each Piri reports.
+	// piri-0, piri-1 and piri-2 share service_name ...-piri and are told apart
+	// by instance: <node>/piri-<n>, the service.instance.id each Piri reports.
+	// Piri's OTLP metrics and its cAdvisor series below carry the same pair.
 	rule {
 		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
 		regex         = "(piri)-[0-9]+"
@@ -284,13 +284,22 @@ prometheus.relabel "containers" {
 		action        = "drop"
 	}
 
-	// One service_name per Compose service, piri-0 included, as on staging. The
-	// container logs above give every Piri one -piri service_name. The alerts
-	// group these series by service_name, so a shared name would keep them quiet
-	// while one Piri was down and another still ran.
+	// The same service_name as the container's logs, so one query joins a
+	// container's logs and its metrics.
 	rule {
 		source_labels = ["container_label_com_docker_compose_service"]
 		regex         = "(.+)"
+		replacement   = sys.env("SERVICE_NAME_PREFIX") + "-$1"
+		target_label  = "service_name"
+	}
+
+	// Every Piri shares ...-piri, as its logs and OTLP metrics do, and the
+	// instance rule at the end tells them apart. infra-central's container
+	// alerts have to group by instance as well as service_name, or one Piri
+	// down while another runs on this node stays quiet.
+	rule {
+		source_labels = ["container_label_com_docker_compose_service"]
+		regex         = "(piri)-[0-9]+"
 		replacement   = sys.env("SERVICE_NAME_PREFIX") + "-$1"
 		target_label  = "service_name"
 	}
@@ -306,6 +315,15 @@ prometheus.relabel "containers" {
 	rule {
 		replacement  = sys.env("FILONE_NODE")
 		target_label = "instance"
+	}
+
+	// Except each Piri, which takes <node>/piri-<n>, the instance its logs and
+	// OTLP metrics carry. After the rule above, which would overwrite it.
+	rule {
+		source_labels = ["container_label_com_docker_compose_service"]
+		regex         = "(piri-[0-9]+)"
+		replacement   = sys.env("FILONE_NODE") + "/$1"
+		target_label  = "instance"
 	}
 }
 

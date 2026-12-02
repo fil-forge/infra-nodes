@@ -404,13 +404,38 @@ Route that scrape through a `prometheus.relabel` component that sets
 `service_name="appliance-staging-eu-central-3-host"`, `node`, `region` and
 `instance="staging/eu-central-3"` on every series, as `nodes/dev/platform/config/alloy/config.alloy`
 does for dev. Route the cAdvisor scrape through a `prometheus.relabel` component
-with the rules above except the Piri one, so each Piri keeps its own
-`service_name` (`appliance-staging-eu-central-3-piri-0`), which is what the host
-ships today. infra-central's container alerts group by `service_name`, and a
-shared `-piri` would keep them quiet while one Piri was down and another ran.
+with the rules above, the Piri ones included, so every Piri's container metrics
+carry the `service_name` and `instance` its logs and OTLP metrics carry:
+`appliance-staging-eu-central-3-piri` and `staging/eu-central-3/piri-<n>`.
+Add the Piri rules only once infra-central's container alerts ("Appliance
+container is not running" and the container CPU and memory alerts) group by
+`instance` as well as `service_name`. While they group by `service_name` alone,
+the three Piris share one group, and one Piri down while another runs stays
+quiet.
 On cAdvisor series the Compose labels arrive as
 `container_label_com_docker_compose_project` and
-`container_label_com_docker_compose_service`.
+`container_label_com_docker_compose_service`, so the Piri rules read:
+
+```alloy
+rule {
+    source_labels = ["container_label_com_docker_compose_project", "container_label_com_docker_compose_service"]
+    separator     = ";"
+    regex         = "filone-apps;(piri)-[0-9]+"
+    replacement   = "appliance-staging-eu-central-3-$1"
+    target_label  = "service_name"
+}
+
+rule {
+    source_labels = ["container_label_com_docker_compose_project", "container_label_com_docker_compose_service"]
+    separator     = ";"
+    regex         = "filone-apps;(piri-[0-9]+)"
+    replacement   = "staging/eu-central-3/$1"
+    target_label  = "instance"
+}
+```
+
+The Piri `instance` rule goes last in the component, after the static
+`instance` rule below, which would otherwise overwrite it.
 
 **The cAdvisor component needs `node`, `region` and `instance` as static rules
 as well**, alongside the Compose-label rules. Those rules read labels that
