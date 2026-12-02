@@ -10,6 +10,12 @@ data_dir: /data
 # ingot/blobs dataset; node.env says how it is sized.
 local_blob_max_bytes: ${INGOT_LOCAL_BLOB_MAX_BYTES}
 log_level: info
+# Idle connections Ingot keeps to the Piri for its blob PUTs and retrieval
+# GETs (HTTP/1.1, one connection per transfer in flight), so a transfer reuses
+# a connection instead of opening a new TCP connection and TLS session. Sized
+# for the IST-1 capture load, about 100 concurrent PUTs, all to this node's
+# one Piri.
+blob_max_idle_conns_per_host: 128
 # Browser origins the S3 listener answers CORS for.
 cors_allowed_origins:
   - "https://app.filone.com"
