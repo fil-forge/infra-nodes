@@ -5,8 +5,8 @@
 # Test nodes calls this after a push to main, once staging/eu-central-3 has
 # reached the pushed commit and passed its smoke and end-to-end tests. Each pull
 # request is built on that commit, so it only ever proposes pins staging has
-# passed with. A dev failure does not hold prod back. A manual run rebuilds
-# every prod node's pull request on current main without waiting for staging.
+# passed with. A manual run rebuilds every prod node's pull request on current
+# main without waiting for staging.
 #
 # What it opens, refreshes and closes: scripts/ci/promote.sh. Which nodes:
 # scripts/ci/promote-prod/select.sh. The staging check:

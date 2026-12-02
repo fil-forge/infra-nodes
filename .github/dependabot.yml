@@ -1,6 +1,6 @@
 # Dependency update pull requests, for the two things here that have versions
 # somebody else controls: the actions the workflows run, and the AWS provider
-# both OpenTofu roots resolve.
+# the OpenTofu roots resolve.
 #
 # No commit-message prefix on either. Dependabot's default subject is "Bump X
 # from A to B", which already matches this repository's imperative, unprefixed
@@ -56,17 +56,16 @@ updates:
   # stops Terraform.
   #
   # The bootstrap entry is a glob, so a second bootstrap region is covered the
-  # day someone adds it. `dev` is listed literally: a glob over `/terraform/
-  # envs/*` would also match envs/bootstrap, which holds no configuration of its
-  # own, and a second stage needs a line here.
+  # day someone adds it. A stage root needs a line of its own: a glob over
+  # `/terraform/envs/*` would also match envs/bootstrap, which holds no
+  # configuration of its own.
   #
   # Grouped by dependency name, which is what collapses a provider bump across
-  # both roots into a single pull request. A plain `patterns` group has no
-  # effect here: grouping happens within each directory, so it would still open
-  # two.
+  # roots into a single pull request. A plain `patterns` group has no effect
+  # here: grouping happens within each directory, so it would still open one
+  # per root.
   - package-ecosystem: opentofu
     directories:
-      - /terraform/envs/dev
       - /terraform/envs/bootstrap/*
     schedule:
       interval: weekly
