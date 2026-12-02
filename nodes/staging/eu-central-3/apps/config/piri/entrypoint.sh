@@ -64,7 +64,6 @@ set -- /usr/bin/piri init \
   --port="${PORT:-3000}" \
   --host="${HOST:-0.0.0.0}" \
   --operator-email="$OPERATOR_EMAIL" \
-  --db-type=postgres \
   --db-postgres-url="${PIRI_DB_POSTGRES_URL:?PIRI_DB_POSTGRES_URL must be set}"
 # Key and wallet contents are deliberately left out: init run with a different
 # wallet could create a new proof set on chain as a side effect of a restart.

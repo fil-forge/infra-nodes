@@ -34,6 +34,11 @@ x-piri-base: &piri-base
     # Seconds a re-run of `piri init` may take before it is killed and the
     # existing config served. Set PIRI_INIT_TIMEOUT in node.env to change it.
     PIRI_INIT_TIMEOUT: ${PIRI_INIT_TIMEOUT:-300}
+    # Go runtime profiles, served inside the container only and fetched with
+    # `docker exec`; see "Piri or Ingot uses too much memory" in docs/RUNBOOK.md. Serve
+    # reads it and init does not, so a change does not re-run init. A Piri
+    # image older than fil-forge/piri#266 ignores it.
+    PIRI_SERVER_PPROF_ADDRESS: 127.0.0.1:6060
   healthcheck:
     test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/readyz | grep -qE '\"status\":[[:space:]]*\"ok\"'"]
     start_interval: 2s
@@ -106,10 +111,11 @@ services:
       # The node's Alloy, on the filone network, as on dev.
       OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${STAGE}
-      # One HTTP/1.1 connection per blob PUT to a Piri. Over HTTP/2 Go's client
-      # multiplexes every concurrent PUT on one connection to Caddy, and that
-      # connection held all uploads to a single connection's throughput.
-      GODEBUG: http2client=0
+      # Go runtime profiles, served inside the container only and fetched with
+      # `docker exec`; see "Piri or Ingot uses too much memory" in
+      # docs/RUNBOOK.md. An Ingot image older than fil-forge/ingot#453 ignores
+      # it.
+      INGOT_PPROF_ADDR: 127.0.0.1:6060
     volumes:
       # Same tmpfs, same create_host_path reason, as the Piri's mounts above.
       - type: bind
