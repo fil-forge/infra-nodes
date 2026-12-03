@@ -7,6 +7,10 @@ BASE_CONFIG=/config/piri-base-config.toml
 DATA_DIR=/data/piri
 TEMP_DIR=/tmp/piri
 CONFIG_FILE="$DATA_DIR/piri-config.toml"
+# Written by provision-apps.sh, and nothing else, into the data directory of a
+# Piri with no config. Its presence is the only thing that lets init create a
+# proof set; see below. Deleted once a config names a proof set.
+ALLOW_NEW_PROOF_SET="$DATA_DIR/allow-new-proof-set"
 # A hash of the base config and init's arguments; see the staging entrypoint.
 INIT_STAMP="$DATA_DIR/piri-init.stamp"
 # Earlier versions' copy of the base config. No longer written, and left in
@@ -105,6 +109,30 @@ elif [ -n "$WANT_VERSION" ] && [ "$WANT_VERSION" != "$HAVE_VERSION" ]; then
   REASON="version"
 fi
 
+# Init creates a proof set, for a 0.1 FIL fee, when the database it reads names
+# none, so a run against an empty or wrong database creates a second one. Only a
+# first init that provision-apps.sh allowed may do that. Every other run, a
+# first one without the marker (a plain deploy, reconcile, a standby's first
+# start after a failover) and every re-run, gets --require-existing-proof-set
+# and refuses before it sends a transaction. Appended after INPUTS, so the
+# stamp and ATTEMPT are unchanged and no Piri re-runs init for this.
+#
+# A marker next to a config that names a proof set is left over and allows
+# nothing.
+ALLOW_CREATE=""
+if [ -e "$ALLOW_NEW_PROOF_SET" ]; then
+  if [ "$REASON" = "no config yet" ]; then
+    ALLOW_CREATE=1
+  else
+    echo "WARNING: deleting $ALLOW_NEW_PROOF_SET: the config already names a proof set, so it allows nothing" >&2
+    rm -f "$ALLOW_NEW_PROOF_SET" 2>/dev/null ||
+      echo "WARNING: could not delete $ALLOW_NEW_PROOF_SET; it is ignored while the config names a proof set" >&2
+  fi
+fi
+if [ -z "$ALLOW_CREATE" ]; then
+  set -- "$@" --require-existing-proof-set
+fi
+
 if [ -z "$REASON" ]; then
   echo "Piri config exists and is current"
   # A start that needs no init has nothing to retry; a marker left from an
@@ -118,6 +146,13 @@ else
     migration) echo "Running piri init once to write its stamp" ;;
     *) echo "Running piri init: $REASON" ;;
   esac
+  if [ "$REASON" = "no config yet" ]; then
+    if [ -n "$ALLOW_CREATE" ]; then
+      echo "$ALLOW_NEW_PROOF_SET is present, so init may create a proof set"
+    else
+      echo "No $ALLOW_NEW_PROOF_SET, so init may only use a proof set this Piri's database already names. A new Piri's first start is provision-apps.sh; see docs/RUNBOOK.md" >&2
+    fi
+  fi
   grep -q " $INIT_DIR tmpfs " /proc/mounts ||
     { echo "ERROR: $INIT_DIR is not a tmpfs; init would write the chain RPC token to disk" >&2; exit 1; }
   # init writes into the tmpfs; its output replaces CONFIG_FILE once it
@@ -219,6 +254,13 @@ else
     fi
     exit 1
   fi
+fi
+
+# The marker allows one proof set. A first init that failed exited above and
+# keeps it, so rerunning provision-apps.sh retries.
+if [ -n "$ALLOW_CREATE" ] && grep -q proof_set "$CONFIG_FILE" 2>/dev/null; then
+  rm -f "$ALLOW_NEW_PROOF_SET" 2>/dev/null ||
+    echo "WARNING: could not delete $ALLOW_NEW_PROOF_SET; the next start deletes it" >&2
 fi
 
 # A config served without a successful init, or written before init ran in the

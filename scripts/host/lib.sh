@@ -1004,6 +1004,38 @@ for volume in service.get("volumes") or []:
   printf '%s' "$dir"
 }
 
+# Allow the next `piri init` of each named Piri that has no config naming a
+# proof set to create one, by writing allow-new-proof-set into its data
+# directory. Every other start runs init with --require-existing-proof-set, so
+# this marker is the only way a Piri creates a proof set, and provision-apps.sh
+# the only caller. The entrypoint deletes the marker once a config names a proof
+# set, and deletes and ignores one it finds next to such a config.
+#
+# A Piri that already has a config gets no marker: the test is the per-Piri form
+# of provision-apps.sh's piri_needs_init. One whose data directory does not
+# exist gets none either; deploy-apps.sh leaves an unmounted Piri stopped.
+#
+# Owned by root, mode 0644: the containers run as 0:0 (compose.yml's
+# x-piri-base), so the entrypoint can delete it from the 0755 root-owned data
+# directory.
+write_new_proof_set_markers() {
+  local service dir config
+  for service in "$@"; do
+    dir="$(piri_data_dir "$service")"
+    config="$dir/piri-config.toml"
+    if [ -f "$config" ] && grep -q proof_set "$config" 2>/dev/null; then
+      continue
+    fi
+    if [ ! -d "$dir" ]; then
+      echo "  $service: $dir does not exist, so no permission to create a proof set" >&2
+      continue
+    fi
+    install -m 0644 /dev/null "$dir/allow-new-proof-set" ||
+      die "could not write $dir/allow-new-proof-set"
+    echo "  $service: allowed to create a proof set on its first init"
+  done
+}
+
 # The Piri containers on this box, in index order. Read from Docker rather than
 # from compose, for the reason given at container_exists below.
 piri_containers() {
