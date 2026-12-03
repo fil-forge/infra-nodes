@@ -395,7 +395,8 @@ endpoint" entry covers the response. Rate limits and dropped WebSockets that Pir
 signal yet.
 
 A Piri with no config that something other than `provision-apps.sh` started crash-loops the same
-way, because its `piri init` may not create a proof set. Its entrypoint says so before init runs:
+way. Its entrypoint runs `piri init` with `--require-existing-proof-set`, which stops init from
+creating a proof set, and it says so before init runs:
 
 ```logql
 {service_name=~"appliance-.*-piri"} |= "allow-new-proof-set"
