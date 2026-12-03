@@ -1127,9 +1127,11 @@ directory of each Piri whose `piri-config.toml` names no proof set, and that Pir
 init create one. The entrypoint deletes the file once the config names the proof set. Every other
 start runs `piri init --require-existing-proof-set`, which uses the proof set the Piri's database
 already names and refuses to create one. A plain `deploy-apps.sh` or a reconcile pass on a Piri with
-no config therefore fails: the Piri's log shows `No /data/piri/allow-new-proof-set, so init may
-only use a proof set this Piri's database already names`, then the guard's own error, and the
-container restarts into the same refusal until `provision-apps.sh` runs. Only the active machine's
+no config therefore fails before it sends any transaction. The Piri's log shows `No
+/data/piri/allow-new-proof-set, so init may only use a proof set this Piri's database already
+names`, then init's `no proof set found in Postgres database "piri_<n>" on host postgres:5432, so
+this node was never initialised against this database`, and the container restarts into the same
+refusal until `provision-apps.sh` runs. Only the active machine's
 `provision-apps.sh` writes the file; a mode that only prepares a standby's data directories comes
 with the standby work (story sc-1548).
 
@@ -1152,9 +1154,11 @@ the next attempt may still create its proof set.
 2. Fix the cause and rerun `provision-apps.sh`.
 
 A rerun adopts a proof set creation that is still pending, so an init that died after sending its
-transaction does not pay twice; Piri releases with `--require-existing-proof-set` do this. If
-reruns keep waiting on the same transaction for more than 30 minutes, look its hash from the log up
-on a Filecoin explorer, and ask in `#filone-eng` if it never landed.
+transaction does not pay twice; Piri releases with `--require-existing-proof-set` do this. The log
+then says `Found an unresolved proof set creation (tx <hash>); waiting for it instead of creating
+another`, followed by the transaction's status. If reruns keep waiting on the same transaction for
+more than 30 minutes, look the hash up on a Filecoin explorer, and ask in `#filone-eng` if it never
+landed.
 
 If the machine died during provisioning, the node was never provisioned and there is nothing to
 fail over to. Bring the machine back and rerun `provision-apps.sh`.
