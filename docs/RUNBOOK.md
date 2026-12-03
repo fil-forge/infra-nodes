@@ -1121,12 +1121,47 @@ The first `provision-apps.sh` prints every Piri's log while it waits, prefixed w
 name (`piri-0 |`), so a registration or a proof-set transaction that never confirms is visible as
 it happens. Later runs skip init and print nothing extra.
 
+`provision-apps.sh` is the only thing that creates proof sets. Each costs a 0.1 FIL fee, and a
+Piri needs exactly one. Before its deploy, the script writes `allow-new-proof-set` into the data
+directory of each Piri whose `piri-config.toml` names no proof set, and that Piri's entrypoint lets
+init create one. The entrypoint deletes the file once the config names the proof set. Every other
+start runs `piri init --require-existing-proof-set`, which uses the proof set the Piri's database
+already names and refuses to create one. A plain `deploy-apps.sh` or a reconcile pass on a Piri with
+no config therefore fails before it sends any transaction. The Piri's log shows `No
+/data/piri/allow-new-proof-set, so init may only use a proof set this Piri's database already
+names`, then init's `no proof set found in Postgres database "piri_<n>" on host postgres:5432, so
+this node was never initialised against this database`, and the container restarts into the same
+refusal until `provision-apps.sh` runs. Only the active machine's
+`provision-apps.sh` writes the file; a mode that only prepares a standby's data directories comes
+with the standby work (story sc-1548).
+
 `provision-apps.sh` finishes with acceptance checks: OpenBao restarts and unseals, each Piri answers
 `/readyz`, Ingot answers `/health`, every hostname serves over HTTPS with an issued certificate, and
 each Piri hostname serves the node status document.
 
 It then installs the systemd units from the checkout, so the timers below exist whatever revision
 the box was bootstrapped from.
+
+#### When a first init fails during provisioning
+
+The Piri's log, which `provision-apps.sh` prints, shows init's own error followed by
+`ERROR: init failed`, and the script does not finish. The Piri keeps its `allow-new-proof-set`, so
+the next attempt may still create its proof set.
+
+1. Read the Piri's log (`docker logs filone-piri-<n>`) for init's own error. The usual causes are a
+   403 from the registrar (the Piri's onboarding did not complete), an owner wallet without the
+   funds for registration and the proof set fee, and an unreachable chain RPC.
+2. Fix the cause and rerun `provision-apps.sh`.
+
+A rerun adopts a proof set creation that is still pending, so an init that died after sending its
+transaction does not pay twice; Piri releases with `--require-existing-proof-set` do this. The log
+then says `Found an unresolved proof set creation (tx <hash>); waiting for it instead of creating
+another`, followed by the transaction's status. If reruns keep waiting on the same transaction for
+more than 30 minutes, look the hash up on a Filecoin explorer, and ask in `#filone-eng` if it never
+landed.
+
+If the machine died during provisioning, the node was never provisioned and there is nothing to
+fail over to. Bring the machine back and rerun `provision-apps.sh`.
 
 ### 7. The timers
 
@@ -1635,13 +1670,17 @@ Two steps differ on prod:
    as in [step 6](#6-onboarding-then-the-apps). Central adds it to the region's storage nodes and
    returns the same Ingot delegation as before, so there is nothing to store.
 6. Deploy. Load the new site block with the node's Caddy command from the table, then run
-   `deploy-apps.sh`. It creates `piri_<n>`'s database, leaves the other Piris running and starts
-   the new one after them. Its first start registers it on chain and creates its proof set, which
-   takes minutes.
+   `provision-apps.sh`, the only way a Piri's first start may create its proof set. It skips the
+   secrets OpenBao already holds and allows only `piri-<n>` to create a proof set, since the others
+   have configs. Its deploy creates `piri_<n>`'s database, leaves the other Piris running and
+   starts the new one after them, and it prints the new Piri's log while that first start
+   registers it on chain and creates its proof set, which takes minutes. Its acceptance checks
+   restart OpenBao once. It is safe to rerun; a plain `deploy-apps.sh` would leave `piri-<n>`
+   refusing to start.
 
    ```sh
    scripts/host/reload-staging-host-caddy.sh   # on prod: scripts/host/deploy-platform.sh
-   scripts/host/deploy-apps.sh
+   scripts/host/provision-apps.sh
    systemctl start filone-reconcile.timer
    ```
 
@@ -1651,7 +1690,7 @@ Two steps differ on prod:
    alerts](#piris-proving-alerts) say where to look when they do not.
 
 **Reset the apps on staging.** This drops the `ingot` and Piri databases and empties the apps'
-data directories; the next `deploy-apps.sh` recreates the databases empty. It keeps the node's identity: OpenBao and its
+data directories; the next deploy recreates the databases empty. It keeps the node's identity: OpenBao and its
 unseal token, every key and wallet, and the hilt proof. The node is reset first, and the apps stay
 stopped until central has been reset too:
 
@@ -1662,9 +1701,11 @@ scripts/host/reset-apps.sh
 It shows what it will stop, drop and empty, and asks you to type `reset-<stage>`; `--yes` skips the
 question. It refuses any other stage, production included; the paragraph below covers
 production. It disables `filone-reconcile.timer` before it stops the apps,
-because a reconcile pass starts any app container that is not running. Once central is reset, the
-next `deploy-apps.sh` starts them, each Piri creates a new proof set and needs onboarding again, and
-`systemctl enable --now filone-reconcile.timer` turns reconcile back on. infra-central's
+because a reconcile pass starts any app container that is not running. Once central is reset, start
+the apps with `provision-apps.sh`, not `deploy-apps.sh`: each Piri's data directory is empty, so
+each creates a new proof set, which only `provision-apps.sh` allows, and needs onboarding again. It
+is safe to rerun and skips the secrets OpenBao already holds. `systemctl enable --now
+filone-reconcile.timer` then turns reconcile back on. infra-central's
 [app reset guide](https://github.com/fil-forge/infra-central/blob/main/docs/reset-apps.md) has the
 full order, and the on-chain cost of leaving the old proof sets behind.
 
@@ -1676,7 +1717,8 @@ guide covers. The node's half is the same script with `--production`:
 scripts/host/reset-apps.sh --production
 ```
 
-It always asks you to type `reset-prod`; `--yes` is refused. Two things on this node are outside
+It always asks you to type `reset-prod`; `--yes` is refused. The apps start again with
+`provision-apps.sh`, as on staging. Two things on this node are outside
 what it wipes. Ingot's catalog log has a dataset of its own, `ingot/segments`, which the reset does
 not empty: it stops before changing anything when that dataset holds data. Piri's blobs and IPNI
 adverts are in the site's object storage, under the path `PIRI_S3_PATH` names, and stay there.
@@ -2445,19 +2487,19 @@ Deleting the file without the restart retries on the next start of any kind, gat
 
 **Piri logs `ERROR: init wrote a config naming proof set N in place of M`.** A re-run of init
 came back with a config naming a different proof set from the one the node was proving. `piri init`
-reuses the one proof set listed in Piri's Postgres (`pdp_data_sets`), and creates a new one on chain
-when that table lists none. So the database init used either had lost the node's proof set or was a
-different database: a reset, a restore from an older backup, or a `node.env` change to the Postgres
-URL. A different database that already lists a proof set is adopted rather than created, and that
-proof set need not be this node's. Either way, by the time the entrypoint sees the config, init has
-already done it. The entrypoint puts the previous config back, serves it, and writes
-`piri-init.failed` as for the warnings above, so later starts skip init until the image or init's
+reuses the one proof set listed in Piri's Postgres (`pdp_data_sets`). A re-run passes
+`--require-existing-proof-set`, so it adopts what that table lists and never creates a proof set;
+against a table that lists none it fails, as under the warnings above. A different proof set means
+init read a different database, or one that now lists another proof set: a restore from an older
+backup, or a `node.env` change to the Postgres URL. That proof set need not be this node's. By the
+time the entrypoint sees the config, init has already adopted it. The entrypoint puts the previous
+config back, serves it, and writes `piri-init.failed` as for the warnings above, so later starts skip init until the image or init's
 inputs change.
 
 What that leaves depends on the cause. `serve` reads the database URL from the config, not from
 `node.env`, so after a URL change the restored config points Piri back at the database it had, and
-the node keeps proving `M`; put the URL in `node.env` back, or decide to move. After a reset or an
-older restore of the same database, the restored config names `M` but the database no longer
+the node keeps proving `M`; put the URL in `node.env` back, or decide to move. After an older
+restore of the same database, the restored config names `M` but the database no longer
 holds it: Piri cannot add roots to `M` or prove it, and it will fault. Restoring that database is
 then urgent. In both cases, make sure the database `node.env` points at holds proof set `M` before
 retrying; a retry against one that lists only `N` comes back with `N` again. What to do with `N` on

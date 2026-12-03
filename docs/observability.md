@@ -394,6 +394,17 @@ crash-loop it, and they show up as this absence. The runbook's "Piri crash-loops
 endpoint" entry covers the response. Rate limits and dropped WebSockets that Piri survives have no
 signal yet.
 
+A Piri with no config that something other than `provision-apps.sh` started crash-loops the same
+way. Its entrypoint runs `piri init` with `--require-existing-proof-set`, which stops init from
+creating a proof set, and it says so before init runs:
+
+```logql
+{service_name=~"appliance-.*-piri"} |= "allow-new-proof-set"
+```
+
+The same query finds each first init `provision-apps.sh` allowed, and each leftover marker the
+entrypoint deleted. Step 6 of the runbook, "Onboarding, then the apps", says what to run.
+
 ### Ingot
 
 Ingot pushes its metrics to the same Alloy receiver as Piri, at the `OTEL_EXPORTER_OTLP_ENDPOINT`

@@ -2,6 +2,9 @@
 # Start Piri and Ingot on a new node for the first time, and check that the node
 # actually works.
 #
+# The only script that lets a Piri create a proof set; see
+# write_new_proof_set_markers in lib.sh.
+#
 # Runs after onboarding. Piri's first `piri init` calls the registrar for
 # approval and gets a 403 for any DID that is not on the delegator's allow list,
 # so running this before central has registered the node produces a crash loop
@@ -165,9 +168,12 @@ drain_piri_log() {
 }
 
 echo "[3/4] Starting"
-# Everything here is the ordinary deploy path. Provisioning apps adds no step of
-# its own, which is the point: the first start and every later one run the same
-# code.
+# The one step provisioning adds to the ordinary deploy path: permission for a
+# Piri with no config to create its proof set. Every other start, from
+# deploy-apps.sh, reconcile or a standby after a failover, runs init with
+# --require-existing-proof-set and cannot. A first init that fails keeps its
+# marker, so rerunning this script retries.
+write_new_proof_set_markers "${piris[@]}"
 if piri_needs_init; then
   # `piri init` registers the provider and creates the proof set, waiting on both
   # transactions. That wait is minutes long and every sign of it living or being
