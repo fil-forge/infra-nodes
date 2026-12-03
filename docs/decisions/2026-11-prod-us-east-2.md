@@ -1,5 +1,11 @@
 # The first production appliance, `prod/us-east-2`, runs on the IST-1 host
 
+> **Update 2026-12-02:** The dev node and its Terraform were removed. The comparisons with dev
+> below describe that node. GitHub CI tests staging and prod. Every merged change deploys to
+> staging. Promotion goes from staging to prod; see the RFC "Continuous Deployment to Staging"
+> ([fil-one/RFC#43](https://github.com/fil-one/RFC/pull/43),
+> `rfcs/2026-11-continuous-deployment-to-staging.md`).
+
 `prod/us-east-2` is the first production FilOne appliance. It runs on IST-1, a provider's
 bare-metal machine with Ubuntu 26.04, and keeps its state on an encrypted ZFS mirror of the host's
 two NVMe drives. It runs one Piri, whose blobs go to the site's disk array over an S3 interface,

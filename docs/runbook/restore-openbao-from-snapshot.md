@@ -11,9 +11,7 @@ nothing in between, so the newest snapshot loses nothing. Anything written after
 including a Piri added since: `provision-platform.sh` gives that Piri a new identity, and it is
 re-onboarded on its own.
 
-Dev takes no backups, so it has nothing to restore. A node on EC2 takes the same steps through
-`scripts/operator/ssm-session.sh <stage>` and `sudo -i` instead of SSH. The scripts on the node read
-its paths from its `node.env`, so no command below names them.
+The scripts on the node read its paths from its `node.env`, so no command below names them.
 
 ## This node's values
 
@@ -180,10 +178,10 @@ the store there and empties the mount point once the copy is complete:
 scripts/host/restore-openbao.sh --move-aside-damaged-store /run/fil-one/bao/restore.snap
 ```
 
-OpenBao 2.6.2, which the dev node still runs, prints `Error properly closing policy file: … file
-already closed` during the restore. The line is harmless and mislabelled: the upload closes the
-snapshot file, and the restore command then closes it a second time. From 2.7.3 the upload leaves
-the file open, so the line is gone. A failed restore prints `Error installing the snapshot` instead,
+OpenBao releases before 2.7.3 print `Error properly closing policy file: … file already closed`
+during the restore. The line is harmless and mislabelled: the upload closes the snapshot file, and
+the restore command then closes it a second time. From 2.7.3 the upload leaves the file open and
+the line does not appear. A failed restore prints `Error installing the snapshot` instead,
 and the script stops with `refused the snapshot`.
 
 The script disables the reconcile, snapshot and seal-token-renew timers and leaves them disabled. It
@@ -303,7 +301,7 @@ staging is out of service twice, for under 10 minutes each time. It covers both 
   as a fast restore, because the reissue takes under a minute.
 
 `simulate-openbao-loss.sh` puts the node into either state. It refuses to run on a stage other than
-staging or dev, asks for the node's name, and moves everything it takes away into
+staging, asks for the node's name, and moves everything it takes away into
 `openbao-drill-<timestamp>/` in the node's control directory without deleting anything. It writes
 `rollback.sh` into that directory and prints its path.
 

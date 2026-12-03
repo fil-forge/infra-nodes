@@ -1,10 +1,9 @@
 # Finding an appliance's logs and metrics in Grafana
 
 Every appliance ships its host journal, its container logs and its host metrics to the Filecoin
-Foundation Grafana Cloud stack through Grafana Alloy. On dev, Alloy is a platform container and its
-config is `nodes/dev/platform/config/alloy/config.alloy`. On the eu-central-3 appliance the host
-owns Alloy and its
-config lives outside this repository; the staging section of the [runbook](RUNBOOK.md) says what
+Foundation Grafana Cloud stack through Grafana Alloy. On `prod/us-east-2`, Alloy is a platform
+container and its config is `nodes/prod/us-east-2/platform/config/alloy/config.alloy`. On the
+eu-central-3 appliance the host owns Alloy and its config lives outside this repository; the staging section of the [runbook](RUNBOOK.md) says what
 that config has to contain. This page says what arrives, under which labels, and the queries that
 find it. Why the pipeline is shaped this way is in the [telemetry section of the initial
 design](decisions/2026-08-initial-design.md#telemetry).
@@ -12,10 +11,10 @@ design](decisions/2026-08-initial-design.md#telemetry).
 ## What ships
 
 **Logs.** Every line each FilOne container writes to stdout or stderr: Piri, Ingot, OpenBao,
-Postgres, and on dev also Caddy and Alloy itself. On staging, Caddy is the host's, and the runtime
-log it writes for itself ships under the `-caddy` service name. The host journal too: on dev the whole journal,
-which is where cloud-init, Docker and a failed unit are legible; on staging only the reconcile and
-OpenBao snapshot units, since the rest of that host's journal is not the appliance's.
+Postgres, and on prod also Caddy and Alloy itself. On staging, Caddy is the host's, and the runtime
+log it writes for itself ships under the `-caddy` service name. The host journal too: on prod the
+whole journal, which is where Docker and a failed unit are legible; on staging only the reconcile
+and OpenBao snapshot units, since the rest of that host's journal is not the appliance's.
 
 **Metrics.** The host's CPU, disk I/O, filesystems, load and memory from a node exporter, scraped
 every minute, plus the deploy stamp the reconcile timer writes on every pass. Caddy's request
@@ -24,9 +23,7 @@ which is where the public error rate is read from. Staging also ships per-contai
 network and I/O from cAdvisor every fifteen seconds. `prod/us-east-2` ships per-container metrics
 from a cAdvisor inside its Alloy container every minute, limited to CPU usage, memory working set,
 the CPU and memory limits and OOM kills; [Container metrics on
-prod/us-east-2](#container-metrics-on-produs-east-2) below says what that takes. Dev ships none:
-its Alloy container has no cgroup mount, and container health there is read from the journal and
-the deploy stamp instead.
+prod/us-east-2](#container-metrics-on-produs-east-2) below says what that takes.
 Each staging and prod container with a CPU and memory limit in its Compose file has it reported as
 `container_spec_memory_limit_bytes` and `container_spec_cpu_quota`; the capacity alerts read usage
 as a share of those.
@@ -64,10 +61,10 @@ A container started by hand with `docker run` has no Compose service, so its log
 
 | Label          | Example                          | Meaning                                                                                                                                                        |
 | -------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `appliance`    | `dev-us-east-9`                  | `<stage>-<region>`. One matcher for everything the appliance ships. On staging it is also on the host's other metrics, since it sits on the metrics writer.   |
-| `node`         | `dev`, `staging/eu-central-3`    | The box. `FILONE_NODE`, which is the node's path under `nodes/`.                                                                                                                          |
-| `region`       | `us-east-9`, `eu-central-3`      | `REGION_LABEL` in `node.env`.                                                                                                                                  |
-| `service_name` | `appliance-dev-us-east-9-piri`   | `appliance-<stage>-<region>-<service>`. `<service>` is the Compose service name, or `host` for the journal and the host metrics. The Piris `piri-0` to `piri-2` all ship as `piri` and are told apart by `instance`. Two nodes in one stage and region share it and are told apart by `node`. Absent on a container started by hand; select that one by `container`. |
+| `appliance`    | `staging-eu-central-3`           | `<stage>-<region>`. One matcher for everything the appliance ships. On staging it is also on the host's other metrics, since it sits on the metrics writer.   |
+| `node`         | `staging/eu-central-3`, `prod/us-east-2` | The box. `FILONE_NODE`, which is the node's path under `nodes/`.                                                                                                                          |
+| `region`       | `eu-central-3`, `us-east-2`      | `REGION_LABEL` in `node.env`.                                                                                                                                  |
+| `service_name` | `appliance-staging-eu-central-3-piri` | `appliance-<stage>-<region>-<service>`. `<service>` is the Compose service name, or `host` for the journal and the host metrics. The Piris `piri-0` to `piri-2` all ship as `piri` and are told apart by `instance`. Two nodes in one stage and region share it and are told apart by `node`. Absent on a container started by hand; select that one by `container`. |
 
 ## Logs
 
@@ -77,10 +74,10 @@ Everything the staging appliance ships, host journal and containers together:
 {appliance="staging-eu-central-3"}
 ```
 
-Piri on dev:
+Piri on prod/us-east-2:
 
 ```logql
-{service_name="appliance-dev-us-east-9-piri"}
+{service_name="appliance-prod-us-east-2-piri"}
 ```
 
 Piri on every node, told apart by the `node` label:
@@ -92,7 +89,7 @@ Piri on every node, told apart by the `node` label:
 One Piri, by the `instance` its logs and metrics carry, `<node>/piri-<n>`:
 
 ```logql
-{service_name="appliance-dev-us-east-9-piri", instance="dev/piri-1"}
+{service_name="appliance-staging-eu-central-3-piri", instance="staging/eu-central-3/piri-1"}
 ```
 
 Everything an appliance's containers wrote, errors only:
@@ -104,7 +101,7 @@ Everything an appliance's containers wrote, errors only:
 The reconcile timer's own output, which is where a failed deploy is legible:
 
 ```logql
-{node="dev", unit="filone-reconcile.service"}
+{node="staging/eu-central-3", unit="filone-reconcile.service"}
 ```
 
 The containers a reconcile pass found not running and started, and the Piris an apps deploy left
@@ -119,10 +116,10 @@ and fails again, so the `reconcile` deploy stamp below goes stale and its alert 
 was only started and then crash-loops or runs unhealthy counts as running, and the next pass
 succeeds; Piri's proving alerts and the site's request alerts cover it.
 
-The whole dev journal, every unit, for a boot or a Docker problem:
+The whole prod/us-east-2 journal, every unit, for a boot or a Docker problem:
 
 ```logql
-{service_name="appliance-dev-us-east-9-host"}
+{service_name="appliance-prod-us-east-2-host"}
 ```
 
 On a node with the [database VPN](runbook/set-up-database-vpn.md), the health check's output: a line each time it moves the
@@ -139,14 +136,14 @@ warning for one tunnel down and a critical for both. A host whose Alloy ships on
 
 Both nodes ship Caddy's runtime log as JSON: certificate issuance and renewal, TLS cache
 maintenance, config loads, the per-request error entries Caddy writes when an upstream fails, and
-on dev the Compose healthcheck reading the admin API every fifteen seconds, which is most of dev's
-lines. No node has access logs. On dev the stream is the Caddy container's stdout. On staging it is
+on prod the Compose healthcheck reading the admin API every fifteen seconds, which is most of prod's
+lines. No node has access logs. On prod the stream is the Caddy container's stdout. On staging it is
 `/root/storacha/logs/caddy/caddy.log`, which the host Caddy writes and rolls itself.
 Most runtime entries name no site, so the staging stream covers every site that Caddy serves,
 Guppy's and Curio's included. The per-request error entries do name one, in the `request.host`
 field, which `| json` flattens to `request_host`.
 
-Caddy on every node, without the dev healthcheck:
+Caddy on every node, without the prod healthcheck:
 
 ```logql
 {service_name=~"appliance-.*-caddy"} | json | logger != "admin.api"
@@ -175,9 +172,9 @@ Warnings and errors from Caddy on every node:
 | Label            | Example                     | On which streams                                                                                                      |
 | ---------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `container`      | `filone-piri-0`             | Container logs. The Docker container name.                                                                            |
-| `compose_project`| `filone-apps`               | Container logs on dev. `filone-apps` or `filone-platform`.                                                            |
+| `compose_project`| `filone-apps`               | Container logs on prod. `filone-apps` or `filone-platform`.                                                           |
 | `unit`           | `filone-reconcile.service`  | Journal lines. The systemd unit that wrote the line.                                                                  |
-| `job`            | `docker`, `journal`         | Dev streams. Staging container logs carry no `job`; its reconcile journal carries the Alloy component name.           |
+| `job`            | `docker`, `journal`         | Prod streams. Staging container logs carry no `job`; its reconcile journal carries the Alloy component name.          |
 | `hostname`       | `curio`                     | Staging streams. The host's own label, shared with everything else that Alloy ships.                                 |
 | `service`, `stream` | `piri-0`, `stderr`       | Staging container logs. The host's own labels: bare Compose service name and the Docker stream. The staging Caddy log carries `service="caddy"` and the tailed file's path as `filename`, and no `stream`. |
 | `detected_level` | `info`                      | Loki, parsed from the line.                                                                                           |
@@ -195,16 +192,10 @@ labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri'
 `job`, which is `integrations/unix` for the host, `cadvisor` for containers, `caddy` for Caddy and
 `forge/piri` for Piri.
 
-Free space on the dev appliance's filesystems:
+Free space on the prod/us-east-2 appliance's filesystems:
 
 ```promql
-node_filesystem_avail_bytes{node="dev"}
-```
-
-Each dev Piri has a volume of its own, so its free space is one series:
-
-```promql
-node_filesystem_avail_bytes{node="dev", mountpoint=~"/mnt/fil-one/piri-[0-9]+"}
+node_filesystem_avail_bytes{node="prod/us-east-2"}
 ```
 
 Five-minute load across every appliance, one series per node:
@@ -328,25 +319,25 @@ has no `code` label, so a status-code query reads the histogram's count instead.
 
 | Label     | Example                                | Meaning                                                                                                              |
 | --------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `host`    | `piri-0.us-east-9.latest.dev.fil-forge.com` | The hostname the request was for. On dev any other name is counted under `_other`. On staging the host Caddy is 2.9.1, which records every name it sees, and the scrape keeps only the appliance's. |
+| `host`    | `piri-0.us-east-2.fil-forge.com`       | The hostname the request was for. On prod any other name is counted under `_other`. On staging the host Caddy is 2.9.1, which records every name it sees, and the scrape keeps only the appliance's. |
 | `handler` | `reverse_proxy`, `file_server`         | The handler that produced the response. `file_server` is the node status document; the rest is proxied to Piri or Ingot. |
-| `server`  | `public`                               | The listener. On dev, `public` is :443 and `remaining_auto_https_redirects` is the :80 redirect Caddy adds itself.  |
+| `server`  | `public`                               | The listener. On prod, `public` is :443 and `remaining_auto_https_redirects` is the :80 redirect Caddy adds itself.  |
 | `code`    | `502`                                  | The response status. A 502 is Caddy failing to reach the upstream; a 500 came from Piri or Ingot itself.             |
 
-The dev appliance's 5xx responses as a share of everything it served, over five minutes:
+The prod/us-east-2 appliance's 5xx responses as a share of everything it served, over five minutes:
 
 ```promql
-sum(rate(caddy_http_request_duration_seconds_count{appliance="dev-us-east-9", code=~"5.."}[5m]))
+sum(rate(caddy_http_request_duration_seconds_count{appliance="prod-us-east-2", code=~"5.."}[5m]))
 /
-sum(rate(caddy_http_request_duration_seconds_count{appliance="dev-us-east-9"}[5m]))
+sum(rate(caddy_http_request_duration_seconds_count{appliance="prod-us-east-2"}[5m]))
 ```
 
 The same split by site, so Piri and Ingot each get a line:
 
 ```promql
-sum by (host) (rate(caddy_http_request_duration_seconds_count{appliance="dev-us-east-9", code=~"5.."}[5m]))
+sum by (host) (rate(caddy_http_request_duration_seconds_count{appliance="prod-us-east-2", code=~"5.."}[5m]))
 /
-sum by (host) (rate(caddy_http_request_duration_seconds_count{appliance="dev-us-east-9"}[5m]))
+sum by (host) (rate(caddy_http_request_duration_seconds_count{appliance="prod-us-east-2"}[5m]))
 ```
 
 5xx responses per second, by status code and handler, which separates a proxy that cannot reach
@@ -368,7 +359,7 @@ sum by (host) (rate(caddy_http_request_duration_seconds_count{node="staging/eu-c
 
 ### Piri
 
-Piri pushes its metrics over OTLP/HTTP to Alloy on port 4318: on dev to the platform Alloy at
+Piri pushes its metrics over OTLP/HTTP to Alloy on port 4318: on prod to the platform Alloy at
 `alloy:4318` on the filone network, on staging to the host's Alloy at `host.docker.internal:4318`.
 The `[telemetry]` section of Piri's base config sets the address. Alloy converts the metrics to Prometheus
 series under `job="forge/piri"` and `service_name="appliance-<stage>-<region>-piri"`, with
@@ -579,7 +570,7 @@ deploy_last_success_timestamp{project=~"apps|platform"}
 `openbao_snapshot_last_success_timestamp` is the Unix time of the last OpenBao raft snapshot that
 reached the backup bucket. `scripts/host/snapshot-openbao.sh` writes it to the textfile collector
 after each upload, so it ships the way the deploy stamp does, with no Alloy change on either node.
-It exists only on a node that takes backups, from its first successful snapshot on; dev has none.
+It exists only on a node that takes backups, from its first successful snapshot on.
 infra-central's stale-snapshot alert expects it from every appliance in a stage that takes backups,
 so one that reconciles without reporting it fires the alert as well.
 
@@ -592,9 +583,9 @@ time() - openbao_snapshot_last_success_timestamp > 26 * 3600
 ```
 
 Every run, the timer's and the ones a write starts, logs to the journal of
-`filone-openbao-snapshot.service`. Dev ships it with the rest of its journal. Staging's host Alloy
+`filone-openbao-snapshot.service`. Prod ships it with the rest of its journal. Staging's host Alloy
 gives it its own journal source, which the staging section of the [runbook](RUNBOOK.md) lists, so
-it carries the `-host` service name with the unit on the `unit` label, as on dev:
+it carries the `-host` service name with the unit on the `unit` label, as on prod:
 
 ```logql
 {service_name="appliance-staging-eu-central-3-host", unit="filone-openbao-snapshot.service"}
@@ -755,7 +746,7 @@ only answers health checks shows few or no traces.
 What a new service or feature needs so that its logs and metrics reach Grafana, and where its alerts
 go.
 
-- **Logs.** Container stdout and stderr ship without any extra work, under the labels above. Dev
+- **Logs.** Container stdout and stderr ship without any extra work, under the labels above. Prod
   ships the whole host journal under the appliance labels, and staging only the units the runbook
   lists. The rest of the staging host's journal ships as `{hostname="curio"}`, with no appliance
   labels. That host's Alloy config lives outside this repository, so for a new host service there,
@@ -763,17 +754,18 @@ go.
   the host's config needs the change.
 - **Metrics pushed over OTLP**, as Piri does. The service sets `service.name` to its Compose
   service name and `service.namespace="forge"`, and sends to Alloy on port 4318: `alloy:4318` on
-  dev and `host.docker.internal:4318` on staging, configured as Ingot's entry in each stage's
+  prod and `host.docker.internal:4318` on staging, configured as Ingot's entry in each stage's
   `apps/compose.yml` is. Neither Alloy then needs a change; on staging, a series without that
   namespace is dropped.
 
-  Replicas are the exception. Dev's `piri-0` to `piri-2` share one `service.name` (`piri`) and are
-  told apart by `service.instance.id`, but dev's `config.alloy` keeps replicas apart only for Piri:
+  Replicas are the exception. Staging's `piri-0` to `piri-2` share one `service.name` (`piri`) and
+  are told apart by `service.instance.id`, and prod's `config.alloy` keeps replicas apart only for
+  Piri:
   its `prometheus.relabel "apps"` keeps `instance` for `job="forge/piri"` alone, and its container
   log rules map only `piri-<n>` to the shared `service_name`. A new replicated service needs those
   rules extended to it. Staging sets `instance` to the node for every series and names logs per
   Compose service, so replicas there would need rules of their own too.
-- **Metrics scraped on dev.** Add a scrape to `nodes/dev/platform/config/alloy/config.alloy`,
+- **Metrics scraped on prod.** Add a scrape to `nodes/prod/us-east-2/platform/config/alloy/config.alloy`,
   routed through a `prometheus.relabel` that sets `service_name` (built as
   `sys.env("SERVICE_NAME_PREFIX") + "-<service>"`) and `instance`, as the host and Caddy ones do.
   `appliance`, `node` and `region` come from the writer's `external_labels`.
@@ -804,14 +796,14 @@ and Caddy's metrics listener is not answering:
 up{job="caddy"}
 ```
 
-No series at all for a node means Alloy is not pushing. On dev, that is the Alloy container: check
+No series at all for a node means Alloy is not pushing. On prod, that is the Alloy container: check
 it on the box with `docker logs filone-platform-alloy-1` (the Compose default name for the `alloy` service), or from Grafana with
-`{service_name="appliance-dev-us-east-9-alloy"}`, which arrives only while the Loki push still
+`{service_name="appliance-prod-us-east-2-alloy"}`, which arrives only while the Loki push still
 works. On staging it is the host's `alloy` systemd service, `journalctl -u alloy`. The journal and
 container streams have no equivalent of `up`; a node whose metrics arrive and whose logs do not has
 a Loki push problem, and Alloy logs that as a write error.
 
-Dev and prod/us-east-2 pick up an Alloy config change on the next reconcile pass after it merges:
+`prod/us-east-2` picks up an Alloy config change on the next reconcile pass after it merges:
 the platform deploy hashes the file's content along with the service definition and, when only the
 file changed, loads it into the running Alloy through `/-/reload`, with no restart and no stopped
 apps. A change to Alloy's definition recreates the container inside the proving-window gate. A

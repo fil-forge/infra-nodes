@@ -4,6 +4,13 @@
 > rather than dev, which keeps the pins it had until it is torn down. Staging is the lowest stage
 > that takes new images, and each prod node takes staging's through a promotion a person merges; see
 > the [RFC](https://github.com/fil-one/RFC/blob/main/rfcs/2026-11-continuous-deployment-to-staging.md).
+>
+> **Update 2026-12-02:** The dev node, `nodes/dev`, and its Terraform, `terraform/envs/dev` and
+> `terraform/modules/node`, were removed. Every merged change deploys to staging. Promotion
+> goes from staging to prod; see the RFC "Continuous Deployment to Staging"
+> ([fil-one/RFC#43](https://github.com/fil-one/RFC/pull/43),
+> `rfcs/2026-11-continuous-deployment-to-staging.md`). The EC2 machine, volumes and access
+> described below applied to the dev node alone.
 
 A FilOne Appliance is the regional half of the Forge network: one Piri storage node and one Ingot S3
 gateway, plus the dependencies they need to run unattended. This document records the choices behind

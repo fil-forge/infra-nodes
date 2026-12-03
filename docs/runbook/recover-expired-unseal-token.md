@@ -4,19 +4,7 @@ Use this procedure when the staging appliance's OpenBao unseal token has
 expired or was revoked. It assumes the node's persistent control volume is
 still available and the OpenBao data directory has not been replaced.
 
-Every operative value below is staging's. The dev node takes the same steps
-with different ones:
-
-- Reach it with `scripts/operator/ssm-session.sh dev` and `sudo -i`. There is
-  no inbound SSH.
-- Its checkout is `/opt/fil-one/infra-nodes`.
-- Its control and data directories are `/mnt/fil-one/control` and
-  `/mnt/fil-one/data` on EBS volumes, so the ZFS commands below do not apply.
-- Mint with `STAGE=dev`, `REGION=us-east-9`, the address from
-  `tofu -chdir=terraform/envs/dev output -raw public_ip`, and the dev AWS
-  credentials.
-- Piri and Ingot publish no host ports there, so `scripts/ci/smoke-test.sh dev`
-  replaces the loopback health checks.
+Every operative value below is staging's.
 
 ## Before changing the node
 

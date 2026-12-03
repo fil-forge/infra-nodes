@@ -43,8 +43,7 @@ On staging, from a laptop:
 ssh -t root@23.83.66.244 'cd /root/fil-one/infra-nodes && exec bash'
 ```
 
-Root's login shell there is Fish; the command starts Bash in the checkout. On dev, open a shell with
-`scripts/operator/ssm-session.sh dev`, run `sudo -i`, then `cd /opt/fil-one/infra-nodes && bash`.
+Root's login shell there is Fish; the command starts Bash in the checkout.
 
 Load the OpenBao helpers and define `token_facts`, which prints a token's properties without its
 `id`. The `id` is the token itself, so a plain `bao token lookup` prints the secret. Defining the
@@ -259,7 +258,7 @@ The unit is `Type=oneshot`, so `start` waits for the pass and fails with it.
 
 ## 6. Take a snapshot and clean up
 
-Skip the snapshot on a node that takes no backups, such as dev.
+Skip the snapshot on a node that takes no backups.
 
 A token minted by hand leaves no snapshot marker, so nothing snapshots the rotation until the daily
 run. Take one now:
