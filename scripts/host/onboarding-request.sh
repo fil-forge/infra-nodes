@@ -81,8 +81,7 @@ for service in "${piris[@]}"; do
 done
 
 cat <<INFO
-While central works on that, fund each Piri's owner wallet from a Calibration
-faucet:
+While central works on that, fund each Piri's owner wallet:
 
 INFO
 for service in "${piris[@]}"; do
@@ -92,10 +91,15 @@ done
 cat <<INFO
 
 Each Piri registers itself in the provider registry on its first start, and that
-transaction sends 5 tFIL from its wallet. Send at least 6 to each, so the 5 and
+transaction sends 5 FIL from its wallet. Send at least 6 to each, so the 5 and
 the gas both fit; an unfunded wallet makes its Piri crash-loop on "wallet
-balance is too low". This is the only thing the node ever pays for. Proofs are
-paid by the central signing service from PAYER_ADDRESS.
+balance is too low". On Calibration these are tFIL from a faucet.
+
+Keep each owner wallet funded after registration. Piri sends every PDP
+transaction from it, from creating the proof set (a 0.1 FIL fee) to the proofs,
+and pays their gas and proof fees from its balance. Nothing pages when a wallet
+runs low. Storage itself is paid from the Filecoin Pay deposit of PAYER_ADDRESS,
+the payer that central's signing service signs for.
 
 Every run above writes the same ingot-proof.txt, and that is intended. The file
 holds hilt's delegation to this region's Ingot, addressed to the DID above, and
