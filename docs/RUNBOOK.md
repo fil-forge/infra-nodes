@@ -82,8 +82,14 @@ otherwise deploy green and ship nothing.
 
 `PAYER_ADDRESS` is the payer of the stage the node joins. Storage is paid from its Filecoin Pay
 deposit, and the central signing service signs each data set and piece addition on its behalf.
-Only the central account can read it, so ask whoever runs infra-central; their runbook says where
-they get it. It is a public address, so any channel will do.
+It is set in the node's `node.env`. Ask whoever runs infra-central for the address; it is a
+public address, so any channel will do.
+
+While the stage's signing service pays from its own key, as staging and prod do, `PAYER_ADDRESS` is
+that key's address: the `signing-service/signing-key` entry of the stage's `wallet_addresses`
+output in infra-central. Once the payer moves off the signing key to a hardware wallet, the signing
+service holds only a session key the payer grants, and `PAYER_ADDRESS` must name the hardware
+wallet. A data set naming the session key as its payer has no funds behind it.
 
 `INGOT_LOCAL_BLOB_MAX_BYTES` becomes Ingot's `local_blob_max_bytes`: the byte budget for its cache,
 which holds copies of bodies Piri already holds. Bodies still being written count towards it as
@@ -599,8 +605,9 @@ starts without a saved position and re-ships the container's retained Docker log
 once under the new labels. Once the FilOne containers run, `{service_name="appliance-staging-eu-central-3-piri"}`
 in Loki shows Piri's entries.
 
-At infra-central, confirm `eu-central-3` is in `appliance_regions` and get the staging
-`wallet_addresses` payer address for this node's `PAYER_ADDRESS`.
+At infra-central, confirm `eu-central-3` is in `appliance_regions` and get the
+`signing-service/signing-key` entry of the staging `wallet_addresses` output for this node's
+`PAYER_ADDRESS`. Staging pays from its signing service's own key.
 
 ##### Piri's metrics and traces in eu-central-3
 
