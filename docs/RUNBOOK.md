@@ -80,7 +80,8 @@ scripts then neither ask for a Grafana push token nor render an Alloy config. It
 none. A node.env that sets some of them stops the deploy, because a node missing one id would
 otherwise deploy green and ship nothing.
 
-`PAYER_ADDRESS` is the wallet the central signing service pays from for the stage the node joins.
+`PAYER_ADDRESS` is the payer of the stage the node joins. Storage is paid from its Filecoin Pay
+deposit, and the central signing service signs each data set and piece addition on its behalf.
 Only the central account can read it, so ask whoever runs infra-central; their runbook says where
 they get it. It is a public address, so any channel will do.
 
@@ -1061,9 +1062,9 @@ up only when Ingot's first S3 call is refused.
 
 While central works on that, fund each Piri's owner wallet. Every Piri has its own, because the
 provider registry allows one provider per address. A Piri registers itself in the registry on its
-first start, and that transaction sends 5 tFIL from its wallet, so send each one at least 6 from a
-Calibration faucet. The addresses are printed by `onboarding-request.sh`, and also readable
-directly, for the Piris the node's apps compose file defines:
+first start, and that transaction sends 5 FIL from its wallet, so send each one at least 6. On
+Calibration these are tFIL from a faucet. The addresses are printed by `onboarding-request.sh`,
+and also readable directly, for the Piris the node's apps compose file defines:
 
 ```sh
 . /etc/fil-one/node.conf
@@ -1076,9 +1077,12 @@ for piri in $(docker compose --project-directory "$FILONE_CHECKOUT/nodes/$FILONE
 done
 ```
 
-Keep each owner wallet funded after registration. Piri sends PDP proof transactions from this
-wallet and uses its balance for gas and proof fees. Central's signing service uses
-`PAYER_ADDRESS` to fund storage payments through Filecoin Pay.
+Keep each owner wallet funded after registration. Piri sends every PDP transaction from it:
+creating the proof set, which carries a 0.1 FIL fee, adding pieces, scheduling proving periods,
+proving and draining piece deletions. The wallet pays the gas of each, and the proof fee of each
+proof. Nothing pages when a wallet runs low, so check the balances on a block explorer regularly.
+Storage itself is paid from the Filecoin Pay deposit of `PAYER_ADDRESS`, the payer that central's
+signing service signs for.
 
 Central sends back ingot-proof.txt, hilt's delegation to this node's Ingot and the one piece of
 onboarding only central can sign. Every `make onboard-appliance` command in the request writes the
@@ -1928,7 +1932,8 @@ rest of the region keeps working. `curl https://plc.staging.fil-forge.com/<did>`
 document Ingot resolved.
 
 **`deploy-apps.sh` says PAYER_ADDRESS is still the placeholder.** Ask whoever runs infra-central for
-the address the stage's signing service pays from, and commit it to the node's `node.env`.
+the stage's payer address, the one its signing service signs for, and commit it to the node's
+`node.env`.
 
 **A Piri crash-loops with a 403 from the registrar.** Its DID is not on the delegator's allow list.
 
@@ -2144,8 +2149,8 @@ started, usually because the chain endpoint was unreachable then.
      schedule the next proving period while piece removals are queued.
    - **Any other contract revert:** Curio retries, but the node can't fix a revert. Post the revert
      reason, the proof set's ID and its state in `#filone-eng` on Slack, now, and record them on
-     the incident. The data set's payments are set up from central, which pays from
-     `PAYER_ADDRESS`.
+     the incident. The data set's payments come from the Filecoin Pay deposit of
+     `PAYER_ADDRESS`, which central manages.
    - **A send that failed for gas, or no Prove run at all:** follow [Piri's Prove task has not run
      in 1.5 proving periods](#piris-prove-task-has-not-run-in-15-proving-periods). The owner
      wallet pays the gas, and that entry checks it.

@@ -178,11 +178,11 @@ done
 # --- The owner wallets ------------------------------------------------------
 
 # The EVM account a Piri registers as its owner on-chain. Registration sends 5
-# tFIL from it to the provider registry, so each wallet has to be funded before
-# its Piri's first start; docs/RUNBOOK.md step 5 says how much and from where.
-# Nothing after registration spends from it, because the central signing service
-# pays for proofs, but it stays the identity the registry records, so losing it
-# means re-registering.
+# FIL (tFIL on Calibration) from it to the provider registry, so each wallet has
+# to be funded before its Piri's first start; docs/RUNBOOK.md step 6 says how
+# much and from where. After registration Piri sends every PDP transaction from
+# it, proofs included, and pays their gas and proof fees from its balance. It is
+# also the identity the registry records, so losing it means re-registering.
 #
 # One wallet per Piri. The registry allows one provider per address, and Piris
 # sending from one address would race each other for nonces.
