@@ -1076,8 +1076,9 @@ for piri in $(docker compose --project-directory "$FILONE_CHECKOUT/nodes/$FILONE
 done
 ```
 
-This is the only thing the node ever pays for. Proofs are paid by the central signing service from
-`PAYER_ADDRESS`.
+Keep each owner wallet funded after registration. Piri sends PDP proof transactions from this
+wallet and uses its balance for gas and proof fees. Central's signing service uses
+`PAYER_ADDRESS` to fund storage payments through Filecoin Pay.
 
 Central sends back ingot-proof.txt, hilt's delegation to this node's Ingot and the one piece of
 onboarding only central can sign. Every `make onboard-appliance` command in the request writes the

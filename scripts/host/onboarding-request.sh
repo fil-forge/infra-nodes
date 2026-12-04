@@ -94,8 +94,10 @@ cat <<INFO
 Each Piri registers itself in the provider registry on its first start, and that
 transaction sends 5 tFIL from its wallet. Send at least 6 to each, so the 5 and
 the gas both fit; an unfunded wallet makes its Piri crash-loop on "wallet
-balance is too low". This is the only thing the node ever pays for. Proofs are
-paid by the central signing service from PAYER_ADDRESS.
+balance is too low". Keep each owner wallet funded after registration. Piri
+sends PDP proof transactions from this wallet and uses its balance for gas and
+proof fees. Central's signing service uses PAYER_ADDRESS to fund storage
+payments through Filecoin Pay.
 
 Every run above writes the same ingot-proof.txt, and that is intended. The file
 holds hilt's delegation to this region's Ingot, addressed to the DID above, and
