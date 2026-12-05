@@ -77,7 +77,11 @@ services:
       retries: 10
       start_period: 10s
     mem_limit: 4g
-    cpus: 4
+    # Ingot's catalog queries ran Postgres at or above 3.8 of 4 CPUs in 76% of
+    # samples during the IST-1 capture (about 12 queries per S3 HEAD), and
+    # Ingot's query p99 rose from 8 to 64 ms. 16 matches Ingot's and Piri's
+    # limits; the host's other cores sat idle.
+    cpus: 16
     restart: unless-stopped
     networks: [filone]
 
