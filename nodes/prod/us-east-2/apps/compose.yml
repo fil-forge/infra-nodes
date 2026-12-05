@@ -205,6 +205,10 @@ services:
       IST1_IMPORT_TLS_KEY: /run/import/server-key.pem
       IST1_IMPORT_CLIENT_CA: /run/import/client-ca.pem
       IST1_IMPORT_ALLOWED_CLIENTS: ${IMPORT_SERVICE_ALLOWED_CLIENTS}
+      # Imports that run at once (the image's default is 4). The capture boxes'
+      # workers queued for those four slots, and each import reads its packs
+      # back from Ingot, so four imports held the whole pass to about 0.5 GB/s.
+      IST1_IMPORT_THREADS: "16"
       PGPASSFILE: /run/import/pgpass
       # The ledger's DSN asks for verify-full, and libpq checks the database's
       # certificate against the RDS roots for this region, which no system
