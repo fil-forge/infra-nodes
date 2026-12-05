@@ -939,7 +939,7 @@ restarts Docker for it only when no container runs; an existing file that differ
 diff for you to merge. It writes the ZFS ARC cap to `/etc/modprobe.d/zfs.conf` the same way,
 only when there is none, and builds the initramfs again when it holds the `zfs` module. The cap
 applies from the next boot; [the storage
-record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-380-gib) gives the commands for
+record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-300-gib) gives the commands for
 a running host. It creates the FilOne tmpfs paths, the `filone` network, `node.conf` and the
 systemd units. A second run changes nothing. It prints the `INGOT_LOCAL_BLOB_MAX_BYTES` value;
 commit it in `nodes/prod/us-east-2/node.env` before step 6. The file already holds the value the

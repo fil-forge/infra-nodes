@@ -61,7 +61,7 @@ MIB=1048576
 GIB=$((1024 * MIB))
 # The ZFS ARC's ceiling, sized in docs/decisions/2026-11-prod-us-east-2.md
 # from the memory everything else on the host needs.
-ARC_MAX=$((380 * GIB))
+ARC_MAX=$((300 * GIB))
 
 fail() { die "check '$1' failed: $2"; }
 
