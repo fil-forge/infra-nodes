@@ -65,13 +65,13 @@ pool's state, its scrub results and its error counters, and central alerts on th
 on-call replaces the drive before a second failure loses the pool. `docs/observability.md` lists
 the series.
 
-## The ARC is capped at 380 GiB
+## The ARC is capped at 300 GiB
 
 ZFS caches the pool's data in RAM, in the ARC. With `zfs_arc_max` at 0, the ZFS 2.4 default, the
 ARC may grow to 498.3 GiB of the host's 499.3 GiB. On 2026-11-30 it held 434 GiB while processes
 used about 21 GiB. The kernel counts the ARC as used memory, so `MemAvailable` fell low enough to
 fire the critical "Appliance host memory low" alert, though ZFS gives the ARC back under memory
-pressure down to its floor, `c_min`, 15.6 GiB here. The ARC is capped at 380 GiB, and the alert in
+pressure down to its floor, `c_min`, 15.6 GiB here. The ARC is capped at 300 GiB, and the alert in
 infra-central counts the ARC above its floor as available.
 
 The cap is what the host's RAM leaves after everything else, measured on 2026-11-30:
@@ -84,24 +84,27 @@ The cap is what the host's RAM leaves after everything else, measured on 2026-11
 | Processes outside containers | 0.5 | 0.2 measured |
 | `arc_sys_free`, the memory ZFS keeps free for the rest of the system | 16.3 | measured |
 | Room to grow | 32 | the Piri's limit |
-| Total | 119.8 | |
+| The IST-1 server instances planned for this host | 80 | reserved ahead of them |
+| Total | 199.8 | |
 
-499.3 − 119.8 is 379.5 GiB, rounded to 380 GiB. A container limit raised past the 32 GiB of room,
-or a new container, means lowering the cap.
+499.3 − 199.8 is 299.5 GiB, rounded to 300 GiB. A container limit raised past the 32 GiB of room,
+or a new container beyond the server instances, means lowering the cap.
 
 The smaller ARC costs little. Over five minutes on 2026-11-30 it served 389,089 demand reads with
 a 100.0% hit ratio. Its `mfu_ghost` list, the 65 GiB it had evicted most recently, was asked for 39
-times in those five minutes. The cap takes 54 GiB off the 434 GiB the ARC held, less than that
-cold 65 GiB.
+times in those five minutes. At 380 GiB on 2026-12-05 it still served 100.0% of about 52,000
+demand reads a second, most of them the import service reading back packs it had just stored;
+300 GiB holds about five minutes of uploads at 1 GB/s, longer than an import takes to read its
+packs back.
 
 `scripts/host/bootstrap-prod-us-east-2.sh` writes the cap to `/etc/modprobe.d/zfs.conf` as
-`options zfs zfs_arc_max=408021893120` (380 × 2^30 bytes), which the `zfs` module reads when it
+`options zfs zfs_arc_max=322122547200` (300 × 2^30 bytes), which the `zfs` module reads when it
 loads at boot. On a running host, as root, the first command lowers the ceiling at once, and ZFS
 evicts down to it; the second keeps it across reboots:
 
 ```sh
-echo $((380 * 2**30)) > /sys/module/zfs/parameters/zfs_arc_max
-echo "options zfs zfs_arc_max=$((380 * 2**30))" > /etc/modprobe.d/zfs.conf
+echo $((300 * 2**30)) > /sys/module/zfs/parameters/zfs_arc_max
+echo "options zfs zfs_arc_max=$((300 * 2**30))" > /etc/modprobe.d/zfs.conf
 ```
 
 An initramfs that holds the `zfs` module loads it before the OS disk is mounted, with the copy of
@@ -111,10 +114,11 @@ kernel's initramfs, which matters when a kernel update waits for a reboot: that 
 its own. After the hand-run commands above, run
 `lsinitramfs /boot/initrd.img-$(uname -r) | grep zfs.ko`, and `update-initramfs -u -k all` if it
 lists the module. After the next reboot,
-`cat /sys/module/zfs/parameters/zfs_arc_max` prints 408021893120.
+`cat /sys/module/zfs/parameters/zfs_arc_max` prints 322122547200.
 
-The cap was applied this way on 2026-11-30, with `update-initramfs -u -k all` because the
-initramfs held `zfs.ko`. Available memory rose from 57 GiB to 119 GiB.
+A 380 GiB cap was applied this way on 2026-11-30, with `update-initramfs -u -k all` because the
+initramfs held `zfs.ko`; available memory rose from 57 GiB to 119 GiB. The cap was lowered to
+300 GiB the same way on 2026-12-05.
 
 ## Encryption
 

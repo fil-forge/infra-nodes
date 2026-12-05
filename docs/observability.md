@@ -675,8 +675,8 @@ Each run logs to the journal of `filone-pool-health.service`:
 ZFS caches the pool's data in RAM, in the ARC, and the kernel counts the ARC as used memory.
 `node_memory_MemAvailable_bytes` therefore leaves it out, and on `prod/us-east-2` it can read
 almost nothing available while most of the RAM is cache ZFS gives back under pressure. ZFS shrinks
-the ARC down to its floor, `c_min`, and no further. The ARC is capped at 380 GiB on that host;
-[the storage record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-380-gib) says how
+the ARC down to its floor, `c_min`, and no further. The ARC is capped at 300 GiB on that host;
+[the storage record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-300-gib) says how
 the cap was sized.
 
 Every field of `/proc/spl/kstat/zfs/arcstats` arrives as `node_zfs_arc_<field>`, about 150 series
@@ -711,7 +711,7 @@ rate(node_zfs_arc_demand_data_hits{node="prod/us-east-2"}[5m])
 A ceiling other than the cap means `/etc/modprobe.d/zfs.conf` did not apply at the last boot:
 
 ```promql
-node_zfs_arc_c_max{node="prod/us-east-2"} != 380 * 1024^3
+node_zfs_arc_c_max{node="prod/us-east-2"} != 300 * 1024^3
 ```
 
 On the host, the same numbers are in `/proc/spl/kstat/zfs/arcstats`, in bytes:
