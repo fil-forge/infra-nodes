@@ -1564,7 +1564,9 @@ segment through WAL-G to `<region>/postgres/<system identifier>/wal_005/` in the
 identifier>/basebackups_005/` once a day. It is built and switched off. The node's
 `platform/versions.env` sets `POSTGRES_ARCHIVE_MODE=off` and `POSTGRES_ARCHIVE_TIMEOUT=0`, and
 [the decision record](decisions/2026-12-postgres-wal-archive.md#before-it-is-turned-on) lists what
-must be in place before a change sets them to `on` and `60`. Staging has none of it. A restore to a
+must be in place before a change sets them to `on` and `60`. Staging pins no WAL-G, so none of it
+runs there; the base backup's unit files reach it with every other unit, and stay disabled. A
+restore to a
 point in time needs a base backup from before that point and every segment after it, so the archive
 reaches back as far as the oldest base backup the bucket still holds, 35 days, after which the
 bucket expires base backups and segments alike.
@@ -1579,7 +1581,9 @@ docker exec filone-platform-postgres-1 psql -U admin -d admin -Atc 'SELECT syste
   the deploy that applies either recreates Postgres, behind each Piri's proving gate with the apps
   stopped, like any other platform change. Once the first base backup has landed, add the node to
   infra-central's `appliance_postgres_archive_appliances`, so that the archive alerts cover it;
-  listed earlier, "Appliance Postgres base backup is stale" fires until then.
+  listed earlier, "Appliance Postgres base backup is stale" fires until then. To turn it off, take
+  the node off that list first: a node still listed fires the same alert 26 hours after its last
+  base backup.
 - **WAL-G** is a binary on the host, pinned in `node.env` (`WALG_VERSION`, `WALG_SHA256`) and
   installed by `install-tools.sh` under `/usr/local/lib/fil-one/wal-g/<version>/`. The deploys never
   run that script, so run it as soon as a new pin reaches the checkout. The next reconcile pass then
@@ -1595,7 +1599,8 @@ docker exec filone-platform-postgres-1 psql -U admin -d admin -Atc 'SELECT syste
   A failure to render warns and lets the deploys go on.
 - **The timer** is enabled by each platform deploy and reconcile pass while `versions.env` turns
   archiving on, and disabled while it does not. Until the running cluster's archive has a base
-  backup, every pass starts one. To take one now, as root:
+  backup, every pass starts one, and again after a reboot or anything else that leaves a gap in the
+  archive. To take one now, as root:
 
   ```sh
   scripts/host/backup-postgres.sh
@@ -1630,7 +1635,9 @@ docker exec filone-platform-postgres-1 psql -U admin -d admin -Atc 'SELECT syste
   scripts/host/backup-postgres.sh
   ```
 
-  A reboot clears the switch too, and the next reconcile pass starts that base backup. The switch
+  A reboot clears the switch too, and the next reconcile pass starts that base backup. A base
+  backup that was running while the switch was set fails, saying the switch was set while it ran,
+  since WAL it needs may be gone; the one after the switch is cleared replaces it. The switch
   is not a way to turn archiving off for good; `versions.env` is.
 
 Each pass stamps the archiver's state, and each base backup its time, as described in

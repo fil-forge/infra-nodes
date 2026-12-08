@@ -34,6 +34,9 @@ FILONE_POSTGRES_UID=999
 #                             identifier, with the backup key in it
 #   wal-g-version             the WAL-G version archive_command runs
 #   discard-wal               the off switch, set by hand; see below
+#   basebackup-archive        the archive the last good base backup went to,
+#                             and basebackup-running, a run's claim on it;
+#                             see postgres_backup_record
 #
 # A directory rather than a file, and one Docker may create: tmpfs is empty
 # after a reboot and Postgres has to start before a reconcile pass renders the
@@ -306,11 +309,34 @@ postgres_archive_state() {
     -c "SELECT current_setting('archive_mode'), pg_is_in_recovery()" 2>/dev/null
 }
 
-# Where backup-postgres.sh records the archive its last successful base backup
-# went to. A function, since filone_init sets the state directory after this
-# file is sourced.
+# Where backup-postgres.sh records the archive its last good base backup went
+# to, which request_postgres_backup compares with the current archive. On
+# tmpfs beside the off switch, so that whatever clears the switch before a
+# reconcile pass has seen it, a reboot, clears the record too, and the first
+# pass after a boot starts a base backup. Whatever else leaves a gap in the
+# archive drops it (forget_postgres_base_backup).
 postgres_backup_record() {
-  printf '%s/postgres-basebackup-archive\n' "$FILONE_STATE_DIR"
+  printf '%s/basebackup-archive\n' "$FILONE_WALG_DIR"
+}
+
+# A base backup's claim on the record, made before it starts. Whatever drops
+# the record drops the claim with it, and a run whose claim has gone records
+# nothing (stamp_postgres_backup_success).
+postgres_backup_claim() {
+  printf '%s/basebackup-running\n' "$FILONE_WALG_DIR"
+}
+
+claim_postgres_backup() {
+  : >"$(postgres_backup_claim)"
+}
+
+# Drop the record of the archive's last base backup, and the claim of one
+# running, when the archive gains a gap: the off switch is set, or the node or
+# the running server stops archiving. A restore cannot replay WAL across the
+# gap, so restores after it need a base backup taken after it, and
+# request_postgres_backup starts one once the node archives again.
+forget_postgres_base_backup() {
+  rm -f "$(postgres_backup_record)" "$(postgres_backup_claim)"
 }
 
 # At the end of every platform deploy and every reconcile pass: enable the
@@ -411,11 +437,21 @@ postgres_base_backup() {
 
 # Stamp a base backup into the given archive that reached the backup bucket.
 # The deadman for the base backups, in the shape of the OpenBao snapshot stamp.
+#
+# Records nothing, and fails, when the off switch is set or a reconcile pass
+# found it set while the backup ran, which dropped the run's claim: segments
+# the backup needs may have been discarded, so it may not restore. The record
+# goes too, so a base backup starts once the switch is cleared.
 stamp_postgres_backup_success() {
   local archive="$1" record tmp
+  if [ -e "$FILONE_WALG_DISCARD" ] || [ ! -e "$(postgres_backup_claim)" ]; then
+    forget_postgres_base_backup
+    return 1
+  fi
   record="$(postgres_backup_record)"
   printf '%s\n' "$archive" >"$record.tmp"
   mv -f "$record.tmp" "$record"
+  rm -f "$(postgres_backup_claim)"
   mkdir -p "$FILONE_METRICS_DIR"
   tmp="$(mktemp "$FILONE_METRICS_DIR/.postgres-backup.XXXXXX")"
   {
@@ -445,15 +481,17 @@ stamp_postgres_backup_success() {
 # the gap.
 #
 # Nothing is written while the node does not archive, or while the running
-# server has archiving off, so a node never reports an archive it does not
-# have; a file an earlier pass wrote is removed, so the alert does not read it.
-# Only reads, and only warns.
+# server has archiving off or is a standby, so a node never reports an archive
+# it does not have; a file an earlier pass wrote is removed, so the alert does
+# not read it. The record of the last base backup is dropped then too, since
+# WAL written meanwhile is not archived. Only reads, and only warns.
 stamp_postgres_archive() {
   local container row on recovery archived failed last_archived last_failed pending oldest since tmp
   local prom="$FILONE_METRICS_DIR/postgres-archive.prom"
   node_has_walg || return 0
   if ! node_archives_wal; then
     rm -f "$prom"
+    forget_postgres_base_backup
     return 0
   fi
   if ! container="$(postgres_container)" || [ -z "$container" ]; then
@@ -478,6 +516,7 @@ stamp_postgres_archive() {
   # A standby archives nothing with archive_mode=on, and its primary reports.
   if [ "$on" != on ] || [ "$recovery" != f ]; then
     rm -f "$prom"
+    forget_postgres_base_backup
     return 0
   fi
 
@@ -485,7 +524,7 @@ stamp_postgres_archive() {
   if [ -e "$FILONE_WALG_DISCARD" ]; then
     since="$(python3 -c 'import os, sys; print(int(os.stat(sys.argv[1]).st_mtime))' \
       "$FILONE_WALG_DISCARD")" || since="$(date +%s)"
-    rm -f "$(postgres_backup_record)"
+    forget_postgres_base_backup
   fi
 
   mkdir -p "$FILONE_METRICS_DIR"

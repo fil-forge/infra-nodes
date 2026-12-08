@@ -31,6 +31,11 @@
 # their own, so one started by hand waits for the timer's rather than
 # overlapping it.
 #
+# A backup counts as the archive's only if the off switch stayed clear while
+# it ran, as far as the reconcile passes saw: with WAL discarded meanwhile it
+# may not restore. One that does not count fails the run, and a reconcile
+# pass starts another once the switch is cleared.
+#
 # Usage:
 #   scripts/host/backup-postgres.sh
 set -euo pipefail
@@ -95,9 +100,13 @@ archive="$(walg_config_archive "$sysid")" ||
   die "could not read the archive from $FILONE_WALG_DIR/$sysid.json"
 
 echo "=== Postgres base backup ($FILONE_NODE, archive $archive) ==="
+claim_postgres_backup
 postgres_base_backup "$container" "$sysid" ||
   die "WAL-G could not push the base backup; its output above says why.
        scripts/host/check-backup-target.sh tests the key and the target on their own."
 
-stamp_postgres_backup_success "$archive"
+stamp_postgres_backup_success "$archive" ||
+  die "the base backup was uploaded, but the off switch, $FILONE_WALG_DISCARD, was set
+       while it ran, so WAL it needs may have been discarded and it does not count.
+       A reconcile pass starts another once the switch is cleared; docs/RUNBOOK.md says more."
 echo "=== base backup uploaded ==="

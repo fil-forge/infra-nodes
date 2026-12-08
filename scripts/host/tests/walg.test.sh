@@ -13,16 +13,19 @@
 # anything but a public key block and never falls back to plaintext when
 # OpenBao cannot be read; the archiver's metrics, the off switch's and a
 # standby's; when a first base backup is started; the container the base
-# backup runs in; and the wrapper, which discards while the off switch is set
-# and otherwise runs the pinned WAL-G with the cluster's own config, one upload
-# at a time.
+# backup runs in; backup-postgres.sh, which counts a base backup only when the
+# off switch stayed clear while it ran; and the wrapper, which discards while
+# the off switch is set and otherwise runs the pinned WAL-G with the cluster's
+# own config, one upload at a time.
 #
 # lib.sh is sourced into this shell, and each case runs in a subshell against
-# a directory of its own. Stub docker, systemctl, chown and install come first
-# on PATH: docker answers pg_controldata, psql and `bao kv get` from files in
-# the case's directory, and every docker, systemctl and chown call is appended
-# to its calls file. Nothing outside the temporary directory changes, even on
-# a host with FilOne installed, and nothing needs root.
+# a directory of its own. backup-postgres.sh runs from a copy beside a lib.sh
+# that sources the real one and loads the case's settings in place of
+# filone_init. Stub docker, systemctl, chown, flock and install come first on
+# PATH: docker answers pg_controldata, psql and `bao kv get` from files in the
+# case's directory, and every docker, systemctl, chown and flock call is
+# appended to its calls file. Nothing outside the temporary directory changes,
+# even on a host with FilOne installed, and nothing needs root.
 #
 # Plain bash plus python3, which walg.sh needs itself, and written for the
 # bash 3.2 macOS ships as well as for a current one.
@@ -68,7 +71,10 @@ case "$1" in
   ps) cat "$STUB_STATE/container" 2>/dev/null || true ;;
   inspect) echo sha256:postgres-image ;;
   rm) ;;
-  run) exit "$(cat "$STUB_STATE/run-status" 2>/dev/null || echo 0)" ;;
+  run)
+    # What happens on the host while the base backup uploads.
+    [ ! -e "$STUB_STATE/during-run" ] || bash "$STUB_STATE/during-run"
+    exit "$(cat "$STUB_STATE/run-status" 2>/dev/null || echo 0)" ;;
   exec)
     case "$*" in
       *pg_controldata*)
@@ -115,6 +121,13 @@ cat >"$BIN/chown" <<'STUB'
 echo "chown $*" >>"$STUB_STATE/calls"
 STUB
 
+# Takes the lock unless the case says another run holds it.
+cat >"$BIN/flock" <<'STUB'
+#!/usr/bin/env bash
+echo "flock $*" >>"$STUB_STATE/calls"
+[ ! -e "$STUB_STATE/lock-held" ]
+STUB
+
 # install as the real one, without the owner and group only root may set.
 cat >"$BIN/install" <<'STUB'
 #!/usr/bin/env bash
@@ -130,9 +143,9 @@ STUB
 chmod +x "$BIN"/*
 export PATH="$BIN:$PATH"
 
-# shellcheck source=../lib.sh
-. "$SCRIPTS/lib.sh"
-
+# What these cases replace in lib.sh, for this shell and for the copy of
+# backup-postgres.sh alike.
+cat >"$WORK/overrides.sh" <<'STUB'
 # Every unit already on the box, as far as these cases go.
 sync_systemd_units() { echo "sync units" >>"$STUB_STATE/calls"; }
 
@@ -147,6 +160,26 @@ write_secret_file() {
   printf '%s' "$2" >"$1"
   chmod 0400 "$1"
 }
+STUB
+
+# shellcheck source=../lib.sh
+. "$SCRIPTS/lib.sh"
+# shellcheck source=/dev/null
+. "$WORK/overrides.sh"
+
+# backup-postgres.sh, with /run/fil-one moved into the case's directory, beside
+# a lib.sh that loads the settings the case wrote (write_settings) in place of
+# filone_init.
+HOST="$WORK/host"
+mkdir -p "$HOST"
+# shellcheck disable=SC2016 # expanded when the copy runs
+sed 's#/run/fil-one#$STUB_STATE/run#g' "$SCRIPTS/backup-postgres.sh" >"$HOST/backup-postgres.sh"
+chmod +x "$HOST/backup-postgres.sh"
+cat >"$HOST/lib.sh" <<STUB
+. "$SCRIPTS/lib.sh"
+. "$WORK/overrides.sh"
+filone_init() { . "\$STUB_STATE/settings"; }
+STUB
 
 SYSID=7300000000000000001
 PUBLIC_KEY="-----BEGIN PGP PUBLIC KEY BLOCK-----
@@ -206,6 +239,32 @@ setup() {
   FILONE_WALG_DISCARD="$FILONE_WALG_DIR/discard-wal"
   FILONE_WALG_LIB="$STUB_STATE/lib"
 }
+# write_settings: the case's settings, as the copy of backup-postgres.sh loads
+# them. After any change a case makes to them.
+write_settings() {
+  local name
+  for name in FILONE_TAKES_BACKUPS WALG_VERSION REGION_LABEL FILONE_NODE_DIR FILONE_STATE_DIR \
+    FILONE_METRICS_DIR FILONE_SECRETS_DIR FILONE_BAO_TOKEN_FILE FILONE_WALG_DIR \
+    FILONE_WALG_DISCARD FILONE_WALG_LIB; do
+    printf '%s=%q\n' "$name" "${!name}"
+  done >"$STUB_STATE/settings"
+  echo "FILONE_NODE=test/node" >>"$STUB_STATE/settings"
+}
+# backup: run the copy of backup-postgres.sh as the timer would.
+backup() {
+  write_settings
+  status=0
+  bash "$HOST/backup-postgres.sh" >"$STUB_STATE/output" 2>&1 || status=$?
+}
+# A reconcile pass, run from inside the stub WAL-G while the backup uploads:
+# the off switch is set, a pass finds it, and it is cleared again.
+pass_sees_switch_during_run() {
+  cat >"$STUB_STATE/during-run" <<RUN
+touch "$FILONE_WALG_DISCARD"
+bash -c '. "\$1"; filone_init; stamp_postgres_archive' _ "$HOST/lib.sh"
+rm -f "$FILONE_WALG_DISCARD"
+RUN
+}
 # run <function> <args...>: in a subshell, as the scripts call it, under set -e.
 run() {
   status=0
@@ -220,6 +279,8 @@ config_field() {
     "$FILONE_WALG_DIR/$SYSID.json" "$1"
 }
 metric() { grep -q "^$1\$" "$FILONE_METRICS_DIR/postgres-archive.prom"; }
+stamped() { grep -q '^postgres_basebackup_last_success_timestamp [0-9]' "$FILONE_METRICS_DIR/postgres-backup.prom"; }
+recorded() { test "$(cat "$(postgres_backup_record)" 2>/dev/null)" = "$1"; }
 no_metric() { ! grep -q "^$1 " "$FILONE_METRICS_DIR/postgres-archive.prom"; }
 
 setup "a node that takes backups and pins no WAL-G, as staging" "" ""
@@ -242,8 +303,12 @@ setup "WAL-G pinned, archiving off in versions.env" v3.0.10 off
 touch "$STUB_STATE/timer-enabled" "$FILONE_METRICS_DIR/postgres-archive.prom"
 run refresh_walg_config
 check "renders no config" test ! -e "$FILONE_WALG_DIR"
+mkdir -p "$FILONE_WALG_DIR"
+echo "$SYSID" >"$(postgres_backup_record)"
 run stamp_postgres_archive
 check "removes an earlier archive report" test ! -e "$FILONE_METRICS_DIR/postgres-archive.prom"
+check "forgets the archive's base backup, so turning it on again starts one" \
+  test ! -e "$(postgres_backup_record)"
 run sync_postgres_backups
 check "disables the base backup timer" called "^systemctl disable --now filone-postgres-backup.timer"
 check "starts no base backup" not_called "^systemctl start"
@@ -339,10 +404,12 @@ echo "on f 120 0 1700000100 0 0 0" >"$STUB_STATE/psql-archiver"
 mkdir -p "$FILONE_WALG_DIR"
 touch "$FILONE_WALG_DISCARD"
 echo "$SYSID" >"$(postgres_backup_record)"
+claim_postgres_backup
 run stamp_postgres_archive
 check "reports since when it is set" grep -q '^postgres_wal_archive_discarding_since_timestamp [0-9]' \
   "$FILONE_METRICS_DIR/postgres-archive.prom"
 check "forgets the archive's base backup, so a new one follows" test ! -e "$(postgres_backup_record)"
+check "and drops a running backup's claim" test ! -e "$(postgres_backup_claim)"
 touch "$STUB_STATE/timer-enabled"
 run write_walg_config
 run request_postgres_backup
@@ -351,21 +418,56 @@ check "starts no base backup while it is set" not_called "^systemctl start"
 setup "a standby" v3.0.10 on
 echo "on t 0 0 0 0 0 0" >"$STUB_STATE/psql-archiver"
 touch "$FILONE_METRICS_DIR/postgres-archive.prom"
+mkdir -p "$FILONE_WALG_DIR"
+echo "$SYSID" >"$(postgres_backup_record)"
 run stamp_postgres_archive
 check "reports no archive" test ! -e "$FILONE_METRICS_DIR/postgres-archive.prom"
+check "forgets the archive's base backup, so a promotion starts one" test ! -e "$(postgres_backup_record)"
 
 setup "the running server has archiving off" v3.0.10 on
 echo "off f 0 0 0 0 0 0" >"$STUB_STATE/psql-archiver"
 touch "$FILONE_METRICS_DIR/postgres-archive.prom"
+mkdir -p "$FILONE_WALG_DIR"
+echo "$SYSID" >"$(postgres_backup_record)"
 run stamp_postgres_archive
 check "reports no archive" test ! -e "$FILONE_METRICS_DIR/postgres-archive.prom"
+check "forgets the archive's base backup" test ! -e "$(postgres_backup_record)"
 
 setup "Postgres does not answer" v3.0.10 on
 echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
+mkdir -p "$FILONE_WALG_DIR"
+echo "$SYSID" >"$(postgres_backup_record)"
 run stamp_postgres_archive
 check "only warns" test "$status" -eq 0
 check "leaves the last report, whose age goes on growing" grep -qx stale \
   "$FILONE_METRICS_DIR/postgres-archive.prom"
+check "keeps the record of the base backup" recorded "$SYSID"
+
+setup "the record of the last base backup" v3.0.10 on
+check "is on tmpfs beside the off switch, so a reboot clears it with the switch" \
+  test "$(bash -c '. "$1"; postgres_backup_record' _ "$SCRIPTS/lib.sh")" = /run/fil-one/walg/basebackup-archive
+
+setup "stamping a base backup" v3.0.10 on
+run write_walg_config
+claim_postgres_backup
+run stamp_postgres_backup_success "$SYSID"
+check "succeeds with the run's claim in place" test "$status" -eq 0
+check "records the archive" recorded "$SYSID"
+check "stamps its time" stamped
+check "and drops the claim" test ! -e "$(postgres_backup_claim)"
+rm -f "$FILONE_METRICS_DIR/postgres-backup.prom"
+run stamp_postgres_backup_success "$SYSID"
+check "fails once a pass has dropped the claim" test "$status" -ne 0
+check "forgetting the record" test ! -e "$(postgres_backup_record)"
+check "and stamping nothing" test ! -e "$FILONE_METRICS_DIR/postgres-backup.prom"
+echo "$SYSID" >"$(postgres_backup_record)"
+claim_postgres_backup
+touch "$FILONE_WALG_DISCARD"
+run stamp_postgres_backup_success "$SYSID"
+check "fails while the off switch is set" test "$status" -ne 0
+check "forgetting the record and the claim" \
+  test ! -e "$(postgres_backup_record)" -a ! -e "$(postgres_backup_claim)"
+check "and stamping nothing" test ! -e "$FILONE_METRICS_DIR/postgres-backup.prom"
 
 setup "archiving turned on, no base backup yet" v3.0.10 on
 run write_walg_config
@@ -412,6 +514,86 @@ check "pushes the data directory with the cluster's config" \
 echo 1 >"$STUB_STATE/run-status"
 run postgres_base_backup cid-postgres "$SYSID"
 check "passes on WAL-G's failure" test "$status" -ne 0
+
+# --- backup-postgres.sh ------------------------------------------------------
+
+setup "backup-postgres.sh" v3.0.10 on
+backup
+check "succeeds" test "$status" -eq 0
+check "waits up to ten minutes for another run's lock" called "^flock -w 600 7"
+check "renders the config first" test -e "$FILONE_WALG_DIR/$SYSID.json"
+check "pushes a base backup" called "^docker run .* backup-push "
+check "records the archive" recorded "$SYSID"
+check "stamps its time" stamped
+check "leaves no claim behind" test ! -e "$(postgres_backup_claim)"
+
+setup "backup-postgres.sh on a node that does not archive" v3.0.10 off
+backup
+check "succeeds" test "$status" -eq 0
+check "says why it took none" said "does not archive"
+check "asks Docker nothing" not_called "^docker "
+
+setup "backup-postgres.sh while another run holds the lock" v3.0.10 on
+touch "$STUB_STATE/lock-held"
+backup
+check "fails" test "$status" -ne 0
+check "and says what to look at" said "fuser -v"
+check "pushes nothing" not_called "^docker run"
+
+setup "backup-postgres.sh with the off switch set" v3.0.10 on
+mkdir -p "$FILONE_WALG_DIR"
+touch "$FILONE_WALG_DISCARD"
+backup
+check "fails" test "$status" -ne 0
+check "says why" said "discard-wal is set"
+check "pushes nothing" not_called "^docker run"
+
+setup "backup-postgres.sh on a standby" v3.0.10 on
+echo "on t" >"$STUB_STATE/psql-state"
+backup
+check "succeeds" test "$status" -eq 0
+check "says the primary takes them" said "Postgres is a standby"
+check "pushes nothing" not_called "^docker run"
+check "stamps nothing" test ! -e "$FILONE_METRICS_DIR/postgres-backup.prom"
+
+setup "backup-postgres.sh with the server's archiving still off" v3.0.10 on
+echo "off f" >"$STUB_STATE/psql-state"
+backup
+check "fails" test "$status" -ne 0
+check "says so" said "archive_mode=off"
+check "pushes nothing" not_called "^docker run"
+
+setup "backup-postgres.sh when WAL-G fails" v3.0.10 on
+echo 1 >"$STUB_STATE/run-status"
+backup
+check "fails" test "$status" -ne 0
+check "records nothing" test ! -e "$(postgres_backup_record)"
+check "stamps nothing" test ! -e "$FILONE_METRICS_DIR/postgres-backup.prom"
+
+setup "backup-postgres.sh with the off switch set while it runs" v3.0.10 on
+# Rendered first, so the case can name the switch's path inside the directory.
+run write_walg_config
+echo "$SYSID" >"$(postgres_backup_record)"
+echo "touch '$FILONE_WALG_DISCARD'" >"$STUB_STATE/during-run"
+backup
+check "fails" test "$status" -ne 0
+check "says the backup does not count" said "was set
+       while it ran"
+check "forgets the earlier base backup" test ! -e "$(postgres_backup_record)"
+check "stamps nothing" test ! -e "$FILONE_METRICS_DIR/postgres-backup.prom"
+
+setup "backup-postgres.sh when a pass finds the switch set and it is cleared again" v3.0.10 on
+echo "on f 120 0 1700000100 0 0 0" >"$STUB_STATE/psql-archiver"
+pass_sees_switch_during_run
+backup
+check "fails" test "$status" -ne 0
+check "with the switch clear again" test ! -e "$FILONE_WALG_DISCARD"
+check "records nothing" test ! -e "$(postgres_backup_record)"
+check "stamps nothing" test ! -e "$FILONE_METRICS_DIR/postgres-backup.prom"
+touch "$STUB_STATE/timer-enabled"
+: >"$STUB_STATE/calls"
+run request_postgres_backup
+check "and the next pass starts another" called "^systemctl start --no-block filone-postgres-backup.service"
 
 # --- The wrapper -------------------------------------------------------------
 

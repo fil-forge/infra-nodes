@@ -10,6 +10,8 @@ turning it on is a separate change, made once the preconditions below are met.
 
 Staging gets none of this. It has no WAL-G pin in its `node.env`, so every function in
 `scripts/host/lib/walg.sh` returns before it reads anything, and its Compose files are unchanged.
+The base backup's unit files reach it, as every unit in the checkout reaches every node, but nothing
+enables them there, and the script exits straight away on a node that does not archive.
 
 [RFC 37]: https://github.com/fil-one/RFC/blob/9bdff0d3f9e0cd46932d77ed17275c01d7a4b209/rfcs/2026-10-appliance-layout-and-disaster-recovery.md
 
@@ -116,8 +118,10 @@ the 1 GiB limit. The limit counts page cache too, which the kernel reclaims unde
 
 Until the running cluster's archive has a base backup, every reconcile pass starts one, so the first
 backup follows within a pass of archiving being turned on, and a first backup that fails is retried
-within a pass. `state/postgres-basebackup-archive` records the archive the last successful backup
-went to.
+within a pass. `/run/fil-one/walg/basebackup-archive` records the archive the last good backup went
+to. Anything that leaves a gap in the archive drops the record, so a new base backup follows: the
+off switch, the node or the running server not archiving, and a reboot, since the record is on
+tmpfs with the switch. A reboot therefore costs a base backup, kept for 35 days like the rest.
 
 ## `archive_timeout` moves with the mode
 
@@ -142,7 +146,14 @@ be overridden.
 The file is on tmpfs, so a reboot clears it, and the node archives again. While it is set, each pass
 reports `postgres_wal_archive_discarding_since_timestamp` and drops the record of the last base
 backup. A new base backup therefore starts after the switch is cleared, since no restore can replay
-WAL across the gap.
+WAL across the gap. The record sits on the same tmpfs, so a switch that a reboot clears before any
+pass has seen it takes the record with it.
+
+A base backup running while the switch is set may lack WAL it needs. Each run places a claim beside
+the record before it starts, and a pass that finds the switch set drops the claim with the record.
+A run whose claim has gone, or that finds the switch set when it finishes, records nothing and
+fails. One case is left: a switch set and cleared between two passes, five minutes apart, while a
+backup runs. The runbook's step for clearing the switch takes a new base backup, which covers it.
 
 ## Encryption is blocked on the history overwrite check
 
