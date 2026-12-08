@@ -17,7 +17,8 @@ whole journal, which is where Docker and a failed unit are legible; on staging o
 and OpenBao snapshot units, since the rest of that host's journal is not the appliance's.
 
 **Metrics.** The host's CPU, disk I/O, filesystems, load and memory from a node exporter, scraped
-every minute, plus the deploy stamp the reconcile timer writes on every pass. Caddy's request
+every minute, plus the deploy stamp and Postgres's WAL position, which the reconcile timer writes on
+every pass. Caddy's request
 metrics, also every minute: counts, durations and sizes per site, handler, method and status code,
 which is where the public error rate is read from. Staging also ships per-container CPU, memory,
 network and I/O from cAdvisor every fifteen seconds. `prod/us-east-2` ships per-container metrics
@@ -187,7 +188,8 @@ built on them works on one node only.
 Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` family on staging
 and prod,
 Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
-`openbao_snapshot_last_success_timestamp`, and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
+`openbao_snapshot_last_success_timestamp`, `postgres_wal_position_bytes`,
+`postgres_databases_size_bytes`, and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
 labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own and container series), and
 `job`, which is `integrations/unix` for the host, `cadvisor` for containers, `caddy` for Caddy and
 `forge/piri` for Piri.
@@ -601,6 +603,66 @@ it carries the `-host` service name with the unit on the `unit` label, as on pro
 ```logql
 {service_name="appliance-staging-eu-central-3-host", unit="filone-openbao-snapshot.service"}
 ```
+
+### Postgres's WAL rate
+
+Two series measure what archiving Postgres's WAL would cost before archiving is turned on: how fast
+`pg_wal` would grow while archiving fails, the upload bandwidth it needs, and the size of a base
+backup. Every reconcile pass reads them with `psql` in the platform's Postgres container and writes
+`postgres.prom` to the textfile collector, so they ship the way the deploy stamp does, with no Alloy
+change on either node. The pass reads them before its token renewals and deploys, so a pass that
+fails on either still reports.
+
+| Metric | Type | Value |
+|---|---|---|
+| `postgres_wal_position_bytes` | counter | Where Postgres is writing WAL, `pg_current_wal_lsn()` in bytes from `0/0` |
+| `postgres_databases_size_bytes` | gauge | `pg_database_size` summed over every database: about what a base backup copies, less the WAL it carries |
+
+The position only moves forward. Unlike `pg_stat_wal`, no statistics reset touches it, and it keeps
+its value across a restart. A new cluster starts near zero, as one a dump is restored into does,
+and `rate()` reads that drop as a counter reset.
+
+The value changes once a pass, every five minutes, while Alloy scrapes it every minute, so a rate
+needs a window several passes long. WAL written per second, per node:
+
+```promql
+rate(postgres_wal_position_bytes[30m])
+```
+
+The busiest half hour of the last week, which is what the upload has to keep up with:
+
+```promql
+max_over_time(rate(postgres_wal_position_bytes{node="prod/us-east-2"}[30m])[7d:5m])
+```
+
+WAL written per day, which is what the archive would take in before compression:
+
+```promql
+increase(postgres_wal_position_bytes{node="prod/us-east-2"}[1d])
+```
+
+While archiving fails, Postgres keeps every WAL segment, so `pg_wal` grows at this rate until its
+filesystem is full. Hours until then on prod/us-east-2, where the cluster is the `control/postgres`
+dataset, whose free space is the pool's plus what is left of its reservation. On staging the cluster
+is under `/var/lib/fil-one/postgres`, on the root filesystem (`mountpoint="/"`):
+
+```promql
+node_filesystem_avail_bytes{node="prod/us-east-2", mountpoint="/mnt/data/fil-one/control/postgres"}
+  / on (node) rate(postgres_wal_position_bytes{node="prod/us-east-2"}[30m]) / 3600
+```
+
+Once archiving runs with an `archive_timeout`, each segment switch it forces moves the position on
+to the next segment boundary, every 16 MiB by default, so the counter then counts the unused end of
+each switched segment too, as the archive does.
+
+When Postgres is not running or gives no answer within ten seconds, the pass removes
+`postgres.prom`, so both series stop rather than hold their last value, and logs a warning:
+
+```logql
+{unit="filone-reconcile.service"} |= "WAL position goes unreported"
+```
+
+Nothing alerts on these series; they are for measurement.
 
 ### The ZFS pool
 
