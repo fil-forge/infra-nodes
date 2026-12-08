@@ -5,14 +5,16 @@
 #
 # Covers what a pass deploys: the platform and the apps, the Bucket
 # Intelligence and import service retries, and the import service's firewall,
-# and that a failed apps deploy or an unreachable OpenBao fails the pass.
+# and that a failed apps deploy or an unreachable OpenBao fails the pass. Also
+# the Postgres WAL report every pass writes, which no failure of its own fails
+# the pass with, and which a failed deploy or token renewal does not skip.
 #
 # reconcile.sh and lib.sh run as root against /etc/fil-one, /run/fil-one and
 # /mnt/fil-one. Each case copies them into a temporary directory with those
 # paths, and /etc/systemd, moved under the case's own root, and runs the copy.
-# Stub docker, id, stat, install, flock and systemctl commands come first on
-# PATH; the docker stub answers `bao` calls from files and appends every call to
-# a log. The checkout is a real git clone of a local origin, and its deploy
+# Stub docker, id, stat, install, mktemp, flock and systemctl commands come
+# first on PATH; the docker stub answers `bao` and `psql` calls from files and
+# appends every call to a log. The checkout is a real git clone of a local origin, and its deploy
 # scripts are stubs that record that they ran. Nothing outside the temporary
 # directory changes, even on a host with FilOne installed.
 #
@@ -23,6 +25,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
 REAL_INSTALL="$(command -v install)"
+REAL_MKTEMP="$(command -v mktemp)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/reconcile-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -76,6 +79,18 @@ if [ "$1" = compose ] && [[ " $* " == *" config "*"--format json"* ]]; then
   echo '{"services": {}}'
   exit 0
 fi
+# The platform's Postgres is pg-container while a file postgres-running exists.
+# psql in it prints psql-answer, or psql-error's text with a failure when that
+# file exists.
+if [ "$1" = ps ] && [[ " $* " == *" label=com.docker.compose.service=postgres "* ]]; then
+  [ ! -e "$STUB_STATE/postgres-running" ] || echo pg-container
+  exit 0
+fi
+if [ "$1" = exec ] && [ "$2" = pg-container ]; then
+  [ ! -e "$STUB_STATE/psql-error" ] || { cat "$STUB_STATE/psql-error" >&2; exit 2; }
+  cat "$STUB_STATE/psql-answer"
+  exit 0
+fi
 [ "$1" = exec ] || exit 0
 while [ "$#" -gt 0 ] && [ "$1" != bao ]; do shift; done
 shift
@@ -126,6 +141,16 @@ while [ "\$#" -gt 0 ]; do
   esac
 done
 exec "$REAL_INSTALL" "\${args[@]}"
+STUB
+
+  # The real mktemp, which fails for the Postgres report while a file
+  # mktemp-fails exists, as it does on a full or read-only metrics directory.
+  cat >"$bin/mktemp" <<STUB
+#!/usr/bin/env bash
+case "\$*" in
+  *.postgres.*) [ ! -e "\$STUB_STATE/mktemp-fails" ] || { echo "mktemp: No space left on device" >&2; exit 1; } ;;
+esac
+exec "$REAL_MKTEMP" "\$@"
 STUB
 
   chmod +x "$bin"/*
@@ -477,6 +502,102 @@ before=$failures
 run_reconcile
 check "deploys the apps" deployed deploy-apps.sh
 check "leaves the import service to the apps deploy" not_deployed deploy-import.sh
+show_output_on_failure "$before"
+
+# --- The Postgres WAL report -----------------------------------------------
+
+postgres_report() { echo "$ROOT/mnt/fil-one/control/state/metrics/postgres.prom"; }
+reported() { [ -f "$(postgres_report)" ]; }
+not_reported() { [ ! -e "$(postgres_report)" ]; }
+reports() { grep -qxF -- "$1" "$(postgres_report)"; }
+no_temp_report() { [ -z "$(find "$ROOT/mnt/fil-one/control/state/metrics" -name '.postgres.*')" ]; }
+postgres_running() { # postgres_running <psql answer>
+  touch "$STUB_STATE/postgres-running"
+  printf '%s\n' "$1" >"$STUB_STATE/psql-answer"
+}
+
+new_case "Postgres running"
+deployed_at_head
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "reports the WAL position" reports "postgres_wal_position_bytes 123456789"
+check "as a counter" reports "# TYPE postgres_wal_position_bytes counter"
+check "and the databases' size" reports "postgres_databases_size_bytes 987654"
+check "as a gauge" reports "# TYPE postgres_databases_size_bytes gauge"
+check "readable by Alloy" test "$(find "$(postgres_report)" -perm -0644 | wc -l)" -eq 1
+check "leaves no file half-written" no_temp_report
+check "gives psql a time limit" grep -qF "docker exec pg-container timeout 10 psql" "$STUB_STATE/calls"
+check "warns of nothing" not_said "WARNING"
+show_output_on_failure "$before"
+
+current="Postgres running, then stopped"
+rm "$STUB_STATE/postgres-running"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "warns" said "WARNING: Postgres is not running"
+check "removes the last report" not_reported
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "Postgres not answering"
+deployed_at_head
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "reports on the pass before" reported
+echo 'psql: error: the database system is starting up' >"$STUB_STATE/psql-error"
+run_reconcile
+check "exits zero" succeeded
+check "warns with psql's answer" said "the database system is starting up"
+check "removes the last report" not_reported
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "Postgres answering with one number"
+deployed_at_head
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "reports on the pass before" reported
+postgres_running "123456789"
+run_reconcile
+check "exits zero" succeeded
+check "warns" said "Postgres gave no WAL position: 123456789"
+check "removes the last report" not_reported
+show_output_on_failure "$before"
+
+new_case "Postgres running, the report cannot be written"
+deployed_at_head
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "reports on the pass before" reported
+touch "$STUB_STATE/mktemp-fails"
+run_reconcile
+check "exits zero" succeeded
+check "warns" said "could not create a file in"
+check "removes the last report" not_reported
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "Postgres running, the apps deploy fails"
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "exits non-zero" failed
+check "still reports the WAL position" reports "postgres_wal_position_bytes 123456789"
+show_output_on_failure "$before"
+
+new_case "Postgres running, OpenBao sealed or unreachable"
+touch "$STUB_STATE/bao-down"
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "exits non-zero" failed
+check "still reports the WAL position" reports "postgres_wal_position_bytes 123456789"
 show_output_on_failure "$before"
 
 echo

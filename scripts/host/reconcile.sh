@@ -186,7 +186,15 @@ if [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR/import-retry" ]; then
   retry_import=1
 fi
 
-# --- 4. Renew the local OpenBao token ---------------------------------------
+# --- 4. Report Postgres's WAL position --------------------------------------
+
+# Every pass, and ahead of the token renewals and the deploys, either of which
+# can fail the pass, so the measurement keeps going while they do. It only
+# reads, warns instead of failing, and gives psql ten seconds; lib.sh says what
+# it writes.
+stamp_postgres_wal
+
+# --- 5. Renew the local OpenBao token ---------------------------------------
 
 # Every pass, including a pass that deploys nothing, because a node can go days
 # without a platform commit and the token's period is shorter than that. While
@@ -203,7 +211,7 @@ if container_running "$FILONE_BAO_CONTAINER"; then
   renew_ingot_regionkey_token
 fi
 
-# --- 5. Deploy --------------------------------------------------------------
+# --- 6. Deploy --------------------------------------------------------------
 
 # From the checkout, not from the copy this script re-exec'd out of. A commit
 # that fixes a deploy script has to take effect on the pass that pulls it: the
