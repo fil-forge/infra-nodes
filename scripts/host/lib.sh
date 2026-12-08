@@ -1346,7 +1346,7 @@ stamp_deploy_success() {
 # image trusts local connections, so no password is involved. The container is
 # found by its Compose labels, as ensure_app_database finds it.
 stamp_postgres_wal() {
-  local container values tmp nl=$'\n'
+  local container values tmp status=0 nl=$'\n'
   if ! container="$(docker ps -q --filter label=com.docker.compose.project=filone-platform \
     --filter label=com.docker.compose.service=postgres)"; then
     postgres_wal_unreported "Docker did not list the Postgres container"
@@ -1360,12 +1360,15 @@ stamp_postgres_wal() {
 
   # One row, the two numbers separated by a space. Anything else, an error
   # included, is no answer.
-  if ! values="$(docker exec -e PGOPTIONS='-c statement_timeout=8s' "$container" timeout 10 \
+  values="$(docker exec -e PGOPTIONS='-c statement_timeout=8s' "$container" timeout 10 \
     psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F ' ' -c \
     "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0'),
-            (SELECT sum(pg_database_size(oid)) FROM pg_database)" 2>&1)" ||
-    [[ ! "$values" =~ ^[0-9]+\ [0-9]+$ ]]; then
-    postgres_wal_unreported "Postgres gave no WAL position: $(printf '%s' "$values" | tr '\n' ' ')"
+            (SELECT sum(pg_database_size(oid)) FROM pg_database)" 2>&1)" || status=$?
+  # timeout stops psql silently, with 124 from GNU's (Debian) and 143 from
+  # BusyBox's (Alpine).
+  case "$status" in 124 | 143) values="no answer within ten seconds" ;; esac
+  if [ "$status" -ne 0 ] || [[ ! "$values" =~ ^[0-9]+\ [0-9]+$ ]]; then
+    postgres_wal_unreported "Postgres gave no WAL position (status $status): $(printf '%s' "$values" | tr '\n' ' ')"
     return 0
   fi
 

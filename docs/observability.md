@@ -621,17 +621,22 @@ The position only moves forward. Unlike `pg_stat_wal`, no statistics reset touch
 its value across a restart. A new cluster starts near zero, as one a dump is restored into does,
 and `rate()` reads that drop as a counter reset.
 
-The value changes once a pass, every five minutes, while Alloy scrapes it every minute, so a rate
-needs a window several passes long. WAL written per second, per node:
+The value changes only when a pass runs, so a rate needs a window longer than the longest gap
+between passes. Passes start five minutes apart, but one that waits for a Piri's proving window can
+run for up to 70 minutes, the start timeout of `filone-reconcile.service`, and no pass starts while
+one runs. Across such a gap the value stands still and then jumps by everything written meanwhile,
+which a rate over a shorter window reads as a burst. The queries below use two hours. WAL written
+per second, per node:
 
 ```promql
-rate(postgres_wal_position_bytes[30m])
+rate(postgres_wal_position_bytes[2h])
 ```
 
-The busiest half hour of the last week, which is what the upload has to keep up with:
+The busiest two hours of the last week. The upload has to keep up with this; shorter bursts wait in
+`pg_wal`:
 
 ```promql
-max_over_time(rate(postgres_wal_position_bytes{node="prod/us-east-2"}[30m])[7d:5m])
+max_over_time(rate(postgres_wal_position_bytes{node="prod/us-east-2"}[2h])[7d:5m])
 ```
 
 WAL written per day, which is what the archive would take in before compression:
@@ -647,7 +652,7 @@ is under `/var/lib/fil-one/postgres`, on the root filesystem (`mountpoint="/"`):
 
 ```promql
 node_filesystem_avail_bytes{node="prod/us-east-2", mountpoint="/mnt/data/fil-one/control/postgres"}
-  / on (node) rate(postgres_wal_position_bytes{node="prod/us-east-2"}[30m]) / 3600
+  / on (node) rate(postgres_wal_position_bytes{node="prod/us-east-2"}[2h]) / 3600
 ```
 
 Once archiving runs with an `archive_timeout`, each segment switch it forces moves the position on

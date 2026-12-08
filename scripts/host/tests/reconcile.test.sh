@@ -13,7 +13,7 @@
 # reconcile.sh and lib.sh run as root against /etc/fil-one, /run/fil-one and
 # /mnt/fil-one. Each case copies them into a temporary directory with those
 # paths, and /etc/systemd, moved under the case's own root, and runs the copy.
-# Stub docker, id, stat, install, mktemp, flock and systemctl commands come
+# Stub docker, id, stat, install, mktemp, mv, flock and systemctl commands come
 # first on PATH; the docker stub answers `bao` and `psql` calls from files and
 # appends every call to a log. The checkout is a real git clone of a local origin, and its deploy
 # scripts are stubs that record that they ran. Nothing outside the temporary
@@ -27,6 +27,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
 REAL_INSTALL="$(command -v install)"
 REAL_MKTEMP="$(command -v mktemp)"
+REAL_MV="$(command -v mv)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/reconcile-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -157,6 +158,16 @@ case "\$*" in
   *.postgres.*) [ ! -e "\$STUB_STATE/mktemp-fails" ] || { echo "mktemp: No space left on device" >&2; exit 1; } ;;
 esac
 exec "$REAL_MKTEMP" "\$@"
+STUB
+
+  # The real mv, which fails to put the Postgres report in place while a file
+  # mv-fails exists.
+  cat >"$bin/mv" <<STUB
+#!/usr/bin/env bash
+case "\${*: -1}" in
+  */postgres.prom) [ ! -e "\$STUB_STATE/mv-fails" ] || { echo "mv: Input/output error" >&2; exit 1; } ;;
+esac
+exec "$REAL_MV" "\$@"
 STUB
 
   chmod +x "$bin"/*
@@ -564,19 +575,28 @@ check "removes the last report" not_reported
 check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"
 
-# timeout's status and message when it stops psql, BusyBox's on Alpine.
-new_case "Postgres not answering in time"
+# timeout stops psql without a word, with status 124 from GNU's on Debian and
+# 143 from BusyBox's on Alpine.
+new_case "Postgres not answering in time on Debian"
 deployed_at_head
 postgres_running "123456789 987654"
 before=$failures
 run_reconcile
 check "reports on the pass before" reported
-printf 'Terminated\n' >"$STUB_STATE/psql-error"
-echo 143 >"$STUB_STATE/psql-status"
+: >"$STUB_STATE/psql-error"
+echo 124 >"$STUB_STATE/psql-status"
 run_reconcile
 check "exits zero" succeeded
-check "warns" said "Postgres gave no WAL position: Terminated"
+check "warns that it timed out" said "no WAL position (status 124): no answer within ten seconds"
 check "removes the last report" not_reported
+show_output_on_failure "$before"
+
+current="Postgres not answering in time on Alpine"
+echo 143 >"$STUB_STATE/psql-status"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "warns that it timed out" said "no WAL position (status 143): no answer within ten seconds"
 show_output_on_failure "$before"
 
 new_case "Docker not listing the Postgres container"
@@ -601,7 +621,7 @@ check "reports on the pass before" reported
 postgres_running "123456789"
 run_reconcile
 check "exits zero" succeeded
-check "warns" said "Postgres gave no WAL position: 123456789"
+check "warns" said "Postgres gave no WAL position (status 0): 123456789"
 check "removes the last report" not_reported
 show_output_on_failure "$before"
 
@@ -616,6 +636,21 @@ run_reconcile
 check "exits zero" succeeded
 check "warns" said "could not create a file in"
 check "removes the last report" not_reported
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "Postgres running, the report cannot be put in place"
+deployed_at_head
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "reports on the pass before" reported
+touch "$STUB_STATE/mv-fails"
+run_reconcile
+check "exits zero" succeeded
+check "warns" said "could not write $ROOT/mnt/fil-one/control/state/metrics/postgres.prom"
+check "removes the last report" not_reported
+check "leaves no file half-written" no_temp_report
 check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"
 
