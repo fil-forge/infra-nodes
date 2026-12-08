@@ -122,7 +122,7 @@ used, so the 40% free-space alert stays quiet.
 
 Staging: Ingot's data directory is `/var/lib/fil-one/ingot`, on the host's root filesystem: 15.2 TB
 (13.8 TiB) of ext4 on SSD, shared with the OS and Docker, about 1 TB of it in use on 2026-11-04. Postgres is there too, at
-`/var/lib/fil-one/postgres`. The Piris and OpenBao stay on the ZFS pool at `/mnt/data`. forge-perf's highest median from
+`/var/lib/fil-one/postgresql`. The Piris and OpenBao stay on the ZFS pool at `/mnt/data`. forge-perf's highest median from
 its valid runs of 19 and 20 October 2026 is 3.96 GB/s, on one m9gd.16xlarge running every service;
 ten minutes of that is 2.38 TB, or 2.16 TiB. Twice that is 4.33 TiB, rounded up to 5 TiB, or
 5497558138880 bytes. That is over 18 times the 298 GB (278 GiB) local blob usage peak of the 30 days
@@ -167,7 +167,7 @@ with this node's own values:
 | `NODE_IP` | `23.83.66.244` | the host's egress address, recorded at provisioning |
 | Shell on the node | `ssh root@23.83.66.244` | SSH through the jump host |
 | Checkout | `/root/fil-one/infra-nodes` | `/opt/fil-one/infra-nodes`, on the OS disk |
-| Platform services | Postgres; the host owns Caddy and Alloy | Postgres 18, Caddy, Alloy |
+| Platform services | Postgres 18; the host owns Caddy and Alloy | Postgres 18, Caddy, Alloy |
 | Piris | `piri-0` to `piri-2`, in `/mnt/data/fil-one/data/piri-<n>`, on loopback ports 15100 to 15102 | `piri-0`, in `piri-0/` on the `piri` dataset at `/mnt/data/fil-one/piri` |
 | Piri hostnames | `piri-<n>.eu-central-3.staging.fil-forge.com` | `piri-0.us-east-2.fil-forge.com` |
 | `provision-platform.sh` also asks for | nothing; Alloy is the host's | the Grafana Cloud token |
@@ -1956,6 +1956,130 @@ Once `docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' filone-platform-p
 directory for a week, then `sudo rm -rf /mnt/data/fil-one/control/postgres`. To roll back before the
 node takes writes, revert the change and deploy; after that, copy back the other way with the same
 stops.
+
+**Move staging's Postgres to PostgreSQL 18.** A one-off for the change that moves staging from
+`postgres:16-alpine` to production's Postgres: the image digest prod pins, the builtin `C.UTF-8`
+locale and the bind at `/var/lib/postgresql`, from a new directory, `/var/lib/fil-one/postgresql`.
+Nothing is migrated. The move is an app reset of the node and of central's staging stage, after
+which the apps are onboarded again on the new, empty cluster
+([decision record](decisions/2026-12-staging-postgres-18.md)). The Alpine cluster stays in
+`/var/lib/fil-one/postgres`, without the app databases the reset drops, until step 9 removes it.
+
+The change is safe to merge at any time. Until the reset has emptied every Piri's and Ingot's data
+directory, `deploy-platform.sh` on staging refuses to run, before it stops or starts anything, and
+the Alpine cluster keeps serving. Merged before step 1, every reconcile pass fails at the platform
+deploy with that refusal, and "Appliance has stopped reconciling" fires until the reset; app image
+bumps still deploy. Merge it at step 3.
+
+It takes root on the staging host (steps 1, 4 to 7 and 9), someone who runs infra-central against
+staging for `make reset-apps` and `make onboard-appliance` (steps 2 and 6), someone who can merge
+here (steps 3 and 8), and FilOne's staging credentials for the tenant reset in step 6.
+
+Plan for two hours of downtime, from step 1 until step 7 passes, and longer while a Piri waits for
+its onboarding or a wallet top-up. Before step 1, say in `#filone-eng` that staging is going down,
+and hold these until step 7 passes:
+
+- **Prod promotions.** Test nodes fails for staging while it is down and posts each failure to
+  `filone-alerts`, so the prod promotion pull request is not rebuilt. Do not merge it, or run
+  `promote-prod.yml` by hand.
+- **The Fil One console's tests against https://staging.fil.one.** They use this node, so they
+  fail, and the console's production deploys wait for them.
+- **Staging's alerts.** Silence the staging appliance for the window. "Appliance has stopped
+  reconciling", "Appliance container is not running" for each Piri and Ingot, and "Appliance site
+  is failing most requests" fire, and so may any alert that reads Piri's or Ingot's metrics.
+  Central's "Service has no healthy hosts" fires while its reset has the services scaled to zero.
+
+1. Reset the node's apps, on the Alpine cluster that is still running. Type `reset-staging` when
+   it asks:
+
+   ```sh
+   cd /root/fil-one/infra-nodes
+   sudo scripts/host/reset-apps.sh
+   ```
+
+   It disables `filone-reconcile.timer`, stops the Piris and Ingot, drops their databases and
+   empties their data directories. The apps stay stopped, and no reconcile pass runs, until steps 6
+   and 7 start them. Its closing lines suggest `deploy-apps.sh`; step 6 uses `provision-apps.sh`,
+   as the app reset guide does.
+
+2. Reset central's staging stage, from infra-central, as step 2 of its
+   [app reset guide](https://github.com/fil-forge/infra-central/blob/main/docs/reset-apps.md).
+   Steps 3 to 5 can run while it purges sprue's `agent-message` bucket.
+
+   ```sh
+   make reset-apps STAGE=staging
+   ```
+
+3. Merge the pull request, unless it has merged already.
+
+4. On the host, create the new directory and bring the checkout to `main`. The directory is
+   `0755`, not `0700` as the Alpine cluster's is: the image keeps the cluster in `18/docker` below
+   it, `0700` and owned by its `postgres` user, and that user has to pass through to reach it.
+
+   ```sh
+   sudo install -d -m 0755 /var/lib/fil-one/postgresql
+   sudo git -C /root/fil-one/infra-nodes fetch origin
+   sudo git -C /root/fil-one/infra-nodes reset --hard origin/main
+   ```
+
+5. Deploy the platform, with `deploy-platform.sh` rather than `reconcile.sh`, which would also
+   start the apps before `provision-apps.sh` allows their proof sets. With the apps stopped there
+   is no proving window to wait for. The deploy pulls the image, recreates Postgres on the new
+   directory, where it initialises an empty cluster, and runs `postgres-init`, which creates the
+   `piri` and `ingot` roles with the passwords OpenBao holds.
+
+   ```sh
+   sudo scripts/host/deploy-platform.sh
+   ```
+
+   Check the new cluster, and that the Alpine one is still on disk:
+
+   ```sh
+   sudo docker exec filone-platform-postgres-1 psql -U admin -d admin -c 'SHOW server_version' \
+     -c 'SELECT datname, datlocprovider, datlocale, datcollversion FROM pg_database ORDER BY 1' \
+     -c "SELECT rolname FROM pg_roles WHERE rolname IN ('piri', 'ingot')"
+   sudo cat /var/lib/fil-one/postgres/PG_VERSION
+   ```
+
+   The first prints version 18, then `b` and `C.UTF-8` for every database with a `datcollversion`
+   of `1` for all but `template0`, then both roles. The second prints `16`. If Postgres does not
+   come up, `docker logs filone-platform-postgres-1` says why; `Permission denied` on
+   `/var/lib/postgresql` is the directory's mode from step 4.
+
+6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, run
+   `scripts/host/keygen.sh` and then `scripts/host/provision-apps.sh`, which creates the app
+   databases in the new cluster and lets each Piri create its new proof set. Fund each Piri's owner
+   wallet, and have central run the `make onboard-appliance` command that
+   `scripts/host/onboarding-request.sh` prints for each Piri. Hilt's delegation to Ingot survives
+   both resets, so there is no proof to store. Rerun `provision-apps.sh` once every Piri is healthy,
+   for its acceptance checks. Then reset FilOne's tenants for `eu-central-3` and run
+   `make smoke STAGE=staging` at central.
+
+7. Turn reconcile back on, and test the node. The last two commands run from your machine:
+
+   ```sh
+   sudo systemctl enable --now filone-reconcile.timer
+   scripts/ci/smoke-test.sh staging/eu-central-3
+   gh workflow run test-nodes.yml --repo fil-forge/infra-nodes --ref main -f nodes=staging/eu-central-3
+   ```
+
+   Once Test nodes passes for staging, lift the silences and the holds.
+
+8. Remove the guard, in a pull request of its own: `require_reset_for_postgres_18` in
+   `scripts/host/lib.sh`, its call in `deploy-platform.sh`, and its cases in `lib.test.sh` and
+   `deploy-platform.test.sh`. Since step 5 it has returned at once on staging, and it never runs on
+   prod.
+
+9. A week later, remove the Alpine cluster, after checking that the directory holds it:
+
+   ```sh
+   sudo cat /var/lib/fil-one/postgres/PG_VERSION   # 16
+   sudo rm -rf /var/lib/fil-one/postgres
+   ```
+
+To go back before step 6 starts the apps, revert the change and run `deploy-platform.sh`: the
+Alpine cluster comes back with its roles and no app databases, and step 6 onboards the apps on it
+as after any reset. Once the apps have run on the new cluster, going back takes another reset.
 
 ## Re-onboarding after identity loss
 
