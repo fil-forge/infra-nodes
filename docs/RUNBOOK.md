@@ -2031,6 +2031,7 @@ and hold these until step 7 passes:
    `piri` and `ingot` roles with the passwords OpenBao holds.
 
    ```sh
+   cd /root/fil-one/infra-nodes
    sudo scripts/host/deploy-platform.sh
    ```
 
@@ -2048,11 +2049,11 @@ and hold these until step 7 passes:
    come up, `docker logs filone-platform-postgres-1` says why; `Permission denied` on
    `/var/lib/postgresql` is the directory's mode from step 4.
 
-6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, run
-   `scripts/host/keygen.sh` and then `scripts/host/provision-apps.sh`, which creates the app
-   databases in the new cluster and lets each Piri create its new proof set. Fund each Piri's owner
-   wallet, and have central run the `make onboard-appliance` command that
-   `scripts/host/onboarding-request.sh` prints for each Piri. Hilt's delegation to Ingot survives
+6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, in
+   the checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`,
+   which creates the app databases in the new cluster and lets each Piri create its new proof set.
+   Fund each Piri's owner wallet, and have central run the `make onboard-appliance` command that
+   `sudo scripts/host/onboarding-request.sh` prints for each Piri. Hilt's delegation to Ingot survives
    both resets, so there is no proof to store. Rerun `provision-apps.sh` once every Piri is healthy,
    for its acceptance checks. Then reset FilOne's tenants for `eu-central-3` and run
    `make smoke STAGE=staging` at central.
@@ -2079,13 +2080,14 @@ and hold these until step 7 passes:
    sudo rm -rf /var/lib/fil-one/postgres
    ```
 
-To go back before step 6 starts the apps, merge a revert of the change, bring the host's checkout
-to it with the two `git` commands of step 4, and run `deploy-platform.sh`. The timer is still off,
-so nothing else brings the revert to the host. The Alpine cluster comes back with its roles and no
-app databases, and step 6 onboards the apps on it as after any reset. Then delete the cluster step 5
-created, so that the change, merged again later, starts from an empty directory:
-`sudo rm -rf /var/lib/fil-one/postgresql/18`. Once the apps have run on the new cluster, going back
-takes another reset.
+To go back to the Alpine cluster, the apps must hold no state when the revert lands, because the
+revert removes the guard too. Before step 6 has started them they hold none. Once it has, reset them
+again first, as in steps 1 and 2, which also turns the timer off. Then merge a revert of the change;
+with the timer off, nothing brings it to the host by itself. Bring the host's checkout to it with
+the two `git` commands of step 4 and run `sudo scripts/host/deploy-platform.sh`: the Alpine cluster
+comes back with its roles and no app databases. Delete the cluster step 5 created, so that the
+change, merged again later, starts from an empty directory, with
+`sudo rm -rf /var/lib/fil-one/postgresql/18`. Then bring the apps back as in steps 6 and 7.
 
 ## Re-onboarding after identity loss
 
