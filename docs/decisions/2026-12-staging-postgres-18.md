@@ -40,9 +40,9 @@ image, major version, locale provider and data layout.
 
 The builtin provider is also what makes the sort order safe to carry across machines. PostgreSQL
 records no collation version for glibc's `C.UTF-8`: it skips every libc locale named `C`, `C.*` or
-`POSIX` (Miro's review of #293, 2026-11-19). glibc has sorted `C.UTF-8` by code point since 2.35, but
-nothing in Postgres would notice a later C library that sorted it differently, so a node on it has
-to keep the image's C library and the cluster together itself. The builtin provider sorts by code
+`POSIX` (Miro's review of #293, 2026-11-19). glibc has sorted `C.UTF-8` by code point since 2.35,
+but nothing in Postgres would notice a later C library that sorted it differently, so a node on it
+has to keep the image's C library and the cluster together itself. The builtin provider sorts by code
 point without the C library, and records a version: on the pinned image, `datcollversion` is `1`
 for every database but `template0`, and empty for a database created with `LOCALE_PROVIDER libc
 LOCALE 'C.UTF-8'`.
@@ -113,9 +113,11 @@ cluster left behind by a rollback does not switch it off while the Alpine cluste
 runbook's rollback also deletes it. A revert removes the guard with the rest, so the runbook resets
 the apps before a revert lands on apps that have run on the new cluster.
 
-**Remove it** once staging runs on the new cluster and the procedure is done: the function, its
-call in `deploy-platform.sh`, and its tests in `lib.test.sh` and `deploy-platform.test.sh`, in a
-pull request of its own. Nothing else depends on it.
+**Remove it** a week after the move, when the Alpine cluster's directory is deleted, in a pull
+request of its own: the function, its call in `deploy-platform.sh`, its tests in `lib.test.sh` and
+`deploy-platform.test.sh`, and the sentences about it in the comment on Postgres in staging's
+`platform/compose.yml`. Until then the Alpine cluster is the way back, and a plain revert of this
+change, guard included, is how to take it. Nothing else depends on the guard.
 
 A new Postgres pin goes to staging's `platform/versions.env` first and to prod's after, like any
 other change.

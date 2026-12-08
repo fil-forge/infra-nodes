@@ -1327,7 +1327,9 @@ start_apps() {
 #
 # It returns at once on every other node, and on staging once the new cluster
 # exists and the running Postgres is not the Alpine one. A new cluster left
-# behind by a rollback does not count while the Alpine cluster serves again.
+# behind by a rollback does not count while the Alpine cluster serves again;
+# with no Postgres container at all it would, which is why the runbook's
+# rollback deletes it.
 # Neither path is taken from the environment, which could switch the check off;
 # a test sets them after sourcing this file.
 FILONE_POSTGRES_18_DIR=/var/lib/fil-one/postgresql
