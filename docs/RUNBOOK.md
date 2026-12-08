@@ -1805,7 +1805,7 @@ locale and the bind at `/var/lib/postgresql`, from a new directory, `/var/lib/fi
 Nothing is migrated. The move is an app reset of the node and of central's staging stage, after
 which the apps are onboarded again on the new, empty cluster
 ([decision record](decisions/2026-12-staging-postgres-18.md)). The Alpine cluster stays in
-`/var/lib/fil-one/postgres`, without the app databases the reset drops, until step 9 removes it.
+`/var/lib/fil-one/postgres`, without the app databases the reset drops, until step 8 removes it.
 
 The change is safe to merge at any time. Until the reset has emptied every Piri's and Ingot's data
 directory, `deploy-platform.sh` on staging refuses to run, before it stops or starts anything, and
@@ -1814,7 +1814,7 @@ deploy with that refusal until the reset: "Appliance has stopped reconciling" fi
 fails for staging, no other platform change, such as an OpenBao bump, reaches staging, and a
 stopped platform container is not started again. App image bumps still deploy. Merge it at step 3.
 
-It takes root on the staging host (steps 1, 4 to 7 and 9), someone who runs infra-central against
+It takes root on the staging host (steps 1 and 4 to 8), someone who runs infra-central against
 staging for `make reset-apps` and `make onboard-appliance` (steps 2 and 6), write access here to
 merge and to start Test nodes (steps 3, 7 and 8), and FilOne's staging credentials for the tenant
 reset in step 6.
@@ -1895,9 +1895,9 @@ and hold these until step 7 passes:
    the checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`,
    which creates the app databases in the new cluster and lets each Piri create its new proof set.
    Fund each Piri's owner wallet, and have central run the `make onboard-appliance` command that
-   `sudo scripts/host/onboarding-request.sh` prints for each Piri. Hilt's delegation to Ingot survives
-   both resets, so there is no proof to store. Rerun `provision-apps.sh` once every Piri is healthy,
-   for its acceptance checks. Then reset FilOne's tenants for `eu-central-3` and run
+   `sudo scripts/host/onboarding-request.sh` prints for each Piri. Hilt's delegation to Ingot
+   survives both resets, so there is no proof to store. Rerun `provision-apps.sh` once every Piri
+   is healthy, for its acceptance checks. Then reset FilOne's tenants for `eu-central-3` and run
    `make smoke STAGE=staging` at central.
 
 7. Turn reconcile back on, and test the node. The last two commands run from your machine:
@@ -1910,26 +1910,31 @@ and hold these until step 7 passes:
 
    Once Test nodes passes for staging, lift the silences and the holds.
 
-8. Remove the guard, in a pull request of its own: `require_reset_for_postgres_18` in
-   `scripts/host/lib.sh`, its call in `deploy-platform.sh`, and its cases in `lib.test.sh` and
-   `deploy-platform.test.sh`. Since step 5 it has let every platform deploy on staging through, and
-   it never runs on prod.
-
-9. A week later, remove the Alpine cluster, after checking that the directory holds it:
+8. A week later, if nothing has called for going back, remove the way back. On the host, check
+   that the directory holds the Alpine cluster, then delete it:
 
    ```sh
    sudo cat /var/lib/fil-one/postgres/PG_VERSION   # 16
    sudo rm -rf /var/lib/fil-one/postgres
    ```
 
-To go back to the Alpine cluster, the apps must hold no state when the revert lands, because the
-revert removes the guard too. Before step 6 has started them they hold none. Once it has, reset them
-again first, as in steps 1 and 2, which also turns the timer off. Then merge a revert of the change;
-with the timer off, nothing brings it to the host by itself. Bring the host's checkout to it with
-the two `git` commands of step 4 and run `sudo scripts/host/deploy-platform.sh`: the Alpine cluster
-comes back with its roles and no app databases. Delete the cluster step 5 created, so that the
-change, merged again later, starts from an empty directory, with
-`sudo rm -rf /var/lib/fil-one/postgresql/18`. Then bring the apps back as in steps 6 and 7.
+   Then remove the guard, in a pull request of its own: `require_reset_for_postgres_18` in
+   `scripts/host/lib.sh`, its call in `deploy-platform.sh`, its cases in `lib.test.sh` and
+   `deploy-platform.test.sh`, and the sentences about it and the Alpine cluster in the comment on
+   Postgres in staging's `platform/compose.yml`. Since step 5 it has let every platform deploy on
+   staging through, and it never runs on prod. Until this step, a plain revert of the change is
+   the way back.
+
+To go back to the Alpine cluster before step 8: before step 1, a revert needs nothing else, since
+the guard has kept the Alpine cluster serving. From step 1 on, the apps must hold no state when the
+revert lands, because the revert removes the guard too. Before step 6 has started them they hold
+none. Once it has, reset them again first, as in steps 1 and 2, which also turns the timer off. Then
+merge a revert of the change; with the timer off, nothing brings it to the host by itself. Bring the
+host's checkout to it with the two `git` commands of step 4 and run
+`sudo scripts/host/deploy-platform.sh`: the Alpine cluster comes back with its roles and no app
+databases. Delete the cluster step 5 created, so that the change, merged again later, starts from
+an empty directory, with `sudo rm -rf /var/lib/fil-one/postgresql/18`. Then bring the apps back as
+in steps 6 and 7.
 
 ## Re-onboarding after identity loss
 
