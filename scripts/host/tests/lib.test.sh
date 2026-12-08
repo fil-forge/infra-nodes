@@ -16,7 +16,8 @@
 # import service's helpers: its placeholders, address, password file, DSN
 # check and site secret file, the hash a changed render forgets, the container
 # removed when a setting is a placeholder again, and the key source its compose
-# definition gives it.
+# definition gives it; and the check that holds staging's move to PostgreSQL 18
+# until the apps are reset.
 #
 # No real mount is made. Stub stat, mv, cp and install come first on PATH: stat
 # reports a directory named in $STUB_STATE/mounts as on a device of its own,
@@ -991,6 +992,18 @@ postgres_18_case "staging, a Piri's directory is missing" staging/eu-central-3
 rmdir "$CASE/data/piri-1"
 run require_reset_for_postgres_18
 check "passes" test "$status" -eq 0
+
+postgres_18_case "staging, the apps' compose.yml unreadable" staging/eu-central-3
+rm "$STUB_STATE/compose.json"
+run require_reset_for_postgres_18
+check "refuses" test "$status" -ne 0
+check "says it could not read it" said "could not read nodes/staging/eu-central-3/apps/compose.yml"
+
+postgres_18_case "staging, a compose.yml with no app data directory" staging/eu-central-3
+echo '{"services": {"rag-embed": {}}}' >"$STUB_STATE/compose.json"
+run require_reset_for_postgres_18
+check "refuses" test "$status" -ne 0
+check "says so" said "names no app data directory"
 
 postgres_18_case "staging, after the move" staging/eu-central-3
 with_cluster
