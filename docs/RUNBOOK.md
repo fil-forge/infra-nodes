@@ -1968,12 +1968,14 @@ which the apps are onboarded again on the new, empty cluster
 The change is safe to merge at any time. Until the reset has emptied every Piri's and Ingot's data
 directory, `deploy-platform.sh` on staging refuses to run, before it stops or starts anything, and
 the Alpine cluster keeps serving. Merged before step 1, every reconcile pass fails at the platform
-deploy with that refusal, and "Appliance has stopped reconciling" fires until the reset; app image
-bumps still deploy. Merge it at step 3.
+deploy with that refusal until the reset: "Appliance has stopped reconciling" fires, Test nodes
+fails for staging, and no other platform change, such as an OpenBao bump, reaches staging. App
+image bumps still deploy. Merge it at step 3.
 
 It takes root on the staging host (steps 1, 4 to 7 and 9), someone who runs infra-central against
-staging for `make reset-apps` and `make onboard-appliance` (steps 2 and 6), someone who can merge
-here (steps 3 and 8), and FilOne's staging credentials for the tenant reset in step 6.
+staging for `make reset-apps` and `make onboard-appliance` (steps 2 and 6), write access here to
+merge and to start Test nodes (steps 3, 7 and 8), and FilOne's staging credentials for the tenant
+reset in step 6.
 
 Plan for two hours of downtime, from step 1 until step 7 passes, and longer while a Piri waits for
 its onboarding or a wallet top-up. Before step 1, say in `#filone-eng` that staging is going down,
@@ -2077,9 +2079,11 @@ and hold these until step 7 passes:
    sudo rm -rf /var/lib/fil-one/postgres
    ```
 
-To go back before step 6 starts the apps, revert the change and run `deploy-platform.sh`: the
-Alpine cluster comes back with its roles and no app databases, and step 6 onboards the apps on it
-as after any reset. Once the apps have run on the new cluster, going back takes another reset.
+To go back before step 6 starts the apps, merge a revert of the change, bring the host's checkout
+to it with the two `git` commands of step 4, and run `deploy-platform.sh`. The timer is still off,
+so nothing else brings the revert to the host. The Alpine cluster comes back with its roles and no
+app databases, and step 6 onboards the apps on it as after any reset. Once the apps have run on the
+new cluster, going back takes another reset.
 
 ## Re-onboarding after identity loss
 

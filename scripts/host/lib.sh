@@ -1326,8 +1326,9 @@ start_apps() {
 # running until then.
 #
 # It returns at once on every other node, and on staging once the new cluster
-# exists. A test moves the directory elsewhere.
-FILONE_POSTGRES_18_DIR="${FILONE_POSTGRES_18_DIR:-/var/lib/fil-one/postgresql}"
+# exists. Not taken from the environment, which could switch the check off; a
+# test sets it after sourcing this file.
+FILONE_POSTGRES_18_DIR=/var/lib/fil-one/postgresql
 require_reset_for_postgres_18() {
   [ "$FILONE_NODE" = staging/eu-central-3 ] || return 0
   [ ! -s "$FILONE_POSTGRES_18_DIR/18/docker/PG_VERSION" ] || return 0
