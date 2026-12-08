@@ -2330,7 +2330,9 @@ gives up on a batch, and its blobs wait until it is freed.
      axlUSDC:
 
      ```sh
+     # The allowance in USDFC: data sets on record zero, and every node without STORAGE_TERMS_ID
      make fund-payer STAGE=staging FUND_ARGS="--lockup-allowance <amount>"
+     # The allowance in axlUSDC: data sets under axlUSDC storage terms (STORAGE_TERMS_ID)
      make fund-payer STAGE=staging FUND_ARGS="--token ausdc --lockup-allowance <amount>"
      ```
 
