@@ -66,7 +66,7 @@ take_deploy_lock() { :; }
 require_reset_for_postgres_18() {
   echo "postgres 18 check" >>"$STUB_STATE/calls"
   [ "$STUB_POSTGRES_18_REFUSED" -eq 0 ] ||
-    die "Postgres moves to PostgreSQL 18 in /var/lib/fil-one/postgresql, where it starts an empty cluster"
+    die "Postgres moves to the PostgreSQL 18 cluster in /var/lib/fil-one/postgresql, which holds none of the apps' data"
 }
 create_volume_dirs() { echo "create volume dirs" >>"$STUB_STATE/calls"; }
 write_openbao_env() { echo "write openbao env" >>"$STUB_STATE/calls"; }
@@ -180,7 +180,7 @@ check "stops no app" not_called "stop apps"
 check "records no hash" not_called "record .*"
 check "stamps no success" not_called "stamp platform"
 check "fails" test "$status" -ne 0
-check "says why" said "where it starts an empty cluster"
+check "says why" said "which holds none of the apps' data"
 
 deploy "Postgres changed, the move to PostgreSQL 18 allowed" postgres 0 0 0
 check "asks whether Postgres may move" called "postgres 18 check"

@@ -1119,12 +1119,27 @@ start_apps() {
 # running until then.
 #
 # It returns at once on every other node, and on staging once the new cluster
-# exists. Not taken from the environment, which could switch the check off; a
-# test sets it after sourcing this file.
+# exists and the running Postgres is not the Alpine one. A new cluster left
+# behind by a rollback does not count while the Alpine cluster serves again.
+# Neither path is taken from the environment, which could switch the check off;
+# a test sets them after sourcing this file.
 FILONE_POSTGRES_18_DIR=/var/lib/fil-one/postgresql
+FILONE_POSTGRES_ALPINE_DIR=/var/lib/fil-one/postgres
 require_reset_for_postgres_18() {
   [ "$FILONE_NODE" = staging/eu-central-3 ] || return 0
-  [ ! -s "$FILONE_POSTGRES_18_DIR/18/docker/PG_VERSION" ] || return 0
+  if [ -s "$FILONE_POSTGRES_18_DIR/18/docker/PG_VERSION" ]; then
+    local exists=0 mounts
+    container_exists filone-platform-postgres-1 || exists=$?
+    case "$exists" in
+      0)
+        mounts="$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' \
+          filone-platform-postgres-1)" || die "could not inspect filone-platform-postgres-1"
+        grep -qxF "$FILONE_POSTGRES_ALPINE_DIR" <<<"$mounts" || return 0
+        ;;
+      1) return 0 ;;
+      *) die "could not ask Docker whether filone-platform-postgres-1 exists" ;;
+    esac
+  fi
 
   # Every Piri's directory at /data/piri, and Ingot's at /data, from the
   # checkout's compose.yml, the same directories reset-apps.sh empties.
@@ -1155,8 +1170,8 @@ for name, service in sorted(json.load(sys.stdin)["services"].items()):
       die "could not look in $dir"
     [ -z "$leftover" ] || held+=$'\n'"         $dir"
   done <<<"$dirs"
-  [ -z "$held" ] || die "Postgres moves to PostgreSQL 18 in $FILONE_POSTGRES_18_DIR, where it starts an empty
-       cluster, and these app data directories still hold data:$held
+  [ -z "$held" ] || die "Postgres moves to the PostgreSQL 18 cluster in $FILONE_POSTGRES_18_DIR, which holds
+       none of the apps' data, and these app data directories still hold data:$held
        Nothing was changed, and the old cluster keeps running. Reset the apps
        first: docs/RUNBOOK.md, \"Move staging's Postgres to PostgreSQL 18\"."
 }
