@@ -106,18 +106,18 @@ platform deploy has already waited for the proving gate and stopped the apps.
 `staging/eu-central-3`, and `filone_init` refuses to run when the checkout's `node.env` names
 another node than `/etc/fil-one/node.conf`. `scripts/host/tests/lib.test.sh` checks that on
 `prod/us-east-2` it passes without reading anything. On staging it returns once the new cluster's
-`PG_VERSION` exists and the running Postgres does not bind the Alpine cluster's directory, so after
-the move it costs a file test and a look at the Postgres container per platform deploy. A new
-cluster left behind by a rollback does not switch it off while the Alpine cluster serves again; the
+`PG_VERSION` exists and the Postgres container does not bind the Alpine cluster's directory, so
+after the move it costs a file test and a look at the Postgres container per platform deploy. A new
+cluster left behind by a rollback does not switch it off while the Alpine container is there; the
 runbook's rollback also deletes it. A revert removes the guard with the rest, so the runbook resets
 the apps before a revert lands on apps that have run on the new cluster.
 
 **Remove it** a week after the move, when the Alpine cluster's directory is deleted, in a pull
-request of its own: the function, its call in `deploy-platform.sh`, its tests in `lib.test.sh` and
-`deploy-platform.test.sh`, the sentences about it in the comment on Postgres in staging's
-`platform/compose.yml`, and the note on its refusal in `docs/observability.md`. Until then the
-Alpine cluster is the way back, and a plain revert of this change, guard included, is how to take
-it. Nothing else depends on the guard.
+request of its own: the function, its call in `deploy-platform.sh`, its cases, stubs and header
+sentences in `lib.test.sh` and `deploy-platform.test.sh`, the sentences about it in the comment on
+Postgres in staging's `platform/compose.yml`, and the note on its refusal in
+`docs/observability.md`. Until then the Alpine cluster is the way back, and a plain revert of this
+change, guard included, is how to take it. Nothing else depends on the guard.
 
 A new Postgres pin goes to staging's `platform/versions.env` first and to prod's after, like any
 other change.

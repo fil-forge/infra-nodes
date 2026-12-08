@@ -1924,12 +1924,11 @@ and hold these until step 7 passes:
    ```
 
    Then remove the guard, in a pull request of its own: `require_reset_for_postgres_18` in
-   `scripts/host/lib.sh`, its call in `deploy-platform.sh`, its cases in `lib.test.sh` and
-   `deploy-platform.test.sh`, the sentences about it and the Alpine cluster in the comment on
-   Postgres in staging's `platform/compose.yml`, and the note on its refusal in
-   `docs/observability.md`. Since step 5 it has let every platform deploy on
-   staging through, and it never runs on prod. Until this step, a plain revert of the change is
-   the way back.
+   `scripts/host/lib.sh`, its call in `deploy-platform.sh`, its cases, stubs and header sentences in
+   `lib.test.sh` and `deploy-platform.test.sh`, the sentences about it and the Alpine cluster in the
+   comment on Postgres in staging's `platform/compose.yml`, and the note on its refusal in
+   `docs/observability.md`. Since step 5 it has let every platform deploy on staging through, and it
+   never runs on prod. Until this step, a plain revert of the change is the way back.
 
 To go back to the Alpine cluster before step 8: before step 1, a revert needs nothing else, since
 the guard has kept the Alpine cluster serving. From step 1 on, the apps must hold no state when the
@@ -1939,8 +1938,8 @@ merge a revert of the change; with the timer off, nothing brings it to the host 
 host's checkout to it with the two `git` commands of step 4 and run
 `sudo scripts/host/deploy-platform.sh`: the Alpine cluster comes back with its roles and no app
 databases. Delete the cluster step 5 created, so that the change, merged again later, starts from
-an empty directory, with `sudo rm -rf /var/lib/fil-one/postgresql/18`. Then bring the apps back as
-in steps 6 and 7.
+an empty directory, with `sudo rm -rf /var/lib/fil-one/postgresql/18`. Reset central as in step 2
+if that has not run yet, then bring the apps back as in steps 6 and 7.
 
 ## Re-onboarding after identity loss
 
