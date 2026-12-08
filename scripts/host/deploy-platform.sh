@@ -85,6 +85,12 @@ render_template \
   "$FILONE_NODE_DIR/platform/templates/platform.env.tpl" \
   "$FILONE_SECRETS_DIR/platform.env" || true
 
+# The WAL archive's config and the WAL-G version archive_command runs, rendered
+# before anything below restarts Postgres, so that a Postgres started with
+# archiving on finds them. Only on a node that archives, and never stops the
+# deploy: without them Postgres runs and archiving fails, which alerts.
+refresh_walg_config
+
 echo "[3/7] Pulling images"
 # Before the gate, not after. Pulling can take minutes, and doing it inside the
 # safe window would spend the window on a download.
@@ -244,4 +250,5 @@ rm -f "$FILONE_STATE_DIR/platform.sha256"
 
 stamp_deploy_success platform
 request_openbao_snapshot
+sync_postgres_backups
 echo "=== platform deploy complete ==="

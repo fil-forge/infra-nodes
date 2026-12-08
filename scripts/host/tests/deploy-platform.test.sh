@@ -8,7 +8,9 @@
 # running Alloy with no gate, no stopped apps and no recreate; a change to
 # Alloy's definition, which still recreates it behind the gate with the apps
 # stopped; and a reload Alloy refuses, which fails the deploy after the rest of
-# the platform has deployed, without recording Alloy's hash.
+# the platform has deployed, without recording Alloy's hash. Also that the
+# Postgres WAL archive's config is rendered before Postgres is recreated, and
+# its base backups are synced after the deploy stamps success.
 #
 # deploy-platform.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for OpenBao, compose and Docker, and a stub pdp-gate.sh.
@@ -103,6 +105,8 @@ wait_healthy() { :; }
 config_hash_record() { echo "record $1 $2" >>"$STUB_STATE/calls"; }
 stamp_deploy_success() { echo "stamp $1" >>"$STUB_STATE/calls"; }
 request_openbao_snapshot() { :; }
+refresh_walg_config() { echo "refresh walg config" >>"$STUB_STATE/calls"; }
+sync_postgres_backups() { echo "sync postgres backups" >>"$STUB_STATE/calls"; }
 STUB
 
 cat >"$HOST/pdp-gate.sh" <<'STUB'
@@ -126,6 +130,13 @@ deploy() {
   bash "$HOST/deploy-platform.sh" >"$STUB_STATE/output" 2>&1 || status=$?
 }
 called() { grep -qxE "$1" "$STUB_STATE/calls"; }
+# before <first> <second>: the first call is recorded before the second.
+before() {
+  local first second
+  first="$(grep -nxE "$1" "$STUB_STATE/calls" | head -n 1 | cut -d: -f1)"
+  second="$(grep -nxE "$2" "$STUB_STATE/calls" | head -n 1 | cut -d: -f1)"
+  [ -n "$first" ] && [ -n "$second" ] && [ "$first" -lt "$second" ]
+}
 not_called() { ! called "$1"; }
 said() { grep -qF -- "$1" "$STUB_STATE/output"; }
 
@@ -137,6 +148,8 @@ check "recreates nothing" not_called "up -d --force-recreate.*"
 check "records Alloy's hash" called "record platform-alloy hash-alloy"
 check "records Alloy's definition" called "record platform-alloy-definition hash-alloy-definition"
 check "stamps success" called "stamp platform"
+check "syncs the Postgres base backups after it stamps" \
+  before "stamp platform" "sync postgres backups"
 check "succeeds" test "$status" -eq 0
 
 deploy "Alloy's definition changed" alloy 0 0
@@ -153,6 +166,8 @@ check "tries the reload" called "reload alloy"
 check "does not recreate Alloy" not_called "up -d --force-recreate.*alloy.*"
 check "still recreates Postgres" called "up -d --force-recreate postgres"
 check "records Postgres's hash" called "record platform-postgres hash-postgres"
+check "renders WAL-G's config before it recreates Postgres" \
+  before "refresh walg config" "up -d --force-recreate postgres"
 check "does not record Alloy's hash" not_called "record platform-alloy .*"
 check "does not record Alloy's definition" not_called "record platform-alloy-definition .*"
 check "stamps no success" not_called "stamp platform"

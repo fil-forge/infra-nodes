@@ -58,6 +58,10 @@ take_deploy_lock
 # writes.
 stamp_postgres_wal
 
+# And the WAL archiver's state, on a node that archives, for the same reason:
+# it only reads and warns (scripts/host/lib/walg.sh).
+stamp_postgres_archive
+
 # --- 1. Update the checkout -------------------------------------------------
 
 # Refuse to clobber hand edits. The reset below would discard uncommitted
@@ -207,6 +211,12 @@ if container_running "$FILONE_BAO_CONTAINER"; then
   # plenty of room: a reconcile stalled for three days is already alarmed
   # through deploy_last_success_timestamp.
   renew_ingot_regionkey_token
+
+  # WAL-G's config lives on tmpfs, so after a reboot nothing else would put it
+  # back until the next platform deploy, and archive_command fails without it.
+  # Only on a node that archives. A failure only warns, so it cannot hold up
+  # the deploys below.
+  refresh_walg_config
 fi
 
 # --- 5. Deploy --------------------------------------------------------------
@@ -306,4 +316,7 @@ stamp_deploy_success reconcile
 # does not ask for a snapshot itself, goes up within five minutes rather than
 # at the next daily run.
 request_openbao_snapshot
+# The same for the Postgres base backups: the timer follows versions.env, and
+# an archive with no base backup yet gets one (scripts/host/lib/walg.sh).
+sync_postgres_backups
 echo "=== reconcile complete ==="
