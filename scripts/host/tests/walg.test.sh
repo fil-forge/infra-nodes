@@ -167,14 +167,11 @@ STUB
 # shellcheck source=/dev/null
 . "$WORK/overrides.sh"
 
-# backup-postgres.sh, with /run/fil-one moved into the case's directory, beside
-# a lib.sh that loads the settings the case wrote (write_settings) in place of
-# filone_init.
+# backup-postgres.sh, beside a lib.sh that loads the settings the case wrote
+# (write_settings) in place of filone_init.
 HOST="$WORK/host"
 mkdir -p "$HOST"
-# shellcheck disable=SC2016 # expanded when the copy runs
-sed 's#/run/fil-one#$STUB_STATE/run#g' "$SCRIPTS/backup-postgres.sh" >"$HOST/backup-postgres.sh"
-chmod +x "$HOST/backup-postgres.sh"
+cp "$SCRIPTS/backup-postgres.sh" "$HOST/"
 cat >"$HOST/lib.sh" <<STUB
 . "$SCRIPTS/lib.sh"
 . "$WORK/overrides.sh"
@@ -238,6 +235,7 @@ setup() {
   FILONE_WALG_DIR="$STUB_STATE/walg"
   FILONE_WALG_DISCARD="$FILONE_WALG_DIR/discard-wal"
   FILONE_WALG_LIB="$STUB_STATE/lib"
+  FILONE_POSTGRES_BACKUP_LOCK="$STUB_STATE/run/postgres-backup.lock"
 }
 # write_settings: the case's settings, as the copy of backup-postgres.sh loads
 # them. After any change a case makes to them.
@@ -245,7 +243,7 @@ write_settings() {
   local name
   for name in FILONE_TAKES_BACKUPS WALG_VERSION REGION_LABEL FILONE_NODE_DIR FILONE_STATE_DIR \
     FILONE_METRICS_DIR FILONE_SECRETS_DIR FILONE_BAO_TOKEN_FILE FILONE_WALG_DIR \
-    FILONE_WALG_DISCARD FILONE_WALG_LIB; do
+    FILONE_WALG_DISCARD FILONE_WALG_LIB FILONE_POSTGRES_BACKUP_LOCK; do
     printf '%s=%q\n' "$name" "${!name}"
   done >"$STUB_STATE/settings"
   echo "FILONE_NODE=test/node" >>"$STUB_STATE/settings"
@@ -402,14 +400,16 @@ check "reports no oldest segment" no_metric postgres_wal_archive_oldest_pending_
 setup "the off switch" v3.0.10 on
 echo "on f 120 0 1700000100 0 0 0" >"$STUB_STATE/psql-archiver"
 mkdir -p "$FILONE_WALG_DIR"
-touch "$FILONE_WALG_DISCARD"
 echo "$SYSID" >"$(postgres_backup_record)"
 claim_postgres_backup
+touch "$FILONE_WALG_DISCARD"
 run stamp_postgres_archive
 check "reports since when it is set" grep -q '^postgres_wal_archive_discarding_since_timestamp [0-9]' \
   "$FILONE_METRICS_DIR/postgres-archive.prom"
 check "forgets the archive's base backup, so a new one follows" test ! -e "$(postgres_backup_record)"
 check "and drops a running backup's claim" test ! -e "$(postgres_backup_claim)"
+run claim_postgres_backup
+check "a backup's claim fails while it is set" test "$status" -ne 0
 touch "$STUB_STATE/timer-enabled"
 run write_walg_config
 run request_postgres_backup
@@ -490,6 +490,27 @@ run write_walg_config
 run request_postgres_backup
 check "starts no second one" not_called "^systemctl start"
 
+setup "a base backup run by hand" v3.0.10 on
+touch "$STUB_STATE/timer-enabled" "$STUB_STATE/lock-held"
+mkdir -p "$(dirname "$FILONE_POSTGRES_BACKUP_LOCK")"
+touch "$FILONE_POSTGRES_BACKUP_LOCK"
+run write_walg_config
+run request_postgres_backup
+check "makes a pass start none, which would wait and take a second" not_called "^systemctl start"
+check "found from its lock" called "^flock -n $FILONE_POSTGRES_BACKUP_LOCK true"
+rm -f "$STUB_STATE/lock-held"
+run request_postgres_backup
+check "once it is over and recorded none, a pass starts one" \
+  called "^systemctl start --no-block filone-postgres-backup.service"
+
+setup "the base backup unit" v3.0.10 on
+check "removes a container left behind only while no run holds the lock" grep -qx \
+  "ExecStopPost=-/usr/bin/flock -n $(bash -c '. "$1"; echo "$FILONE_POSTGRES_BACKUP_LOCK"' _ "$SCRIPTS/lib.sh") /usr/bin/docker rm -f filone-postgres-backup" \
+  "$SCRIPTS/../../systemd/filone-postgres-backup.service"
+check "and names the container the script runs" grep -q \
+  "docker rm -f $(bash -c '. "$1"; echo "$FILONE_POSTGRES_BACKUP_CONTAINER"' _ "$SCRIPTS/lib.sh")\$" \
+  "$SCRIPTS/../../systemd/filone-postgres-backup.service"
+
 setup "a standby's timer pass" v3.0.10 on
 touch "$STUB_STATE/timer-enabled"
 echo "on t" >"$STUB_STATE/psql-state"
@@ -526,6 +547,17 @@ check "pushes a base backup" called "^docker run .* backup-push "
 check "records the archive" recorded "$SYSID"
 check "stamps its time" stamped
 check "leaves no claim behind" test ! -e "$(postgres_backup_claim)"
+check "holds the lock in the run directory" test -e "$FILONE_POSTGRES_BACKUP_LOCK"
+
+setup "backup-postgres.sh after a failed run" v3.0.10 on
+echo 1 >"$STUB_STATE/run-status"
+backup
+check "the failed run fails" test "$status" -ne 0
+check "leaving its claim" test -e "$(postgres_backup_claim)"
+echo 0 >"$STUB_STATE/run-status"
+backup
+check "the next run succeeds" test "$status" -eq 0
+check "and records the archive" recorded "$SYSID"
 
 setup "backup-postgres.sh on a node that does not archive" v3.0.10 off
 backup
@@ -577,8 +609,7 @@ echo "$SYSID" >"$(postgres_backup_record)"
 echo "touch '$FILONE_WALG_DISCARD'" >"$STUB_STATE/during-run"
 backup
 check "fails" test "$status" -ne 0
-check "says the backup does not count" said "was set
-       while it ran"
+check "says the backup does not count" said "the archive gained a gap while it ran"
 check "forgets the earlier base backup" test ! -e "$(postgres_backup_record)"
 check "stamps nothing" test ! -e "$FILONE_METRICS_DIR/postgres-backup.prom"
 

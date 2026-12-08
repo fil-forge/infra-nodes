@@ -58,6 +58,10 @@ FILONE_WALG_LIB=/usr/local/lib/fil-one/wal-g
 FILONE_POSTGRES_BACKUP_SERVICE=filone-postgres-backup.service
 FILONE_POSTGRES_BACKUP_TIMER=filone-postgres-backup.timer
 
+# Every base backup run holds this lock while it runs, whether the timer, a
+# reconcile pass or a person started it. The unit's ExecStopPost names it too.
+FILONE_POSTGRES_BACKUP_LOCK=/run/fil-one/postgres-backup.lock
+
 # The base backup runs in a container of its own, so that its memory and CPU
 # are bounded apart from Postgres's. In the Docker test of WAL-G v3.0.10 on a
 # 4.9 GB cluster, its peak resident memory was 170 to 230 MiB at an upload
@@ -326,8 +330,13 @@ postgres_backup_claim() {
   printf '%s/basebackup-running\n' "$FILONE_WALG_DIR"
 }
 
+# Place the claim, then fail if the off switch is set. Checked after the claim
+# rather than before, so that a switch set at any point once this returns is
+# either still set when the backup finishes or was seen by a pass, which drops
+# the claim; but for one set and cleared between two passes.
 claim_postgres_backup() {
   : >"$(postgres_backup_claim)"
+  [ ! -e "$FILONE_WALG_DISCARD" ]
 }
 
 # Drop the record of the archive's last base backup, and the claim of one
@@ -391,6 +400,9 @@ request_postgres_backup() {
   case "$(systemctl show -P ActiveState "$FILONE_POSTGRES_BACKUP_SERVICE" 2>/dev/null)" in
     active | activating | deactivating | reloading) return 0 ;;
   esac
+  # A run by hand holds the lock without the unit being active. Started now,
+  # the unit would wait behind it and then take a second backup.
+  [ ! -e "$FILONE_POSTGRES_BACKUP_LOCK" ] || flock -n "$FILONE_POSTGRES_BACKUP_LOCK" true || return 0
 
   echo "  archive $archive has no base backup yet; starting one"
   systemctl start --no-block "$FILONE_POSTGRES_BACKUP_SERVICE" ||
@@ -438,10 +450,11 @@ postgres_base_backup() {
 # Stamp a base backup into the given archive that reached the backup bucket.
 # The deadman for the base backups, in the shape of the OpenBao snapshot stamp.
 #
-# Records nothing, and fails, when the off switch is set or a reconcile pass
-# found it set while the backup ran, which dropped the run's claim: segments
-# the backup needs may have been discarded, so it may not restore. The record
-# goes too, so a base backup starts once the switch is cleared.
+# Records nothing, and fails, when the off switch is set, or when the run's
+# claim has gone because a reconcile pass found the archive gaining a gap while
+# the backup ran (forget_postgres_base_backup): segments the backup needs may
+# not have been archived, so it may not restore. The record goes too, so a pass
+# starts a base backup once the node archives again.
 stamp_postgres_backup_success() {
   local archive="$1" record tmp
   if [ -e "$FILONE_WALG_DISCARD" ] || [ ! -e "$(postgres_backup_claim)" ]; then
@@ -476,9 +489,10 @@ stamp_postgres_backup_success() {
 # segments pile up.
 #
 # While the off switch is set, postgres_wal_archive_discarding_since_timestamp
-# says since when, and the record of the last base backup is dropped, so a new
-# one starts once the switch is cleared: the archive cannot be replayed across
-# the gap.
+# says since when, from the file's modification time, so touching it again
+# restarts the alert's clock. The record of the last base backup is dropped,
+# so a new one starts once the switch is cleared: the archive cannot be
+# replayed across the gap.
 #
 # Nothing is written while the node does not archive, or while the running
 # server has archiving off or is a standby, so a node never reports an archive

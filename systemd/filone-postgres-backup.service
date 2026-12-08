@@ -13,8 +13,11 @@ EnvironmentFile=/etc/fil-one/node.conf
 ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/backup-postgres.sh
 # WAL-G runs in a container the script starts with docker run, which a stop or
 # a timeout here would leave running without its client. A run that finished
-# has removed it already.
-ExecStopPost=-/usr/bin/docker rm -f filone-postgres-backup
+# has removed it already. Only while no run holds the base backup lock: a run
+# by hand uses the same container name, and this unit may have given up
+# waiting behind it. This unit's own run has released the lock by now, since
+# systemd has stopped its processes.
+ExecStopPost=-/usr/bin/flock -n /run/fil-one/postgres-backup.lock /usr/bin/docker rm -f filone-postgres-backup
 # A base backup reads the whole data directory, which can take hours. WAL-G
 # gives up at 11.5 hours inside its container; a run that has not finished in
 # half a day has hung.

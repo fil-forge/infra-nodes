@@ -1566,10 +1566,9 @@ identifier>/basebackups_005/` once a day. It is built and switched off. The node
 [the decision record](decisions/2026-12-postgres-wal-archive.md#before-it-is-turned-on) lists what
 must be in place before a change sets them to `on` and `60`. Staging pins no WAL-G, so none of it
 runs there; the base backup's unit files reach it with every other unit, and stay disabled. A
-restore to a
-point in time needs a base backup from before that point and every segment after it, so the archive
-reaches back as far as the oldest base backup the bucket still holds, 35 days, after which the
-bucket expires base backups and segments alike.
+restore to a point in time needs a base backup from before that point and every segment after it,
+so the archive reaches back as far as the oldest base backup the bucket still holds, 35 days, after
+which the bucket expires base backups and segments alike.
 
 The system identifier is the cluster's, chosen by `initdb`:
 
@@ -1608,7 +1607,9 @@ docker exec filone-platform-postgres-1 psql -U admin -d admin -Atc 'SELECT syste
 
   It runs WAL-G in a container of its own, `filone-postgres-backup`, from the Postgres image, with
   the data directory read-only, 1 GiB of memory and two CPUs. `docker stats filone-postgres-backup`
-  shows it while it runs.
+  shows it while it runs. Runs take turns on a lock. The timer's run waits up to ten minutes for one
+  started by hand to finish, and gives up without touching it if it has not; reconcile passes start
+  none while a run holds the lock.
 - **To check the archiver:**
 
   ```sh
@@ -1627,7 +1628,8 @@ docker exec filone-platform-postgres-1 psql -U admin -d admin -Atc 'SELECT syste
   From the next segment on, `archive_command` reports each segment as archived and uploads nothing.
   Postgres removes the backlog at its next checkpoint, and the archive has a gap from then on: no
   restore can reach a point inside it. "Appliance Postgres WAL archive is switched off" fires after
-  15 minutes and keeps firing until the switch is cleared. Clear it once the cause is fixed, then
+  15 minutes and keeps firing until the switch is cleared. It counts from the file's modification
+  time, so touching the file again restarts the 15 minutes. Clear it once the cause is fixed, then
   take a base backup straight away, since restores after the gap start from one:
 
   ```sh
@@ -1636,8 +1638,8 @@ docker exec filone-platform-postgres-1 psql -U admin -d admin -Atc 'SELECT syste
   ```
 
   A reboot clears the switch too, and the next reconcile pass starts that base backup. A base
-  backup that was running while the switch was set fails, saying the switch was set while it ran,
-  since WAL it needs may be gone; the one after the switch is cleared replaces it. The switch
+  backup that was running while the switch was set fails, saying the archive gained a gap while it
+  ran, since WAL it needs may be gone; the one after the switch is cleared replaces it. The switch
   is not a way to turn archiving off for good; `versions.env` is.
 
 Each pass stamps the archiver's state, and each base backup its time, as described in
