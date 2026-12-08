@@ -676,6 +676,66 @@ When Postgres is not running or gives no answer within ten seconds, the pass rem
 
 Nothing alerts on these series; they are for measurement.
 
+### The Postgres WAL archive
+
+Once `platform/versions.env` turns archiving on, two textfile metrics files report the archive on
+`prod/us-east-2`. Until then the node reports neither, and staging never does. The RUNBOOK's
+"The Postgres WAL archive and base backups" describes the archive itself.
+
+`postgres-backup.prom` holds `postgres_basebackup_last_success_timestamp`, the Unix time of the
+last base backup that reached the backup bucket, written by `scripts/host/backup-postgres.sh`. The
+timer runs daily with up to 30 minutes of random delay, so a stamp older than 26 hours means a day
+without one:
+
+```promql
+time() - postgres_basebackup_last_success_timestamp > 26 * 3600
+```
+
+`postgres-archive.prom` is written by every reconcile pass, before it deploys anything, from
+`pg_stat_archiver` and `pg_wal/archive_status`:
+
+| Metric | Type | Value |
+|---|---|---|
+| `postgres_wal_archived_total` | counter | Segments archived since the archiver's statistics were last reset, discarded ones included |
+| `postgres_wal_archive_failed_total` | counter | Failed attempts in the same span |
+| `postgres_wal_last_archived_timestamp` | gauge | When the last segment was archived, or 0 |
+| `postgres_wal_last_failed_timestamp` | gauge | When the last attempt failed, or 0 |
+| `postgres_wal_archive_pending` | gauge | Segments waiting in `pg_wal` |
+| `postgres_wal_archive_oldest_pending_timestamp` | gauge | When the oldest of them became ready to archive; present only while one waits |
+| `postgres_wal_archive_discarding_since_timestamp` | gauge | When the off switch was set; present only while it is |
+
+A segment waits seconds while uploads work, so the signal is the oldest one's age. It is computed
+in Grafana from a fixed time, so it goes on growing if the passes stop refreshing it:
+
+```promql
+time() - postgres_wal_archive_oldest_pending_timestamp > 15 * 60
+```
+
+The failure count can't serve. Postgres counts only an `archive_command` that exits 1 to 125. One
+that can't run WAL-G (126, 127) or is killed by a signal takes the archiver down with it, and
+Postgres restarts it, leaving the count, and `postgres_wal_last_failed_timestamp`, unchanged while
+segments pile up. A quiet database cuts no segments, so the age of the last archived one says
+nothing on its own either.
+
+While the off switch is set, the archiver reports each segment archived, so the archive looks
+healthy by every series but one:
+
+```promql
+time() - postgres_wal_archive_discarding_since_timestamp > 15 * 60
+```
+
+A pass that finds Postgres not running, or a standby, or a server started with archiving off,
+writes nothing, and the last two cases remove the file. infra-central's three archive alerts, on
+the base backup's age, the oldest waiting segment and the off switch, cover the appliances listed
+in its `appliance_postgres_archive_appliances`.
+
+The base backups log to the journal of `filone-postgres-backup.service`. WAL-G's errors for each
+segment go to the Postgres container's log:
+
+```logql
+{service_name="appliance-prod-us-east-2-host", unit="filone-postgres-backup.service"}
+```
+
 ### The ZFS pool
 
 `prod/us-east-2` keeps its state on one ZFS pool, `data`, a mirror of two drives. When one drive

@@ -177,8 +177,11 @@ Linear.
 **A backup strategy.** Staging uploads a daily OpenBao raft snapshot to
 central's backup bucket, and another after each write to OpenBao.
 [Restore the appliance's OpenBao from a snapshot](docs/runbook/restore-openbao-from-snapshot.md)
-brings a lost store back, and [FIL-1166][] tracks the first restore drill on staging. Postgres
-replication and point-in-time recovery is [FIL-807][].
+brings a lost store back, and [FIL-1166][] tracks the first restore drill on staging. Prod can
+archive Postgres's WAL and take daily base backups to the same bucket; it is built and switched off
+until the preconditions in
+[its decision record](docs/decisions/2026-12-postgres-wal-archive.md#before-it-is-turned-on) are
+met. Postgres replication is [FIL-807][].
 
 **Piri and Ingot reading their secrets from OpenBao.** Ingot already reads the region key from
 OpenBao's transit engine over a unix socket; everything else is still a file rendered into a tmpfs

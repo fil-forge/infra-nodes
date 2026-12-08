@@ -1558,6 +1558,116 @@ Each run stamps `openbao_snapshot_last_success_timestamp`, described in
 lost store back from one of these snapshots, checks a snapshot without downtime, and describes the
 quarterly restore drill.
 
+**The Postgres WAL archive and base backups.** On `prod/us-east-2`, Postgres can archive every WAL
+segment through WAL-G to `<region>/postgres/<system identifier>/wal_005/` in the backup bucket, and
+`filone-postgres-backup.timer` adds a base backup to `<region>/postgres/<system
+identifier>/basebackups_005/` once a day. It is built and switched off. The node's
+`platform/versions.env` sets `POSTGRES_ARCHIVE_MODE=off` and `POSTGRES_ARCHIVE_TIMEOUT=0`, and
+[the decision record](decisions/2026-12-postgres-wal-archive.md#before-it-is-turned-on) lists what
+must be in place before a change sets them to `on` and `60`. Staging has none of it. A restore to a
+point in time needs a base backup from before that point and every segment after it, so the archive
+reaches back as far as the oldest base backup the bucket still holds, 35 days, after which the
+bucket expires base backups and segments alike.
+
+The system identifier is the cluster's, chosen by `initdb`:
+
+```sh
+docker exec filone-platform-postgres-1 psql -U admin -d admin -Atc 'SELECT system_identifier FROM pg_control_system()'
+```
+
+- **Turning it on or off** is a change to those two lines. Both are on Postgres's command line, so
+  the deploy that applies either recreates Postgres, behind each Piri's proving gate with the apps
+  stopped, like any other platform change. Turning it on also needs the node in infra-central's
+  `appliance_postgres_archive_appliances`, so that the archive alerts cover it.
+- **WAL-G** is a binary on the host, pinned in `node.env` (`WALG_VERSION`, `WALG_SHA256`) and
+  installed by `install-tools.sh` under `/usr/local/lib/fil-one/wal-g/<version>/`. The deploys never
+  run that script, so run it as soon as a new pin reaches the checkout. The next reconcile pass then
+  writes the new version to `/run/fil-one/walg/wal-g-version`, and `archive_command` runs it from
+  the next segment on, with no restart. Until then the version before it goes on archiving, and the
+  deploys warn. On a node archiving for the first time, segments wait in `pg_wal` and "Appliance
+  Postgres WAL archive is failing" fires. Remove a version's directory by hand once nothing names
+  it.
+- **Its config** is rendered from `filone/backup-target` to
+  `/run/fil-one/walg/<system identifier>.json` on every reconcile pass and every platform deploy,
+  readable only by the container's `postgres` user (uid 999). It lives on tmpfs, so after a reboot
+  Postgres starts without it, and archiving fails until the first pass renders it, then catches up.
+  A failure to render warns and lets the deploys go on.
+- **The timer** is enabled by each platform deploy and reconcile pass while `versions.env` turns
+  archiving on, and disabled while it does not. Until the running cluster's archive has a base
+  backup, every pass starts one. To take one now, as root:
+
+  ```sh
+  scripts/host/backup-postgres.sh
+  ```
+
+  It runs WAL-G in a container of its own, `filone-postgres-backup`, from the Postgres image, with
+  the data directory read-only, 1 GiB of memory and two CPUs. `docker stats filone-postgres-backup`
+  shows it while it runs.
+- **To check the archiver:**
+
+  ```sh
+  docker exec filone-platform-postgres-1 psql -U admin -d admin \
+    -c 'SELECT archived_count, failed_count, last_archived_wal, last_archived_time, last_failed_wal, last_failed_time FROM pg_stat_archiver'
+  docker logs --since 1h filone-platform-postgres-1 2>&1 | grep -i -e wal-g -e archive
+  ```
+
+- **The off switch.** When the archive fails and cannot be fixed before `pg_wal` fills the control
+  volume, stop archiving without a restart, as root:
+
+  ```sh
+  touch /run/fil-one/walg/discard-wal
+  ```
+
+  From the next segment on, `archive_command` reports each segment as archived and uploads nothing.
+  Postgres removes the backlog at its next checkpoint, and the archive has a gap from then on: no
+  restore can reach a point inside it. "Appliance Postgres WAL archive is switched off" fires after
+  15 minutes and keeps firing until the switch is cleared. Clear it once the cause is fixed, then
+  take a base backup straight away, since restores after the gap start from one:
+
+  ```sh
+  rm /run/fil-one/walg/discard-wal
+  scripts/host/backup-postgres.sh
+  ```
+
+  A reboot clears the switch too, and the next reconcile pass starts that base backup. The switch
+  is not a way to turn archiving off for good; `versions.env` is.
+
+Each pass stamps the archiver's state, and each base backup its time, as described in
+[observability.md](observability.md#the-postgres-wal-archive). WAL-G sends a CRC32 checksum with
+every upload, which the bucket's Object Lock requires. Besides writing, it reads only timeline
+history files, which central's writer policy lets it read under the node's own prefix, and a base
+backup's stop sentinel, which v3.0.10 checks for before the upload and the policy does not grant
+yet. The key can't delete a backup or change a locked version, but a put to an existing key adds a
+newer current version, so a restore after a leaked key reads the versions written before the leak;
+central's
+[backup target decision](https://github.com/fil-forge/infra-central/blob/main/docs/decisions/2026-11-appliance-backup-target.md)
+says more.
+
+**Restore Postgres from the archive into a scratch cluster.** This has been exercised in Docker
+only, not yet as a drill on the node. Run it on a machine with Docker and a credential that can
+read the backup bucket, from central; the node's writer key cannot. Use the image the node's
+`versions.env` pins and the WAL-G version its `node.env` pins, and give WAL-G a config like the
+node's, with the reading credential and with `WALG_S3_PREFIX` naming the archive to restore. Start
+the scratch cluster with `archive_mode=off`: it has the production cluster's system identifier, and
+once promoted it would push into the production archive.
+
+```sh
+wal-g --config restore.json backup-list
+wal-g --config restore.json backup-fetch "$PGDATA" LATEST   # or a backup's name from before the target
+chmod 0700 "$PGDATA"
+touch "$PGDATA/recovery.signal"
+cat >>"$PGDATA/postgresql.auto.conf" <<'CONF'
+restore_command = 'wal-g --config /path/to/restore.json wal-fetch %f %p'
+recovery_target_time = '<UTC time to stop at>'
+recovery_target_action = 'promote'
+CONF
+postgres -D "$PGDATA" -c archive_mode=off
+```
+
+Postgres replays the archive to the target, logs `recovery stopping before commit` and `selected new
+timeline ID`, then promotes and accepts connections. Leave out `recovery_target_time` to replay to
+the end of the archive.
+
 **Give a node a new host token.** The host token is the OpenBao token every deploy, reconcile pass
 and snapshot runs as, under the `filone-host` policy. A node provisioned before snapshots existed
 holds one under the older `filone-deploy` policy, which cannot take a snapshot, and its snapshot job
@@ -1880,6 +1990,55 @@ means the host token still holds `filone-deploy`: run `provision-host-token.sh`.
 `provision-backups.sh --replace`. Any other S3 error, or none at all, is easier to read from
 `check-backup-target.sh`, which tests the key and the bucket on their own. A timer that stopped
 firing shows in `systemctl list-timers filone-openbao-snapshot.timer`.
+
+**The Postgres base backup is stale.** The node's last base backup to reach the bucket is more than
+26 hours old. The unit's journal has the reason:
+`{service_name="appliance-prod-us-east-2-host", unit="filone-postgres-backup.service"}` in Loki, or
+`journalctl -u filone-postgres-backup.service` on the host. An age of centuries means none has
+finished since archiving was turned on. Every reconcile pass starts one until the running cluster's
+archive has its first, so the journal shows each attempt:
+
+- `WAL-G ... is not installed` means run `install-tools.sh`.
+- A 403 on `HeadObject` for a `_backup_stop_sentinel.json` means central's writer policy does not
+  grant the sentinel check yet; see
+  [the decision record](decisions/2026-12-postgres-wal-archive.md#before-it-is-turned-on).
+- `discard-wal is set` means the off switch is set; see the next two entries.
+- With no attempts at all, check that the timer is enabled
+  (`systemctl list-timers filone-postgres-backup.timer`). Each pass enables it while `versions.env`
+  turns archiving on.
+
+A key or bucket error reads more plainly from `check-backup-target.sh`. The archive can't be
+restored from until a base backup lands, so take one by hand once the cause is fixed.
+
+**The Postgres WAL archive is failing.** A WAL segment has waited more than 15 minutes in `pg_wal`
+because WAL-G has not uploaded it. Postgres keeps every one and retries, so nothing is lost yet, but
+`pg_wal` grows on the control volume until archiving works again, and a restore from the archive
+would stop at the last segment that made it. `docker logs filone-platform-postgres-1` has the error
+from WAL-G or `filone-wal-push` for each attempt:
+
+- `no WAL-G config for cluster` means no pass has rendered this cluster's config since a boot,
+  and the reconcile journal says why: check that OpenBao is unsealed and that
+  `filone/backup-target` holds the key.
+- `no WAL-G version at /etc/wal-g/wal-g-version` means no pass has written the version since a
+  boot, or the pinned WAL-G has never been installed, which the reconcile journal warns about.
+  `WAL-G <version> is not installed` means the same. Run `install-tools.sh`.
+- `failed to init decrypt reader` on a `.history` file means the archive is encrypted and WAL-G
+  cannot check the history file already in the bucket; see
+  [Encryption](decisions/2026-12-postgres-wal-archive.md#encryption-is-blocked-on-the-history-overwrite-check).
+- A key or bucket error reads more plainly from `check-backup-target.sh`.
+
+How long the control volume lasts at the current WAL rate is in
+[observability.md](observability.md#postgress-wal-rate). If it would fill before the cause is fixed,
+set the off switch, under **The Postgres WAL archive and base backups** in
+[Day-to-day operations](#day-to-day-operations), which gives up the archive from then on to keep
+Postgres writing.
+
+**The Postgres WAL archive is switched off.** Somebody set the off switch,
+`/run/fil-one/walg/discard-wal`, more than 15 minutes ago. Postgres reports every segment archived
+and nothing reaches the bucket, so the archive has a gap that grows until the switch is cleared.
+Find out why it was set, fix that, then clear it and take a base backup, as the off switch under
+**The Postgres WAL archive and base backups** in [Day-to-day operations](#day-to-day-operations)
+describes.
 
 **The ZFS pool is not online.** On a mirror, `DEGRADED` means one drive has failed or gone missing
 and every dataset is running on the other. Nothing else on the node changes, so this alert is the
