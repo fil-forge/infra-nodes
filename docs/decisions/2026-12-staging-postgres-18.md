@@ -42,9 +42,9 @@ The builtin provider is also what makes the sort order safe to carry across mach
 records no collation version for glibc's `C.UTF-8`: it skips every libc locale named `C`, `C.*` or
 `POSIX` (Miro's review of #293, 2026-11-19). glibc has sorted `C.UTF-8` by code point since 2.35,
 but nothing in Postgres would notice a later C library that sorted it differently, so a node on it
-has to keep the image's C library and the cluster together itself. The builtin provider sorts by code
-point without the C library, and records a version: on the pinned image, `datcollversion` is `1`
-for every database but `template0`, and empty for a database created with `LOCALE_PROVIDER libc
+has to keep the image's C library and the cluster together itself. The builtin provider sorts by
+code point without the C library, and records a version: on the pinned image, `datcollversion` is
+`1` for every database but `template0`, and empty for a database created with `LOCALE_PROVIDER libc
 LOCALE 'C.UTF-8'`.
 
 ## Why a reset
@@ -88,15 +88,14 @@ its database has no record of, and Ingot with a catalog log its database knows n
 reset has to come first, whenever the merge lands.
 
 So `deploy-platform.sh` calls `require_reset_for_postgres_18` (`scripts/host/lib.sh`) before it
-starts, stops or renders anything. On staging, until the new cluster exists, it refuses the
-deploy while any Piri's or Ingot's data directory holds data or is missing. `reset-apps.sh` empties
-them and leaves them in place. Merged
-early, the change leaves staging running on the Alpine cluster: every reconcile pass fails at the
-platform deploy with that refusal, "Appliance has stopped reconciling" fires, Test nodes fails for
-staging, and no other platform change or restart of a stopped platform container happens, while
-app image bumps still deploy. Merged after the reset, it changes nothing until
-the operator deploys the platform, because `reset-apps.sh` disables the timer and the apps stay
-stopped until `provision-apps.sh` starts them on the new cluster.
+starts, stops or renders anything. On staging, until the new cluster exists, it refuses the deploy
+while any Piri's or Ingot's data directory holds data or is missing. `reset-apps.sh` empties them
+and leaves them in place. Merged early, the change leaves staging running on the Alpine cluster:
+every reconcile pass fails at the platform deploy with that refusal, "Appliance has stopped
+reconciling" fires, Test nodes fails for staging, and no other platform change or restart of a
+stopped platform container happens, while app image bumps still deploy. Merged after the reset, it
+changes nothing until the operator deploys the platform, because `reset-apps.sh` disables the timer
+and the apps stay stopped until `provision-apps.sh` starts them on the new cluster.
 
 Two cheaper guards were considered. Stopping the timer before merging protects only a merge that
 happens after it. Relying on the directory being missing, with `create_host_path: false`, holds
@@ -115,9 +114,10 @@ the apps before a revert lands on apps that have run on the new cluster.
 
 **Remove it** a week after the move, when the Alpine cluster's directory is deleted, in a pull
 request of its own: the function, its call in `deploy-platform.sh`, its tests in `lib.test.sh` and
-`deploy-platform.test.sh`, and the sentences about it in the comment on Postgres in staging's
-`platform/compose.yml`. Until then the Alpine cluster is the way back, and a plain revert of this
-change, guard included, is how to take it. Nothing else depends on the guard.
+`deploy-platform.test.sh`, the sentences about it in the comment on Postgres in staging's
+`platform/compose.yml`, and the note on its refusal in `docs/observability.md`. Until then the
+Alpine cluster is the way back, and a plain revert of this change, guard included, is how to take
+it. Nothing else depends on the guard.
 
 A new Postgres pin goes to staging's `platform/versions.env` first and to prod's after, like any
 other change.
