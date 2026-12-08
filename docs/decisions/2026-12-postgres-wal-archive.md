@@ -16,7 +16,7 @@ Staging gets none of this. It has no WAL-G pin in its `node.env`, so every funct
 ## Before it is turned on
 
 Turning it on is two lines in `nodes/prod/us-east-2/platform/versions.env`,
-`POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`. That change waits for five things:
+`POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`. That change waits for four things:
 
 1. **Central's writer policy grants the base backup's sentinel check.** Before it uploads anything,
    WAL-G v3.0.10's `backup-push` checks whether the backup's stop sentinel,
@@ -27,17 +27,19 @@ Turning it on is two lines in `nodes/prod/us-east-2/platform/versions.env`,
    the backup's name, LSNs, sizes and timestamps, and no table data. v3.0.9 does not make the check
    and works under today's policy, sending `Content-MD5` where v3.0.10 sends a CRC32 checksum; Object
    Lock accepts either. The pin stays on v3.0.10, the current release.
-2. **The node is added to infra-central's `appliance_postgres_archive_appliances`**, so that the
-   archive alerts cover it. The list starts empty, because a node with archiving off reports none
-   of the series and the base backup alert would fire on the missing stamp.
-3. **Someone runs `scripts/host/install-tools.sh` on prod**, which installs the pinned WAL-G. The
+2. **Someone runs `scripts/host/install-tools.sh` on prod**, which installs the pinned WAL-G. The
    deploys never download anything.
-4. **The WAL-rate figures have been read.** `postgres_wal_position_bytes` has run on prod since
+3. **The WAL-rate figures have been read.** `postgres_wal_position_bytes` has run on prod since
    the WAL-rate change. Its peak two-hour rate gives the upload bandwidth the archive needs and how
    fast `pg_wal` grows while archiving fails, and its daily increase gives what the archive takes in.
-5. **A decision on encryption.** RFC 37 sends the archive unencrypted at first. Encryption with only
+4. **A decision on encryption.** RFC 37 sends the archive unencrypted at first. Encryption with only
    the public key on the node does not work through a timeline change; see
    [Encryption](#encryption-is-blocked-on-the-history-overwrite-check).
+
+Once the first base backup has landed, the node goes into infra-central's
+`appliance_postgres_archive_appliances`, so that the three archive alerts cover it. The list starts
+empty: a node with archiving off reports none of the series, and the base backup alert fires for a
+listed node with no stamp.
 
 ## The archive is named after the cluster
 

@@ -1577,8 +1577,9 @@ docker exec filone-platform-postgres-1 psql -U admin -d admin -Atc 'SELECT syste
 
 - **Turning it on or off** is a change to those two lines. Both are on Postgres's command line, so
   the deploy that applies either recreates Postgres, behind each Piri's proving gate with the apps
-  stopped, like any other platform change. Turning it on also needs the node in infra-central's
-  `appliance_postgres_archive_appliances`, so that the archive alerts cover it.
+  stopped, like any other platform change. Once the first base backup has landed, add the node to
+  infra-central's `appliance_postgres_archive_appliances`, so that the archive alerts cover it;
+  listed earlier, "Appliance Postgres base backup is stale" fires until then.
 - **WAL-G** is a binary on the host, pinned in `node.env` (`WALG_VERSION`, `WALG_SHA256`) and
   installed by `install-tools.sh` under `/usr/local/lib/fil-one/wal-g/<version>/`. The deploys never
   run that script, so run it as soon as a new pin reaches the checkout. The next reconcile pass then
