@@ -118,8 +118,11 @@ echo "docker $*" >>"$STUB_STATE/calls"
 case "$1" in
   inspect)
     # Postgres's container: its bind sources, one per line, from
-    # $STUB_STATE/postgres-mounts, and no such container without that file.
+    # $STUB_STATE/postgres-mounts, no such container without that file, and
+    # no answer while $STUB_STATE/docker-down exists.
     if [ "${*: -1}" = filone-platform-postgres-1 ]; then
+      [ ! -e "$STUB_STATE/docker-down" ] ||
+        { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1; }
       [ -e "$STUB_STATE/postgres-mounts" ] ||
         { echo "Error: No such container: filone-platform-postgres-1" >&2; exit 1; }
       [ "$2" != -f ] || cat "$STUB_STATE/postgres-mounts"
@@ -999,7 +1002,8 @@ check "passes, since it is not an app with state in Postgres" test "$status" -eq
 postgres_18_case "staging, a Piri's directory is missing" staging/eu-central-3
 rmdir "$CASE/data/piri-1"
 run require_reset_for_postgres_18
-check "passes" test "$status" -eq 0
+check "refuses, since it cannot tell" test "$status" -ne 0
+check "names it as missing" said "$CASE/data/piri-1 (missing)"
 
 postgres_18_case "staging, the apps' compose.yml unreadable" staging/eu-central-3
 rm "$STUB_STATE/compose.json"
@@ -1040,6 +1044,13 @@ with_cluster
 echo /var/lib/fil-one/postgres >"$STUB_STATE/postgres-mounts"
 run require_reset_for_postgres_18
 check "passes" test "$status" -eq 0
+
+postgres_18_case "staging, after the move, Docker not answering" staging/eu-central-3
+with_cluster
+touch "$STUB_STATE/docker-down"
+run require_reset_for_postgres_18
+check "refuses" test "$status" -ne 0
+check "says Docker did not answer" said "could not ask Docker whether filone-platform-postgres-1 exists"
 
 postgres_18_case "prod/us-east-2" prod/us-east-2
 touch "$CASE/data/piri-0/piri-config.toml" "$CASE/ingot/catalog.db"

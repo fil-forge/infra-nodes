@@ -89,7 +89,8 @@ reset has to come first, whenever the merge lands.
 
 So `deploy-platform.sh` calls `require_reset_for_postgres_18` (`scripts/host/lib.sh`) before it
 starts, stops or renders anything. On staging, until the new cluster exists, it refuses the
-deploy while any Piri's or Ingot's data directory holds data. `reset-apps.sh` empties them. Merged
+deploy while any Piri's or Ingot's data directory holds data or is missing. `reset-apps.sh` empties
+them and leaves them in place. Merged
 early, the change leaves staging running on the Alpine cluster: every reconcile pass fails at the
 platform deploy with that refusal, "Appliance has stopped reconciling" fires, Test nodes fails for
 staging, and no other platform change or restart of a stopped platform container happens, while
@@ -107,9 +108,10 @@ platform deploy has already waited for the proving gate and stopped the apps.
 another node than `/etc/fil-one/node.conf`. `scripts/host/tests/lib.test.sh` checks that on
 `prod/us-east-2` it passes without reading anything. On staging it returns once the new cluster's
 `PG_VERSION` exists and the running Postgres does not bind the Alpine cluster's directory, so after
-the move it costs a file test and a `docker inspect` per platform deploy. A new cluster left behind
-by a rollback does not switch it off while the Alpine cluster serves again; the runbook's rollback
-also deletes it.
+the move it costs a file test and a look at the Postgres container per platform deploy. A new
+cluster left behind by a rollback does not switch it off while the Alpine cluster serves again; the
+runbook's rollback also deletes it. A revert removes the guard with the rest, so the runbook resets
+the apps before a revert lands on apps that have run on the new cluster.
 
 **Remove it** once staging runs on the new cluster and the procedure is done: the function, its
 call in `deploy-platform.sh`, and its tests in `lib.test.sh` and `deploy-platform.test.sh`, in a

@@ -1162,16 +1162,19 @@ for name, service in sorted(json.load(sys.stdin)["services"].items()):
 ' <<<"$definition")" || die "could not read the apps' data directories from compose.yml"
   [ -n "$dirs" ] || die "nodes/$FILONE_NODE/apps/compose.yml names no app data directory"
 
-  # A directory that does not exist holds nothing, and Docker will not start
-  # the app without it.
+  # A missing directory counts as holding data: it may be a volume that is not
+  # mounted, and reset-apps.sh empties directories but never removes them.
   while read -r dir; do
-    [ -e "$dir" ] || continue
+    if [ ! -d "$dir" ]; then
+      held+=$'\n'"         $dir (missing)"
+      continue
+    fi
     leftover="$(find "$dir" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)" ||
       die "could not look in $dir"
     [ -z "$leftover" ] || held+=$'\n'"         $dir"
   done <<<"$dirs"
   [ -z "$held" ] || die "Postgres moves to the PostgreSQL 18 cluster in $FILONE_POSTGRES_18_DIR, which holds
-       none of the apps' data, and these app data directories still hold data:$held
+       none of the apps' data, and these app data directories still hold data or are missing:$held
        Nothing was changed, and the old cluster keeps running. Reset the apps
        first: docs/RUNBOOK.md, \"Move staging's Postgres to PostgreSQL 18\"."
 }
