@@ -42,7 +42,9 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/walg-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 REAL_INSTALL="$(command -v install)"
-export REAL_INSTALL
+# util-linux's flock, for the cases that take the real lock; macOS has none.
+REAL_FLOCK="$(command -v flock || true)"
+export REAL_INSTALL REAL_FLOCK
 
 failures=0
 current=""
@@ -72,6 +74,8 @@ case "$1" in
   inspect) echo sha256:postgres-image ;;
   rm) ;;
   run)
+    # Whether the client holds backup-postgres.sh's lock, which it must not.
+    if (: >&7) 2>/dev/null; then echo "docker run holding fd 7" >>"$STUB_STATE/calls"; fi
     # What happens on the host while the base backup uploads.
     [ ! -e "$STUB_STATE/during-run" ] || bash "$STUB_STATE/during-run"
     exit "$(cat "$STUB_STATE/run-status" 2>/dev/null || echo 0)" ;;
@@ -121,10 +125,12 @@ cat >"$BIN/chown" <<'STUB'
 echo "chown $*" >>"$STUB_STATE/calls"
 STUB
 
-# Takes the lock unless the case says another run holds it.
+# Takes the lock unless the case says another run holds it, or runs the real
+# flock when the case asks for it.
 cat >"$BIN/flock" <<'STUB'
 #!/usr/bin/env bash
 echo "flock $*" >>"$STUB_STATE/calls"
+[ ! -e "$STUB_STATE/real-flock" ] || exec "$REAL_FLOCK" "$@"
 [ ! -e "$STUB_STATE/lock-held" ]
 STUB
 
@@ -503,6 +509,35 @@ run request_postgres_backup
 check "once it is over and recorded none, a pass starts one" \
   called "^systemctl start --no-block filone-postgres-backup.service"
 
+setup "a base backup run by hand, with the real lock" v3.0.10 on
+if [ -n "$REAL_FLOCK" ]; then
+  touch "$STUB_STATE/timer-enabled" "$STUB_STATE/real-flock"
+  mkdir -p "$(dirname "$FILONE_POSTGRES_BACKUP_LOCK")"
+  # The unit's ExecStopPost, with the lock and the binaries moved to the case's.
+  stop_post="$(sed -n 's/^ExecStopPost=-//p' "$SCRIPTS/../../systemd/filone-postgres-backup.service")"
+  stop_post="${stop_post//\/run\/fil-one\/postgres-backup.lock/$FILONE_POSTGRES_BACKUP_LOCK}"
+  stop_post="${stop_post/\/usr\/bin\/flock/$REAL_FLOCK}"
+  stop_post="${stop_post/\/usr\/bin\/docker/docker}"
+  read -r -a stop_post_command <<<"$stop_post"
+  run write_walg_config
+  # This shell holds the lock, as the hand run's bash does.
+  exec 9>"$FILONE_POSTGRES_BACKUP_LOCK"
+  "$REAL_FLOCK" -n 9
+  run request_postgres_backup
+  check "makes a pass start none" not_called "^systemctl start"
+  run "${stop_post_command[@]}"
+  check "and keeps a stopped unit from removing its container" not_called "^docker rm"
+  exec 9>&-
+  run "${stop_post_command[@]}"
+  check "a stopped unit removes a container left behind once the lock is free" \
+    called "^docker rm -f filone-postgres-backup"
+  run request_postgres_backup
+  check "and a pass then starts a base backup" \
+    called "^systemctl start --no-block filone-postgres-backup.service"
+else
+  echo "  skip $current: no flock here"
+fi
+
 setup "the base backup unit" v3.0.10 on
 check "removes a container left behind only while no run holds the lock" grep -qx \
   "ExecStopPost=-/usr/bin/flock -n $(bash -c '. "$1"; echo "$FILONE_POSTGRES_BACKUP_LOCK"' _ "$SCRIPTS/lib.sh") /usr/bin/docker rm -f filone-postgres-backup" \
@@ -548,6 +583,7 @@ check "records the archive" recorded "$SYSID"
 check "stamps its time" stamped
 check "leaves no claim behind" test ! -e "$(postgres_backup_claim)"
 check "holds the lock in the run directory" test -e "$FILONE_POSTGRES_BACKUP_LOCK"
+check "and keeps it from the docker client" not_called "^docker run holding fd 7"
 
 setup "backup-postgres.sh after a failed run" v3.0.10 on
 echo 1 >"$STUB_STATE/run-status"

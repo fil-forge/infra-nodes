@@ -424,6 +424,11 @@ request_postgres_backup() {
 #                                 TimeoutStartSec, so a run systemd gives up on
 #                                 does not go on uploading past the lock; the
 #                                 unit removes the container when it stops
+#   7>&-                          the docker client does not hold
+#                                 backup-postgres.sh's lock, so the lock goes
+#                                 when the script does, and the unit's cleanup
+#                                 still runs while a client outlives a stopped
+#                                 script
 #
 # Leaves WAL-G's exit status as its own.
 postgres_base_backup() {
@@ -444,7 +449,7 @@ postgres_base_backup() {
     -e PGHOST=127.0.0.1 -e PGUSER=admin -e PGDATABASE=admin \
     -e WALG_UPLOAD_CONCURRENCY="$FILONE_POSTGRES_BACKUP_CONCURRENCY" \
     --entrypoint timeout "$image" -k 300 41400 \
-    "/opt/wal-g/$WALG_VERSION/wal-g" --config "/etc/wal-g/$sysid.json" backup-push "$pgdata"
+    "/opt/wal-g/$WALG_VERSION/wal-g" --config "/etc/wal-g/$sysid.json" backup-push "$pgdata" 7>&-
 }
 
 # Stamp a base backup into the given archive that reached the backup bucket.
