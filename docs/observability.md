@@ -621,22 +621,30 @@ The position only moves forward. Unlike `pg_stat_wal`, no statistics reset touch
 its value across a restart. A new cluster starts near zero, as one a dump is restored into does,
 and `rate()` reads that drop as a counter reset.
 
-The value changes only when a pass runs, so a rate needs a window longer than the longest gap
-between passes. Passes start five minutes apart, but one that waits for a Piri's proving window can
-run for up to 70 minutes, the start timeout of `filone-reconcile.service`, and no pass starts while
-one runs. Across such a gap the value stands still and then jumps by everything written meanwhile,
-which a rate over a shorter window reads as a burst. The queries below use two hours. WAL written
-per second, per node:
+The value changes only when a pass runs. Passes start five minutes apart, but one that waits for a
+Piri's proving window can run for up to 70 minutes, the start timeout of `filone-reconcile.service`,
+and no pass starts while one runs. Across such a gap the value stands still, then jumps by
+everything written meanwhile. A rate whose window starts inside the gap counts all of that jump, so
+just after a long pass a 30-minute rate can read up to about three and a half times too high, and a
+window that ends inside the gap reads low. The queries below use two hours, which keeps the error
+within about 60% either way. WAL written per second, per node:
 
 ```promql
 rate(postgres_wal_position_bytes[2h])
 ```
 
 The busiest two hours of the last week. The upload has to keep up with this; shorter bursts wait in
-`pg_wal`:
+`pg_wal`. Being a maximum, it picks out a window a long pass inflated, if the week had one:
 
 ```promql
 max_over_time(rate(postgres_wal_position_bytes{node="prod/us-east-2"}[2h])[7d:5m])
+```
+
+So check the longest gap between reports in the same week, in seconds. Five minutes or so means the
+peak above is real; over an hour means it may be up to 60% high:
+
+```promql
+max_over_time((time() - node_textfile_mtime_seconds{node="prod/us-east-2", file=~".*/postgres.prom"})[7d:5m])
 ```
 
 WAL written per day, which is what the archive would take in before compression:

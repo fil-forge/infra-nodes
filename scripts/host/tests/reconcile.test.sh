@@ -592,11 +592,16 @@ check "removes the last report" not_reported
 show_output_on_failure "$before"
 
 current="Postgres not answering in time on Alpine"
-echo 143 >"$STUB_STATE/psql-status"
+rm "$STUB_STATE/psql-error"
 before=$failures
+run_reconcile
+check "reports on the pass before" reported
+: >"$STUB_STATE/psql-error"
+echo 143 >"$STUB_STATE/psql-status"
 run_reconcile
 check "exits zero" succeeded
 check "warns that it timed out" said "no WAL position (status 143): no answer within ten seconds"
+check "removes the last report" not_reported
 show_output_on_failure "$before"
 
 new_case "Docker not listing the Postgres container"
