@@ -1815,9 +1815,10 @@ fails for staging, no other platform change, such as an OpenBao bump, reaches st
 stopped platform container is not started again. App image bumps still deploy. Merge it at step 3.
 
 It takes root on the staging host (steps 1 and 4 to 8), someone who runs infra-central against
-staging for `make reset-apps` and `make onboard-appliance` (steps 2 and 6), write access here to
-merge and to start Test nodes (steps 3, 7 and 8), and FilOne's staging credentials for the tenant
-reset in step 6.
+staging for `make reset-apps` and `make onboard-appliance`, and `make fund-payer` if a Piri hits
+`InsufficientLockupAllowance` (steps 2 and 6), tFIL to fund each Piri's owner wallet (step 6),
+write access here to merge and to start Test nodes (steps 3, 7 and 8), and FilOne's staging
+credentials for the tenant reset in step 6.
 
 Plan for two hours of downtime, from step 1 until step 7 passes, and longer while a Piri waits for
 its onboarding or a wallet top-up. Before step 1, say in `#filone-eng` that staging is going down,
@@ -1828,6 +1829,8 @@ and hold these until step 7 passes:
   `promote-prod.yml` by hand.
 - **The Fil One console's tests against https://staging.fil.one.** They use this node, so they
   fail, and the console's production deploys wait for them.
+- **Pushes to infra-central's `main`.** An apply there scales central's services back up while its
+  reset drops their databases, so none lands until step 6 is done.
 - **Staging's alerts.** Silence the staging appliance for the window. "Appliance has stopped
   reconciling", "Appliance container is not running" for each Piri and Ingot, and "Appliance site
   is failing most requests" fire, and so may any alert that reads Piri's or Ingot's metrics.
@@ -1848,7 +1851,9 @@ and hold these until step 7 passes:
 
 2. Reset central's staging stage, from infra-central, as step 2 of its
    [app reset guide](https://github.com/fil-forge/infra-central/blob/main/docs/reset-apps.md).
-   Steps 3 to 5 can run while it purges sprue's `agent-message` bucket.
+   Read the opening of that guide's "Procedure" first: if central's onboard phase has changed
+   since staging's provision Lambda image was published, publish a new image before you start.
+   Steps 3 to 5 here can run while it purges sprue's `agent-message` bucket.
 
    ```sh
    make reset-apps STAGE=staging
@@ -1920,8 +1925,9 @@ and hold these until step 7 passes:
 
    Then remove the guard, in a pull request of its own: `require_reset_for_postgres_18` in
    `scripts/host/lib.sh`, its call in `deploy-platform.sh`, its cases in `lib.test.sh` and
-   `deploy-platform.test.sh`, and the sentences about it and the Alpine cluster in the comment on
-   Postgres in staging's `platform/compose.yml`. Since step 5 it has let every platform deploy on
+   `deploy-platform.test.sh`, the sentences about it and the Alpine cluster in the comment on
+   Postgres in staging's `platform/compose.yml`, and the note on its refusal in
+   `docs/observability.md`. Since step 5 it has let every platform deploy on
    staging through, and it never runs on prod. Until this step, a plain revert of the change is
    the way back.
 

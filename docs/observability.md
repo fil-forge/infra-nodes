@@ -576,6 +576,15 @@ When each project last deployed, per node:
 deploy_last_success_timestamp{project=~"apps|platform"}
 ```
 
+Until staging's move to PostgreSQL 18 is done, a staging platform deploy that refuses with
+`Postgres moves to the PostgreSQL 18 cluster` is waiting for the app reset in the runbook's "Move
+staging's Postgres to PostgreSQL 18", and the `reconcile` stamp goes stale until then. The Alpine
+cluster keeps serving meanwhile. The line goes with the guard, a week after the move:
+
+```logql
+{node="staging/eu-central-3", unit="filone-reconcile.service"} |= "Postgres moves to the PostgreSQL 18 cluster"
+```
+
 ### The OpenBao snapshot stamp
 
 `openbao_snapshot_last_success_timestamp` is the Unix time of the last OpenBao raft snapshot that
