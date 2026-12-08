@@ -13,6 +13,8 @@
 [pdp]
 chain_id = "${CHAIN_ID}"
 payer_address = "${PAYER_ADDRESS}"
+payee_address = "${PAYEE_ADDRESS}"
+storage_terms_id = "${STORAGE_TERMS_ID}"
 
 [pdp.signing_service]
 did = "${SIGNING_SERVICE_DID}"

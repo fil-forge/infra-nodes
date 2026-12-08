@@ -2303,31 +2303,40 @@ gives up on a batch, and its blobs wait until it is freed.
      warm storage contract is used up (`OperatorLockupAllowanceExceeded(allowed, attemptedUsage)` in
      Filecoin Pay). It hits every Piri on the node at once, because they share one payer. Each
      AddRoots fee is deducted from the allowance as well as from the payer's funds, so the
-     allowance drains with use even when the payer holds plenty of USDFC. Read the approval from
-     an infra-nodes checkout on any machine with `cast`, setting `node` to the node's directory
-     under `nodes/`, for example `staging/eu-central-3`:
+     allowance drains with use even when the payer holds plenty of the token. Filecoin Pay keeps
+     a separate allowance for each token. A node whose `node.env` sets `STORAGE_TERMS_ID` creates
+     its data sets under storage terms that pay in axlUSDC, so its allowance to check is the one
+     in `AUSDC_TOKEN_ADDRESS`. A node without it pays in USDFC, at `USDFC_TOKEN_ADDRESS`. Data
+     sets created before a node switched keep paying in USDFC. Read the approval from an
+     infra-nodes checkout on any machine with `cast`, setting `node` to the node's directory
+     under `nodes/`, for example `staging/eu-central-3`, and `token` to the token's address:
 
      ```sh
      node=staging/eu-central-3
      set -a; . "nodes/${node:?}/node.env"; set +a
+     token="$AUSDC_TOKEN_ADDRESS"   # or "$USDFC_TOKEN_ADDRESS"
      cast call "$FILECOIN_PAY_ADDRESS" \
        "operatorApprovals(address,address,address)(bool,uint256,uint256,uint256,uint256,uint256)" \
-       "$USDFC_TOKEN_ADDRESS" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
+       "${token:?}" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
        --rpc-url https://api.calibration.node.glif.io/rpc/v1
      ```
 
-     The third and fifth values are the lockup allowance and its usage, in USDFC with 18
-     decimals. An AddRoots that tops up a data set's reserve adds about 0.5 USDFC of usage, so
-     allow at least 0.5 per Piri above the usage, plus room for fees. The payer wallet lives in
-     infra-central: ask whoever runs it to raise the allowance there, with the node's stage in
-     `STAGE` (`staging` for `staging/eu-central-3`):
+     The third and fifth values are the lockup allowance and its usage, in the token's smallest
+     unit: USDFC has 18 decimals and axlUSDC 6. Under USDFC, an AddRoots that tops up a data
+     set's reserve adds about 0.5 USDFC of usage, so allow at least 0.5 per Piri above the
+     usage, plus room for fees. Under axlUSDC the top-up follows the storage terms' price. The
+     payer wallet lives in infra-central: ask whoever runs it to raise the allowance there, with
+     the node's stage in `STAGE` (`staging` for `staging/eu-central-3`), and `--token ausdc` for
+     axlUSDC:
 
      ```sh
-     make fund-payer STAGE=staging FUND_ARGS="--lockup-allowance <USDFC>"
+     make fund-payer STAGE=staging FUND_ARGS="--lockup-allowance <amount>"
+     make fund-payer STAGE=staging FUND_ARGS="--token ausdc --lockup-allowance <amount>"
      ```
 
-     Its dry run must name this node's `PAYER_ADDRESS`, or `STAGE` names the wrong stage. Without
-     `--lockup-allowance` it sets the allowance to 3 USDFC, which may be lower than the usage. Once the new allowance shows in the call above, go to step 5.
+     The amount is in whole tokens. Its dry run must name this node's `PAYER_ADDRESS`, or `STAGE`
+     names the wrong stage. Without `--lockup-allowance` it sets the allowance to 3 tokens, which
+     may be lower than the usage. Once the new allowance shows in the call above, go to step 5.
    - **It holds FIL and the error is something else:** record the last AddRoots error from step 2
      on the incident and post it in `#filone-eng` on Slack. Go to step 5 once the error is
      understood and fixed, or straight away if the logs showed no error, since the batch may have
