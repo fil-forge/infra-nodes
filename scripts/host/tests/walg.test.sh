@@ -136,6 +136,18 @@ export PATH="$BIN:$PATH"
 # Every unit already on the box, as far as these cases go.
 sync_systemd_units() { echo "sync units" >>"$STUB_STATE/calls"; }
 
+# lib.sh's write_secret_file makes its file 0400 before writing to it, which
+# only root can then do, and CI runs these tests as an ordinary user. The same
+# contract: the content, mode 0400, and status 1 when nothing changed.
+write_secret_file() {
+  if [ -f "$1" ] && printf '%s' "$2" | cmp -s - "$1"; then
+    return 1
+  fi
+  rm -f "$1"
+  printf '%s' "$2" >"$1"
+  chmod 0400 "$1"
+}
+
 SYSID=7300000000000000001
 PUBLIC_KEY="-----BEGIN PGP PUBLIC KEY BLOCK-----
 
