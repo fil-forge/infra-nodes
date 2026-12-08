@@ -117,6 +117,14 @@ cat >"$BIN/docker" <<'STUB'
 echo "docker $*" >>"$STUB_STATE/calls"
 case "$1" in
   inspect)
+    # Postgres's container: its bind sources, one per line, from
+    # $STUB_STATE/postgres-mounts, and no such container without that file.
+    if [ "${*: -1}" = filone-platform-postgres-1 ]; then
+      [ -e "$STUB_STATE/postgres-mounts" ] ||
+        { echo "Error: No such container: filone-platform-postgres-1" >&2; exit 1; }
+      [ "$2" != -f ] || cat "$STUB_STATE/postgres-mounts"
+      exit 0
+    fi
     [ -e "$STUB_STATE/bao-running" ] || { echo "Error: No such object: ${*: -1}" >&2; exit 1; }
     echo true
     ;;
@@ -1141,10 +1149,31 @@ check "says so" said "names no app data directory"
 
 postgres_18_case "staging, after the move" staging/eu-central-3
 with_cluster
+echo "$FILONE_POSTGRES_18_DIR" >"$STUB_STATE/postgres-mounts"
 touch "$CASE/data/piri-0/piri-config.toml" "$CASE/ingot/catalog.db"
 run require_reset_for_postgres_18
 check "passes" test "$status" -eq 0
-check "reads nothing" not_called "^docker "
+check "does not read the apps' compose.yml" not_called "^docker compose "
+
+postgres_18_case "staging, after the move, Postgres's container removed" staging/eu-central-3
+with_cluster
+touch "$CASE/data/piri-0/piri-config.toml"
+run require_reset_for_postgres_18
+check "passes" test "$status" -eq 0
+
+postgres_18_case "staging, a rollback left the new cluster behind" staging/eu-central-3
+with_cluster
+echo /var/lib/fil-one/postgres >"$STUB_STATE/postgres-mounts"
+touch "$CASE/data/piri-0/piri-config.toml"
+run require_reset_for_postgres_18
+check "refuses while the Alpine cluster runs" test "$status" -ne 0
+check "names that Piri's directory" said "$CASE/data/piri-0"
+
+postgres_18_case "staging, a rollback left the new cluster behind, apps reset" staging/eu-central-3
+with_cluster
+echo /var/lib/fil-one/postgres >"$STUB_STATE/postgres-mounts"
+run require_reset_for_postgres_18
+check "passes" test "$status" -eq 0
 
 postgres_18_case "prod/us-east-2" prod/us-east-2
 touch "$CASE/data/piri-0/piri-config.toml" "$CASE/ingot/catalog.db"

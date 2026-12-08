@@ -1969,8 +1969,8 @@ The change is safe to merge at any time. Until the reset has emptied every Piri'
 directory, `deploy-platform.sh` on staging refuses to run, before it stops or starts anything, and
 the Alpine cluster keeps serving. Merged before step 1, every reconcile pass fails at the platform
 deploy with that refusal until the reset: "Appliance has stopped reconciling" fires, Test nodes
-fails for staging, and no other platform change, such as an OpenBao bump, reaches staging. App
-image bumps still deploy. Merge it at step 3.
+fails for staging, no other platform change, such as an OpenBao bump, reaches staging, and a
+stopped platform container is not started again. App image bumps still deploy. Merge it at step 3.
 
 It takes root on the staging host (steps 1, 4 to 7 and 9), someone who runs infra-central against
 staging for `make reset-apps` and `make onboard-appliance` (steps 2 and 6), write access here to
@@ -2069,8 +2069,8 @@ and hold these until step 7 passes:
 
 8. Remove the guard, in a pull request of its own: `require_reset_for_postgres_18` in
    `scripts/host/lib.sh`, its call in `deploy-platform.sh`, and its cases in `lib.test.sh` and
-   `deploy-platform.test.sh`. Since step 5 it has returned at once on staging, and it never runs on
-   prod.
+   `deploy-platform.test.sh`. Since step 5 it has let every platform deploy on staging through, and
+   it never runs on prod.
 
 9. A week later, remove the Alpine cluster, after checking that the directory holds it:
 
@@ -2082,8 +2082,10 @@ and hold these until step 7 passes:
 To go back before step 6 starts the apps, merge a revert of the change, bring the host's checkout
 to it with the two `git` commands of step 4, and run `deploy-platform.sh`. The timer is still off,
 so nothing else brings the revert to the host. The Alpine cluster comes back with its roles and no
-app databases, and step 6 onboards the apps on it as after any reset. Once the apps have run on the
-new cluster, going back takes another reset.
+app databases, and step 6 onboards the apps on it as after any reset. Then delete the cluster step 5
+created, so that the change, merged again later, starts from an empty directory:
+`sudo rm -rf /var/lib/fil-one/postgresql/18`. Once the apps have run on the new cluster, going back
+takes another reset.
 
 ## Re-onboarding after identity loss
 
