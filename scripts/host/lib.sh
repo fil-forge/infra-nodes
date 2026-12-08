@@ -1337,7 +1337,8 @@ stamp_deploy_success() {
 #                                  less the WAL it carries.
 #
 # reconcile.sh calls it on every pass. It only reads, and it never fails or
-# holds up the pass: psql gets ten seconds, and every failure is a warning.
+# holds up the pass: psql gets ten seconds, its query eight, so a wedged
+# Postgres is not left a backend per pass, and every failure is a warning.
 # When Postgres is not running or gives no answer, it removes postgres.prom, so
 # the series stop rather than stay at a value that no longer moves.
 #
@@ -1345,13 +1346,13 @@ stamp_deploy_success() {
 # image trusts local connections, so no password is involved. The container is
 # found by its Compose labels, as ensure_app_database finds it.
 stamp_postgres_wal() {
-  local container values tmp
+  local container values tmp nl=$'\n'
   if ! container="$(docker ps -q --filter label=com.docker.compose.project=filone-platform \
     --filter label=com.docker.compose.service=postgres)"; then
     postgres_wal_unreported "Docker did not list the Postgres container"
     return 0
   fi
-  container="$(head -n 1 <<<"$container")"
+  container="${container%%"$nl"*}"
   if [ -z "$container" ]; then
     postgres_wal_unreported "Postgres is not running"
     return 0
@@ -1359,12 +1360,12 @@ stamp_postgres_wal() {
 
   # One row, the two numbers separated by a space. Anything else, an error
   # included, is no answer.
-  if ! values="$(docker exec "$container" timeout 10 \
+  if ! values="$(docker exec -e PGOPTIONS='-c statement_timeout=8s' "$container" timeout 10 \
     psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F ' ' -c \
     "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0'),
             (SELECT sum(pg_database_size(oid)) FROM pg_database)" 2>&1)" ||
     [[ ! "$values" =~ ^[0-9]+\ [0-9]+$ ]]; then
-    postgres_wal_unreported "Postgres gave no WAL position: ${values//$'\n'/ }"
+    postgres_wal_unreported "Postgres gave no WAL position: $(printf '%s' "$values" | tr '\n' ' ')"
     return 0
   fi
 
@@ -1382,7 +1383,7 @@ stamp_postgres_wal() {
     "# TYPE postgres_databases_size_bytes gauge" \
     "postgres_databases_size_bytes ${values#* }" >"$tmp" ||
     ! chmod 0644 "$tmp" || ! mv "$tmp" "$FILONE_METRICS_DIR/postgres.prom"; then
-    rm -f "$tmp"
+    rm -f "$tmp" || true
     postgres_wal_unreported "could not write $FILONE_METRICS_DIR/postgres.prom"
   fi
 }

@@ -7,7 +7,8 @@
 # Intelligence and import service retries, and the import service's firewall,
 # and that a failed apps deploy or an unreachable OpenBao fails the pass. Also
 # the Postgres WAL report every pass writes, which no failure of its own fails
-# the pass with, and which a failed deploy or token renewal does not skip.
+# the pass with, and which a failed fetch, token renewal or deploy does not
+# skip.
 #
 # reconcile.sh and lib.sh run as root against /etc/fil-one, /run/fil-one and
 # /mnt/fil-one. Each case copies them into a temporary directory with those
@@ -79,15 +80,20 @@ if [ "$1" = compose ] && [[ " $* " == *" config "*"--format json"* ]]; then
   echo '{"services": {}}'
   exit 0
 fi
-# The platform's Postgres is pg-container while a file postgres-running exists.
-# psql in it prints psql-answer, or psql-error's text with a failure when that
-# file exists.
+# The platform's Postgres is pg-container while a file postgres-running exists,
+# and listing it fails while docker-ps-fails does. psql in it prints
+# psql-answer, or fails with psql-error's text and the status in psql-status,
+# 2 by default, when psql-error exists.
 if [ "$1" = ps ] && [[ " $* " == *" label=com.docker.compose.service=postgres "* ]]; then
+  [ ! -e "$STUB_STATE/docker-ps-fails" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
   [ ! -e "$STUB_STATE/postgres-running" ] || echo pg-container
   exit 0
 fi
-if [ "$1" = exec ] && [ "$2" = pg-container ]; then
-  [ ! -e "$STUB_STATE/psql-error" ] || { cat "$STUB_STATE/psql-error" >&2; exit 2; }
+if [ "$1" = exec ] && [[ " $* " == *" pg-container "* ]]; then
+  if [ -e "$STUB_STATE/psql-error" ]; then
+    cat "$STUB_STATE/psql-error" >&2
+    exit "$(cat "$STUB_STATE/psql-status" 2>/dev/null || echo 2)"
+  fi
   cat "$STUB_STATE/psql-answer"
   exit 0
 fi
@@ -528,7 +534,9 @@ check "and the databases' size" reports "postgres_databases_size_bytes 987654"
 check "as a gauge" reports "# TYPE postgres_databases_size_bytes gauge"
 check "readable by Alloy" test "$(find "$(postgres_report)" -perm -0644 | wc -l)" -eq 1
 check "leaves no file half-written" no_temp_report
-check "gives psql a time limit" grep -qF "docker exec pg-container timeout 10 psql" "$STUB_STATE/calls"
+check "gives psql a time limit" grep -qF " pg-container timeout 10 psql " "$STUB_STATE/calls"
+check "and its query one on the server" \
+  grep -qF "docker exec -e PGOPTIONS=-c statement_timeout=8s pg-container " "$STUB_STATE/calls"
 check "warns of nothing" not_said "WARNING"
 show_output_on_failure "$before"
 
@@ -556,6 +564,34 @@ check "removes the last report" not_reported
 check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"
 
+# timeout's status and message when it stops psql, BusyBox's on Alpine.
+new_case "Postgres not answering in time"
+deployed_at_head
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "reports on the pass before" reported
+printf 'Terminated\n' >"$STUB_STATE/psql-error"
+echo 143 >"$STUB_STATE/psql-status"
+run_reconcile
+check "exits zero" succeeded
+check "warns" said "Postgres gave no WAL position: Terminated"
+check "removes the last report" not_reported
+show_output_on_failure "$before"
+
+new_case "Docker not listing the Postgres container"
+deployed_at_head
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "reports on the pass before" reported
+touch "$STUB_STATE/docker-ps-fails"
+run_reconcile
+check "exits zero" succeeded
+check "warns" said "WARNING: Docker did not list the Postgres container"
+check "removes the last report" not_reported
+show_output_on_failure "$before"
+
 new_case "Postgres answering with one number"
 deployed_at_head
 postgres_running "123456789 987654"
@@ -581,6 +617,16 @@ check "exits zero" succeeded
 check "warns" said "could not create a file in"
 check "removes the last report" not_reported
 check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "Postgres running, the fetch fails"
+postgres_running "123456789 987654"
+mv "$ORIGIN" "$ORIGIN.gone"
+before=$failures
+run_reconcile
+check "exits non-zero" failed
+check "deploys nothing" no_deploys
+check "still reports the WAL position" reports "postgres_wal_position_bytes 123456789"
 show_output_on_failure "$before"
 
 new_case "Postgres running, the apps deploy fails"

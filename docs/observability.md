@@ -18,13 +18,12 @@ and OpenBao snapshot units, since the rest of that host's journal is not the app
 
 **Metrics.** The host's CPU, disk I/O, filesystems, load and memory from a node exporter, scraped
 every minute, plus the deploy stamp and Postgres's WAL position, which the reconcile timer writes on
-every pass. Caddy's request
-metrics, also every minute: counts, durations and sizes per site, handler, method and status code,
-which is where the public error rate is read from. Staging also ships per-container CPU, memory,
-network and I/O from cAdvisor every fifteen seconds. `prod/us-east-2` ships per-container metrics
-from a cAdvisor inside its Alloy container every minute, limited to CPU usage, memory working set,
-the CPU and memory limits and OOM kills; [Container metrics on
-prod/us-east-2](#container-metrics-on-produs-east-2) below says what that takes.
+every pass. Caddy's request metrics, also every minute: counts, durations and sizes per site,
+handler, method and status code, which is where the public error rate is read from. Staging also
+ships per-container CPU, memory, network and I/O from cAdvisor every fifteen seconds.
+`prod/us-east-2` ships per-container metrics from a cAdvisor inside its Alloy container every
+minute, limited to CPU usage, memory working set, the CPU and memory limits and OOM kills;
+[Container metrics on prod/us-east-2](#container-metrics-on-produs-east-2) below says what that takes.
 Each staging and prod container with a CPU and memory limit in its Compose file has it reported as
 `container_spec_memory_limit_bytes` and `container_spec_cpu_quota`; the capacity alerts read usage
 as a share of those.
@@ -610,8 +609,8 @@ Two series measure what archiving Postgres's WAL would cost before archiving is 
 `pg_wal` would grow while archiving fails, the upload bandwidth it needs, and the size of a base
 backup. Every reconcile pass reads them with `psql` in the platform's Postgres container and writes
 `postgres.prom` to the textfile collector, so they ship the way the deploy stamp does, with no Alloy
-change on either node. The pass reads them before its token renewals and deploys, so a pass that
-fails on either still reports.
+change on either node. The pass reads them first, before it updates its checkout, so a pass that
+fails later, in the fetch, a token renewal or a deploy, still reports.
 
 | Metric | Type | Value |
 |---|---|---|
