@@ -1702,7 +1702,7 @@ Two steps differ on prod:
    alerts](#piris-proving-alerts) say where to look when they do not.
 
 **Reset the apps on staging.** This drops the `ingot` and Piri databases and empties the apps'
-data directories; the next deploy recreates the databases empty. It keeps the node's identity: OpenBao and its
+data directories; `provision-apps.sh` recreates the databases empty. It keeps the node's identity: OpenBao and its
 unseal token, every key and wallet, and the hilt proof. The node is reset first, and the apps stay
 stopped until central has been reset too:
 
@@ -1713,13 +1713,26 @@ scripts/host/reset-apps.sh
 It shows what it will stop, drop and empty, and asks you to type `reset-<stage>`; `--yes` skips the
 question. It refuses any other stage, production included; the paragraph below covers
 production. It disables `filone-reconcile.timer` before it stops the apps,
-because a reconcile pass starts any app container that is not running. Once central is reset, start
-the apps with `provision-apps.sh`, not `deploy-apps.sh`: each Piri's data directory is empty, so
-each creates a new proof set, which only `provision-apps.sh` allows, and needs onboarding again. It
-is safe to rerun and skips the secrets OpenBao already holds. `systemctl enable --now
-filone-reconcile.timer` then turns reconcile back on. infra-central's
-[app reset guide](https://github.com/fil-forge/infra-central/blob/main/docs/reset-apps.md) has the
-full order, and the on-chain cost of leaving the old proof sets behind.
+because a reconcile pass starts any app container that is not running. Once central is reset,
+bring the apps back:
+
+```sh
+scripts/host/keygen.sh
+scripts/host/onboarding-request.sh
+# central runs the make onboard-appliance commands it prints
+scripts/host/provision-apps.sh
+systemctl enable --now filone-reconcile.timer
+```
+
+`keygen.sh` keeps every key and wallet; it reissues a Piri's delegation to sprue only when
+`SPRUE_DID`, the delegated commands or the issuer changed, and the onboarding request carries
+that delegation. Each Piri needs onboarding again before it starts: until then the registrar
+refuses its `piri init`, the container restarts and `provision-apps.sh` stops with
+`deploy-apps.sh failed`. Start the apps with `provision-apps.sh`, not `deploy-apps.sh`: each Piri's
+data directory is empty, so each creates a new proof set, which only `provision-apps.sh` allows.
+It is safe to rerun and skips the secrets OpenBao already holds. infra-central's
+[app reset guide](https://github.com/fil-forge/infra-central/blob/main/docs/reset-apps.md) covers
+central's side, and the on-chain cost of leaving the old proof sets behind.
 
 **Reset the apps on production.** Only for a production stage that holds nothing worth keeping,
 and only alongside the same reset of central's production stage, which infra-central's app reset
@@ -1730,12 +1743,78 @@ scripts/host/reset-apps.sh --production
 ```
 
 It always asks you to type `reset-prod`; `--yes` is refused. The apps start again with
-`provision-apps.sh`, as on staging. Two things on this node are outside
+the same steps as on staging. Two things on this node are outside
 what it wipes. Ingot's catalog log has a dataset of its own, `ingot/segments`, which the reset does
 not empty: it stops before changing anything when that dataset holds data. Piri's blobs and IPNI
 adverts are in the site's object storage, under the path `PIRI_S3_PATH` names, and stay there.
 Check that folder is empty first, and clear it by hand if it is not, taking care to stay inside it:
 the bucket is shared with other data.
+
+**Change the payee of a node's Piris.** Each Piri is registered in the ServiceProviderRegistry as a
+provider with two addresses: the worker, which is the Piri's owner wallet, and the payee, which
+Filecoin Pay settles its earnings to. Piri sends `PAYEE_ADDRESS` only when it registers, and a reset
+keeps the registration, so changing `PAYEE_ADDRESS` alone changes nothing. Only the current payee
+can remove a provider. Once a provider is removed, the next `provision-apps.sh` registers it again
+under a new provider ID, with the payee from `node.env`. The registry's owner can instead move a
+payee with `changePayee`. Do this only as part of a reset of the node's apps (above), because the
+old proof sets belong to the old provider.
+
+1. Reset the node and central as above, and leave the apps stopped.
+2. Merge the new `PAYEE_ADDRESS` into `nodes/<node>/node.env` and update the node's checkout.
+3. On the node as root, run `bash` first: root's shell is fish, which rejects the variable and
+   function syntax below. Then list each Piri's provider:
+
+   ```sh
+   . /etc/fil-one/node.conf
+   set -a; . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/node.env"; set +a
+   rpc=https://api.calibration.node.glif.io/rpc/v1
+   piri_bao() {
+     BAO_TOKEN="$(cat /etc/fil-one/bao-token)" docker exec -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN \
+       filone-openbao bao kv get -mount=filone -field="$2" "$1"
+   }
+   piris=$(docker compose --project-directory "$FILONE_CHECKOUT/nodes/$FILONE_NODE/apps" \
+     config --no-interpolate --services | grep -E '^piri-[0-9]+$' | sort -V)
+
+   for piri in $piris; do
+     address="$(piri_bao "$piri" owner_wallet_address)"
+     echo "$piri $address"
+     cast call "$SERVICE_PROVIDER_REGISTRY_ADDRESS" \
+       'getProviderByAddress(address)((uint256,(address,address,string,string,bool)))' \
+       "$address" --rpc-url "$rpc"
+     cast balance --ether "$address" --rpc-url "$rpc"
+   done
+   ```
+
+   Each provider shows its ID, its worker, its payee, its name and description, and `true` for
+   active. Each wallet needs at least 6 tFIL: registering again costs 5, which is not refunded, and
+   the gas comes from the same wallet.
+4. Remove the providers, from their current payee:
+   - **The payee is the Piri's own owner wallet** (it registered without `PAYEE_ADDRESS`): send
+     `removeProvider()` from each wallet, in the same `bash` session:
+
+     ```sh
+     for piri in $piris; do
+       cast send --private-key "0x$(piri_bao "$piri" owner_wallet_key)" \
+         "$SERVICE_PROVIDER_REGISTRY_ADDRESS" 'removeProvider()' --rpc-url "$rpc"
+     done
+     ```
+
+     `cast` takes a raw key only as `--private-key`; it ignores an `ETH_PRIVATE_KEY` variable. The
+     key stays out of the terminal and the shell history, which records the `$(...)` unexpanded,
+     but it is in `cast`'s command line while `cast` runs, a few seconds per Piri, where any user on
+     the node can read it with `ps`. Run it only on a node without other interactive users.
+
+   - **The payee is a Safe multisig:** its signers send one Safe transaction, built in the
+     Transaction Builder at https://safe.filecoin.io/, that calls
+     `removeProvider(uint256 providerId, bytes signature)` on `SERVICE_PROVIDER_REGISTRY_ADDRESS`
+     once per provider, with the IDs from step 3 and `0x` as the signature.
+     `removeProvider()` without arguments does not work here: it looks the provider up by the
+     caller's address, which only finds it when the worker calls, and requires that caller to be
+     the payee too.
+
+   Run the loop from step 3 again: each provider now shows `false` for active.
+5. Start the apps with `provision-apps.sh` and turn reconcile back on, as the reset describes.
+   Each Piri registers as a new provider with the new payee.
 
 **Move Ingot's data directory on staging.** A one-off for the change that moved it from the ZFS pool
 to `/var/lib/fil-one/ingot` on the root SSD. The directory holds the catalog log under `segments`
@@ -2303,31 +2382,47 @@ gives up on a batch, and its blobs wait until it is freed.
      warm storage contract is used up (`OperatorLockupAllowanceExceeded(allowed, attemptedUsage)` in
      Filecoin Pay). It hits every Piri on the node at once, because they share one payer. Each
      AddRoots fee is deducted from the allowance as well as from the payer's funds, so the
-     allowance drains with use even when the payer holds plenty of USDFC. Read the approval from
-     an infra-nodes checkout on any machine with `cast`, setting `node` to the node's directory
-     under `nodes/`, for example `staging/eu-central-3`:
+     allowance drains with use even when the payer holds plenty of the token. Filecoin Pay keeps
+     a separate allowance for each token. A node is paid in the token at `PAYMENT_TOKEN_ADDRESS` in
+     its `node.env`: USDFC on prod, and on staging FFTT, a 6-decimal test token that stands in for
+     axlUSDC on calibration. Read the approval from an infra-nodes checkout on any machine with
+     `cast`, setting `node` to the node's directory under `nodes/`, for example
+     `staging/eu-central-3`:
 
      ```sh
      node=staging/eu-central-3
      set -a; . "nodes/${node:?}/node.env"; set +a
+     token="$PAYMENT_TOKEN_ADDRESS"
      cast call "$FILECOIN_PAY_ADDRESS" \
        "operatorApprovals(address,address,address)(bool,uint256,uint256,uint256,uint256,uint256)" \
-       "$USDFC_TOKEN_ADDRESS" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
+       "${token:?}" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
        --rpc-url https://api.calibration.node.glif.io/rpc/v1
      ```
 
-     The third and fifth values are the lockup allowance and its usage, in USDFC with 18
-     decimals. An AddRoots that tops up a data set's reserve adds about 0.5 USDFC of usage, so
-     allow at least 0.5 per Piri above the usage, plus room for fees. The payer wallet lives in
-     infra-central: ask whoever runs it to raise the allowance there, with the node's stage in
-     `STAGE` (`staging` for `staging/eu-central-3`):
+     The third and fifth values are the lockup allowance and its usage, in the token's smallest
+     unit: USDFC has 18 decimals and FFTT 6. Under USDFC, an AddRoots that tops up a data
+     set's reserve adds about 0.5 USDFC of usage, so allow at least 0.5 per Piri above the
+     usage, plus room for fees. Under storage terms the top-up follows the storage terms' price.
+     Who raises the allowance depends on the node's payer:
 
-     ```sh
-     make fund-payer STAGE=staging FUND_ARGS="--lockup-allowance <USDFC>"
-     ```
+     - **prod/us-east-2:** the payer wallet lives in infra-central. Ask whoever runs it to raise
+       the allowance there:
 
-     Its dry run must name this node's `PAYER_ADDRESS`, or `STAGE` names the wrong stage. Without
-     `--lockup-allowance` it sets the allowance to 3 USDFC, which may be lower than the usage. Once the new allowance shows in the call above, go to step 5.
+       ```sh
+       make fund-payer STAGE=prod FUND_ARGS="--lockup-allowance <amount>"
+       ```
+
+       The amount is in whole tokens. Its dry run must name this node's `PAYER_ADDRESS`, or
+       `STAGE` names the wrong stage. Without `--lockup-allowance` it sets the allowance to 3
+       tokens, which may be lower than the usage.
+     - **staging/eu-central-3:** the payer is a Safe multisig, managed through
+       https://safe.filecoin.io/. Ask its signers for a Safe transaction that calls
+       `setOperatorApproval(token, operator, approved, rateAllowance, lockupAllowance,
+       maxLockupPeriod)` on `FILECOIN_PAY_ADDRESS`, with `token` and `operator` as in the call
+       above, `approved` true, the new lockup allowance in base units (FFTT has 6 decimals), and
+       the second and sixth values of the call above unchanged.
+
+     Once the new allowance shows in the call above, go to step 5.
    - **It holds FIL and the error is something else:** record the last AddRoots error from step 2
      on the incident and post it in `#filone-eng` on Slack. Go to step 5 once the error is
      understood and fixed, or straight away if the logs showed no error, since the batch may have
