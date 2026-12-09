@@ -154,6 +154,13 @@ again_after() {
   last="$(grep -nxE "$2" "$STUB_STATE/calls" | tail -n 1 | cut -d: -f1)"
   [ -n "$first" ] && [ -n "$last" ] && [ "$first" -lt "$last" ]
 }
+# last_before <first> <second>: the last first call is recorded before the last second.
+last_before() {
+  local first second
+  first="$(grep -nxE "$1" "$STUB_STATE/calls" | tail -n 1 | cut -d: -f1)"
+  second="$(grep -nxE "$2" "$STUB_STATE/calls" | tail -n 1 | cut -d: -f1)"
+  [ -n "$first" ] && [ -n "$second" ] && [ "$first" -lt "$second" ]
+}
 not_called() { ! called "$1"; }
 said() { grep -qF -- "$1" "$STUB_STATE/output"; }
 
@@ -210,6 +217,8 @@ check "recreates Postgres behind the gate" called "gate piri-0"
 check "recreates Postgres" called "up -d --force-recreate postgres"
 check "renders WAL-G's config again once the apps are back" \
   again_after "start apps" "refresh walg config"
+check "renders it before it syncs the base backups, which read it" \
+  last_before "refresh walg config" "sync postgres backups"
 check "succeeds" test "$status" -eq 0
 
 echo

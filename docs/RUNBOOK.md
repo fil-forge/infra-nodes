@@ -2130,21 +2130,23 @@ and hold these until step 7 passes:
    `docs/observability.md`. Since step 5 it has let every platform deploy on staging through, and it
    never runs on prod. Until this step, a revert of the change is the way back, as below.
 
-To go back to the Alpine cluster before step 8: before step 1, the guard has kept the Alpine
-cluster serving, so a revert needs nothing else but the archive setting below. From step 1 on, the
-apps must hold no state when the revert lands, because the revert removes the guard too. Before step
-6 has started them they hold none. Once it has, reset them again first, as in steps 1 and 2, which
-also turns the timer off. If the change that archives staging's WAL has merged
-([its decision record](decisions/2026-12-postgres-wal-archive.md)), whether or not staging has
-archived anything yet, the revert also sets staging's `platform/versions.env` to
+To go back to the Alpine cluster before step 8, revert the change. If the change that archives
+staging's WAL has merged ([its decision record](decisions/2026-12-postgres-wal-archive.md)), whether
+or not staging has archived anything yet, the revert also sets staging's `platform/versions.env` to
 `POSTGRES_ARCHIVE_MODE=off` and `POSTGRES_ARCHIVE_TIMEOUT=0`, where it conflicts with that change's
 lines anyway; or revert that change first. The Alpine cluster cannot run WAL-G's glibc build, so
 with archiving on every segment would fail and `pg_wal` would grow on the host's root filesystem.
-Then merge the revert; with the timer off, nothing brings it to the host by itself. Bring the host's checkout to it with the two `git` commands of step 4 and run
-`sudo scripts/host/deploy-platform.sh`: the Alpine cluster comes back with its roles and no app
-databases. Delete the cluster step 5 created, so that the change, merged again later, starts from
-an empty directory, with `sudo rm -rf /var/lib/fil-one/postgresql/18`. Reset central as in step 2
-if that has not run yet, then bring the apps back as in steps 6 and 7.
+
+Before step 1 nothing else is needed: the guard has kept the Alpine cluster serving, and reconcile
+deploys the revert like any other merge. From step 1 on, the apps must hold no state when the revert
+lands, because the revert removes the guard too. Before step 6 has started them they hold none. Once
+it has, reset them again first, as in steps 1 and 2, which also turns the timer off. Then merge the
+revert; with the timer off, nothing brings it to the host by itself. Bring the host's checkout to it
+with the two `git` commands of step 4 and run `sudo scripts/host/deploy-platform.sh`: the Alpine
+cluster comes back with its roles and no app databases. Delete the cluster step 5 created, so that
+the change, merged again later, starts from an empty directory, with
+`sudo rm -rf /var/lib/fil-one/postgresql/18`. Reset central as in step 2 if that has not run yet,
+then bring the apps back as in steps 6 and 7.
 
 ## Re-onboarding after identity loss
 
