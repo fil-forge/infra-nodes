@@ -173,12 +173,19 @@ services:
   # neither starts it nor waits for it. docs/runbook/set-up-import-service.md
   # has the provisioning steps.
   #
-  # It terminates its own mutual TLS, because the client certificate's common
-  # name is the key of its allow-list and of every record it writes, so Caddy
-  # stays out of its path. Its port is published on IPv4 alone, and the host
-  # firewall in front of it is scripts/host/import-firewall.sh, since UFW does not
-  # filter a port Docker publishes. Boxes upload their packs to Ingot through
-  # Caddy, as any S3 client does.
+  # With IMPORT_SERVICE_WORKERS empty in node.env, it is one process that
+  # terminates its own mutual TLS, because the client certificate's common
+  # name is the key of its allow-list and of every record it writes, so the
+  # platform's Caddy stays out of its path. Its port is published on IPv4
+  # alone, and the host firewall in front of it is
+  # scripts/host/import-firewall.sh, since UFW does not filter a port Docker
+  # publishes. Boxes upload their packs to Ingot through Caddy, as any S3
+  # client does.
+  #
+  # With IMPORT_SERVICE_WORKERS set, deploy-import.sh adds import-workers.yml
+  # beside this file: the service runs that many worker processes on Unix
+  # sockets and publishes nothing, and import-proxy, below, takes its port,
+  # its address and the mutual TLS.
   #
   # On the filone network rather than the host's. The service refuses to listen
   # on the wildcard address, so it is given a fixed address there, which
@@ -208,7 +215,8 @@ services:
       # Imports that run at once (the image's default is 4). The capture boxes'
       # workers queued for those four slots, and each import reads its packs
       # back from Ingot, so four imports held the whole pass to about 0.5 GB/s.
-      IST1_IMPORT_THREADS: "16"
+      # With several workers, each runs this many.
+      IST1_IMPORT_THREADS: ${IMPORT_SERVICE_THREADS:-16}
       PGPASSFILE: /run/import/pgpass
       # The ledger's DSN asks for verify-full, and libpq checks the database's
       # certificate against the RDS roots for this region, which no system
@@ -262,6 +270,76 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    restart: unless-stopped
+    networks:
+      filone:
+        ipv4_address: ${IMPORT_SERVICE_CONTAINER_ADDRESS:-}
+
+  # The import service's own proxy, when the service runs as workers
+  # (IMPORT_SERVICE_WORKERS in node.env). In the import-workers profile, which
+  # nothing activates, so it runs only when deploy-import.sh adds
+  # import-workers.yml, which clears the profile. The profile also keeps it out
+  # of deploy-apps.sh's services, while still counting it as a service of the
+  # project, so that deploy's --remove-orphans leaves it alone.
+  #
+  # A Caddy of its own, separate from the platform's, with the service's
+  # certificate, key and client CA. It terminates the mutual TLS, sends the
+  # verified client certificate to a worker in a header it overwrites, and
+  # keeps every request for one account on one worker, and each box's events
+  # on one worker, since a worker holds its imports' states in memory.
+  # config/import-proxy/Caddyfile has the rules. It publishes the service's
+  # port and listens on 8443 at the service's fixed address, so
+  # import-firewall.sh filters it unchanged.
+  import-proxy:
+    image: ${IMPORT_PROXY_IMAGE}
+    container_name: filone-import-proxy
+    profiles: [import-workers]
+    # The service's user, so it can read the files deploy-import.sh renders
+    # for the service and reach the workers' sockets.
+    user: "10001:10001"
+    read_only: true
+    # Caddy's storage and autosaved config. It obtains no certificate, so
+    # nothing there outlives the container.
+    tmpfs:
+      - /data:mode=0700,uid=10001,gid=10001
+      - /config:mode=0700,uid=10001,gid=10001
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "0.0.0.0:${IMPORT_SERVICE_PORT}:8443"
+    environment:
+      # Rendered by deploy-import.sh from the worker count, and from the name
+      # in the service's certificate.
+      IMPORT_PROXY_UPSTREAMS: ${IMPORT_PROXY_UPSTREAMS:-}
+      IMPORT_PROXY_DEFAULT_SNI: ${IMPORT_PROXY_DEFAULT_SNI:-}
+    volumes:
+      - ./config/import-proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: /run/fil-one/secrets/import-service
+        target: /run/import
+        read_only: true
+        bind:
+          create_host_path: false
+      # The workers' sockets, a directory deploy-import.sh creates on the
+      # host's /run for the service's user.
+      - type: bind
+        source: /run/fil-one/import-sockets
+        target: /run/import-sockets
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      import-service:
+        condition: service_healthy
+    # As the platform's Caddy: its admin endpoint answers. The service's own
+    # healthcheck says whether every worker does.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:2019/config/"]
+      start_interval: 2s
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
     networks:
       filone:

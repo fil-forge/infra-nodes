@@ -507,6 +507,18 @@ imports.
 [Set up the import service](runbook/set-up-import-service.md) covers its settings, deploy and
 checks.
 
+With `IMPORT_SERVICE_WORKERS` set, the service runs as workers behind `import-proxy`, which ships
+its logs and container metrics the same way, and the container alert covers it too. The service's
+logs prefix each worker's lines with `worker-<i>`, and its supervisor logs a worker that exits and
+is restarted:
+
+```logql
+{service_name="appliance-prod-us-east-2-import-service"} |= "supervisor worker-"
+```
+
+Each worker pushes its own OTLP series, told apart by `service.instance.id`, which arrives as the
+`instance` label, so a query of the service's totals sums over it, as the ones below do.
+
 The service also pushes its own metrics over OTLP to the node's Alloy, every minute, at the
 `OTEL_EXPORTER_OTLP_ENDPOINT` prod/us-east-2's `apps/compose.yml` sets. Compose names it
 `import-service` in the `forge` namespace, so the series arrive under `job="forge/import-service"`

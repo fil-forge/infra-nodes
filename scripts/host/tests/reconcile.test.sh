@@ -56,12 +56,17 @@ echo "docker $*" >>"$STUB_STATE/calls"
 [ "$1" != stop ] || [ ! -e "$STUB_STATE/docker-stop-fails" ] || exit 1
 # A file docker-no-container makes Docker say no container exists, and
 # docker-not-answering makes it fail as a daemon it cannot reach does. The
-# import service's container exists only with a file import-container.
+# import service's container exists only with a file import-container, and its
+# proxy's only with a file import-proxy-container.
 if [ "$1" = inspect ]; then
   [ ! -e "$STUB_STATE/docker-no-container" ] || { echo "Error: No such container: ${*: -1}" >&2; exit 1; }
   [ ! -e "$STUB_STATE/docker-not-answering" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
   if [ "${*: -1}" = filone-import-service ] && [ ! -e "$STUB_STATE/import-container" ]; then
     echo "Error: No such container: filone-import-service" >&2
+    exit 1
+  fi
+  if [ "${*: -1}" = filone-import-proxy ] && [ ! -e "$STUB_STATE/import-proxy-container" ]; then
+    echo "Error: No such container: filone-import-proxy" >&2
     exit 1
   fi
 fi
@@ -372,6 +377,32 @@ check "runs the service's deploy, which loads the table and starts it" deployed 
 check "stops nothing" not_stopped
 show_output_on_failure "$before"
 
+# With IMPORT_SERVICE_WORKERS set, the proxy publishes the port.
+new_case "deployed, the import service runs behind its proxy, its firewall fails with no table"
+deployed_at_head
+touch "$ROOT/mnt/fil-one/control/state/apps-import-service.sha256" "$STUB_STATE/fail-import-firewall.sh"
+touch "$STUB_STATE/import-container" "$STUB_STATE/import-proxy-container"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "stops the proxy" stopped filone-import-proxy
+check "stops the service" stopped filone-import-service
+check "stops the proxy first" test "$(grep -m1 '^docker stop' "$STUB_STATE/calls")" = "docker stop filone-import-proxy"
+check "leaves a retry for the next pass" test -e "$ROOT/mnt/fil-one/control/state/import-retry"
+show_output_on_failure "$before"
+
+new_case "deployed, the import service's proxy cannot be stopped"
+deployed_at_head
+touch "$ROOT/mnt/fil-one/control/state/apps-import-service.sha256" \
+  "$STUB_STATE/fail-import-firewall.sh" "$STUB_STATE/docker-stop-fails"
+touch "$STUB_STATE/import-container" "$STUB_STATE/import-proxy-container"
+before=$failures
+run_reconcile
+check "exits non-zero" failed
+check "says why" said "could not stop filone-import-proxy"
+check "does not stamp the reconcile pass" eval '! stamped reconcile'
+show_output_on_failure "$before"
+
 # A deploy that rendered a changed file forgot the hash, then failed before it
 # recreated the service, so the old container still runs with no hash.
 new_case "deployed, an old import service container left without the recorded hash"
@@ -438,7 +469,7 @@ touch "$ROOT/mnt/fil-one/control/state/apps-import-service.sha256" \
 before=$failures
 run_reconcile
 check "exits non-zero" failed
-check "says why" said "could not ask Docker whether filone-import-service exists"
+check "says why, of the proxy it asks about first" said "could not ask Docker whether filone-import-proxy exists"
 check "does not stamp the reconcile pass" eval '! stamped reconcile'
 show_output_on_failure "$before"
 

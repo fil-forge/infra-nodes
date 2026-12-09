@@ -62,6 +62,10 @@ check-script-tests:
 # compose file expects and no env file supplies — which on a node shows up as a
 # service starting with an empty password.
 #
+# A node's apps/import-workers.yml, which deploy-import.sh adds when
+# IMPORT_SERVICE_WORKERS is set, is checked merged over its compose.yml too,
+# here and in check-bind-mounts.
+#
 # The loop finds nodes by their node.env rather than by a fixed glob depth, so
 # a node may sit directly at nodes/<stage> or one level deeper, as
 # nodes/staging/eu-central-3 does.
@@ -89,6 +93,16 @@ check-compose:
 	      --env-file "$$secrets" \
 	      config >/dev/null; \
 	  done; \
+	  workers="$${node}apps/import-workers.yml"; \
+	  [ -f "$$workers" ] || continue; \
+	  echo "==> $${node}apps with $${workers##*/}"; \
+	  IMPORT_SERVICE_WORKERS=2 docker compose \
+	    --project-directory "$${node}apps" \
+	    -f "$${node}apps/compose.yml" -f "$$workers" \
+	    --env-file "$${node}node.env" \
+	    --env-file "$${node}apps/versions.env" \
+	    --env-file "$$secrets" \
+	    config >/dev/null; \
 	done
 
 # No appliance data bind may let Docker run on an unmounted volume;
@@ -105,4 +119,10 @@ check-bind-mounts:
 	    docker compose --project-directory "$${node}$${project}" \
 	      config --no-interpolate --format json | scripts/ci/check-bind-mounts.sh; \
 	  done; \
+	  workers="$${node}apps/import-workers.yml"; \
+	  [ -f "$$workers" ] || continue; \
+	  echo "==> $${node}apps with $${workers##*/}"; \
+	  docker compose --project-directory "$${node}apps" \
+	    -f "$${node}apps/compose.yml" -f "$$workers" \
+	    config --no-interpolate --format json | scripts/ci/check-bind-mounts.sh; \
 	done

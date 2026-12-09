@@ -605,6 +605,7 @@ if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
   import_case "the apps deploy's services"
   core="$(FILONE_NODE_DIR="$CASE/node" FILONE_NODE=prod/us-east-2 apps_core_services)"
   check "leave the import service out" lacks_line import-service "$core"
+  check "leave its proxy out" lacks_line import-proxy "$core"
   check "keep Ingot" has_line ingot "$core"
   check "keep the Piri" has_line piri-0 "$core"
 else
@@ -621,6 +622,37 @@ check "is the last usable address of a /30" \
 check "refuses a network with no room" eval '! import_service_address 192.0.2.0/31 2>/dev/null'
 check "refuses an IPv6 network" eval '! import_service_address 2001:db8::/64 2>/dev/null'
 check "refuses something that is no network" eval '! import_service_address filone 2>/dev/null'
+
+new_case "the import service's worker count"
+check "is nothing when empty" test -z "$(import_service_workers '')"
+for count in 1 8 64; do
+  check "is $count" test "$(import_service_workers "$count")" = "$count"
+done
+for count in 0 65 08 -1 ' 2' 2x many; do
+  check "refuses '$count'" eval "! import_service_workers '$count' >/dev/null"
+done
+
+new_case "the import proxy's upstreams"
+check "names one socket per worker, worker 0 first" \
+  test "$(import_proxy_upstreams 3 /run/import-sockets)" = \
+  "unix//run/import-sockets/worker-0.sock unix//run/import-sockets/worker-1.sock unix//run/import-sockets/worker-2.sock"
+check "names one for one worker" \
+  test "$(import_proxy_upstreams 1 /run/s)" = "unix//run/s/worker-0.sock"
+
+# Self-signed certificates with documentation names and addresses.
+new_case "the name the import proxy serves its certificate under"
+cert() { # cert <file> [openssl req args...]
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+    -keyout "$CASE/key.pem" -out "$1" -subj /CN=import "${@:2}" 2>/dev/null
+}
+"$REAL_MKDIR" -p "$CASE"
+cert "$CASE/ip.pem" -addext subjectAltName=IP:192.0.2.10,DNS:import.example
+cert "$CASE/dns.pem" -addext subjectAltName=DNS:import.example,IP:192.0.2.10
+cert "$CASE/none.pem"
+check "is the first name, an address" test "$(import_cert_name "$CASE/ip.pem")" = 192.0.2.10
+check "is the first name, a DNS name" test "$(import_cert_name "$CASE/dns.pem")" = import.example
+check "fails with no alternative name" eval "! import_cert_name '$CASE/none.pem' >/dev/null"
+check "fails with no certificate" eval "! import_cert_name '$CASE/missing.pem' >/dev/null 2>&1"
 
 new_case "the ledger's password file line"
 check "matches any host, port, database and user" \

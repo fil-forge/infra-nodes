@@ -17,9 +17,11 @@ central's VPC, and it reads packs back from Ingot.
 How it is wired:
 
 - **Its own mutual TLS.** The client certificate's common name is the key of its allow-list and of
-  every record it writes, so it terminates TLS itself and Caddy stays out of its path. Its port is
-  published on IPv4 alone, on `IMPORT_SERVICE_PORT` (8080, the port the provider's firewall passes
-  from the clients), which Docker translates to 8443, the port it listens on in its container.
+  every record it writes, so it terminates TLS itself and the platform's Caddy stays out of its
+  path. Its port is published on IPv4 alone, on `IMPORT_SERVICE_PORT` (8080, the port the
+  provider's firewall passes from the clients), which Docker translates to 8443, the port it
+  listens on in its container. With `IMPORT_SERVICE_WORKERS` set, a proxy of its own takes the
+  TLS, the port and the address ([Running several workers](#running-several-workers)).
 - **No second port for Ingot.** Caddy already publishes Ingot on 443 at every host address, under
   `INGOT_HOSTNAME` with a certificate it obtains itself, and nothing on the host filters that
   port. Clients upload their packs there like any S3 client, path-style.
@@ -50,6 +52,9 @@ Its settings:
 | `IMPORT_SERVICE_LEASE_HOLDER` | `node.env` | the site's name in its serving leases |
 | `IMPORT_SERVICE_S3_BUCKET`, `IMPORT_SERVICE_S3_PREFIX` | `node.env` | the Ingot bucket the clients upload packs to, and its key prefix if any |
 | `IMPORT_SERVICE_RECOVERY_PUBLIC_KEY` | `node.env` | the estate recovery public key, hex |
+| `IMPORT_SERVICE_WORKERS` | `node.env` | empty for one process, or 1 to 64 workers behind the proxy ([Running several workers](#running-several-workers)) |
+| `IMPORT_SERVICE_THREADS` | `node.env` | imports each process runs at once, 16 by default |
+| `IMPORT_PROXY_IMAGE` | `apps/versions.env` | the proxy's Caddy, the same pin as the platform's |
 | the client addresses | `/etc/fil-one/import-clients` on the host | the source IPv4 addresses or networks of the clients, one per line |
 
 Its secrets, in the node's OpenBao at `filone/import-service`:
@@ -147,17 +152,65 @@ refusal is the healthy answer. A client with a certificate the CA signed, whose 
 `IMPORT_SERVICE_ALLOWED_CLIENTS` and whose address is on the list, then reaches it at
 `https://<host's public address>:<IMPORT_SERVICE_PORT>`.
 
+## Running several workers
+
+One process imports one round at a time per thread, on one CPU's worth of Python. With
+`IMPORT_SERVICE_WORKERS` set to a number, `deploy-import.sh` adds `apps/import-workers.yml` to the
+compose file, and the service runs that many worker processes instead:
+
+- **The workers** listen on Unix sockets in `/run/fil-one/import-sockets`, which the deploy creates
+  for the service's user and which only the service and the proxy mount. The service publishes no
+  port and gives up its fixed address. Each worker runs `IMPORT_SERVICE_THREADS` imports at once
+  and opens its own ledger connections, up to workers × (threads + 10) in all.
+- **The proxy**, `import-proxy`, is a Caddy of its own
+  (`apps/config/import-proxy/Caddyfile`), not the platform's. It takes the published port and the
+  fixed address, listens on 8443, and terminates the mutual TLS with the service's certificate,
+  key and client CA, so `import-firewall.sh` filters it unchanged. It sends the verified client
+  certificate to the worker in `X-Ist1-Client-Cert`, overwriting any value the client sent, and a
+  worker reads that header on its socket alone. The allow-list stays in the workers.
+- **Affinity.** A worker holds its imports' states in memory and a box polls the worker that took
+  its import, so the proxy sends every request for one account to one worker, and each box's
+  events and node summaries to one worker. The key is hashed over the healthy workers, so a worker
+  that fails moves only its own accounts. The ledger keeps an account's rounds in order without
+  this: a commit locks the account and checks the head's sequence, and the serving lease belongs
+  to the site, which every worker shares.
+- **Health.** The service's container is healthy when every worker answers `GET /healthz` on its
+  socket. The proxy checks the same path every 5 seconds and takes a worker out after three misses
+  in a row, and its own container is healthy when its admin endpoint answers. The deploy starts
+  the service and waits for it before it starts the proxy.
+
+Worker mode needs an image that has it. `deploy-import.sh` asks the pinned image for its
+supervisor before it starts anything, and stops with a message when it has none, so leave
+`IMPORT_SERVICE_WORKERS` empty until `IMPORT_SERVICE_IMAGE` pins such a release. Empty, the deploy
+runs the service as one process, exactly as before, and removes a proxy an earlier deploy left.
+That is also the rollback: empty the setting and deploy. Running imports are dropped on either
+switch, and the boxes send their manifests again, as after any restart.
+
+Switching on, start with one worker, then check through the proxy, from a client:
+
+- a client whose certificate the CA signed and whose name is on the list gets its answers, and
+  one whose name is not gets 403;
+- an address off the client list is still dropped;
+- the proxy serves the service's certificate to a client that sends no server name, which is how
+  a box dials an address. The deploy gives it the first subject alternative name in the
+  certificate for that.
+
+Then raise the count. Dashboards that read the service's metrics sum over `service.instance.id`,
+one per worker.
+
 ## Take it off the node
 
 To take the service off the node, remove it from `compose.yml` and its settings from `node.env` and
 `versions.env`, and once that is deployed:
 
 ```sh
-docker rm -f filone-import-service
+docker rm -f filone-import-proxy filone-import-service
 # First, so no reconcile pass loads the table again.
-rm -f /mnt/data/fil-one/control/state/import-retry /mnt/data/fil-one/control/state/apps-import-service.sha256
+rm -f /mnt/data/fil-one/control/state/import-retry /mnt/data/fil-one/control/state/apps-import-service.sha256 \
+  /mnt/data/fil-one/control/state/apps-import-proxy.sha256
 nft delete table ip filone_import
-rm -rf /run/fil-one/secrets/import-service /run/fil-one/secrets/import-service.env /etc/fil-one/import-clients
+rm -rf /run/fil-one/secrets/import-service /run/fil-one/secrets/import-service.env /etc/fil-one/import-clients \
+  /run/fil-one/import-sockets
 ```
 
 ## Not yet run on a host
@@ -168,5 +221,6 @@ The scripts are tested only against stubs
 table as `nft` parses it, the drop on real translated traffic, the fixed address on the filone
 network, the image and its healthcheck under this compose file, the ledger over the VPN, reads from
 Ingot over the filone network, the password file, certificate files and site secret file as the
-service reads them, and the registry login and pull. No image has been released, so the service
+service reads them, the registry login and pull, and the workers behind the proxy. The proxy's
+Caddyfile has run only against stand-in workers, outside a container. No image has been released, so the service
 has never started on this node.

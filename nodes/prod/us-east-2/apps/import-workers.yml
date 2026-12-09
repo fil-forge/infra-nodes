@@ -1,0 +1,27 @@
+# The import service as IMPORT_SERVICE_WORKERS worker processes behind
+# import-proxy. deploy-import.sh adds this file to compose.yml when node.env
+# sets IMPORT_SERVICE_WORKERS, and only then; no other script reads it. It
+# needs an image with worker mode, which deploy-import.sh checks before it
+# uses it.
+#
+# The service publishes nothing and gives up its fixed address, both of which
+# import-proxy takes. Its workers listen on Unix sockets in a directory on the
+# host's /run that only the two containers mount, and read the client's
+# certificate from the header the proxy sets, on those sockets alone.
+services:
+  import-service:
+    ports: !reset []
+    environment:
+      IST1_IMPORT_SOCKET_DIR: /run/import-sockets
+      IST1_IMPORT_WORKERS: ${IMPORT_SERVICE_WORKERS:-1}
+    volumes:
+      - type: bind
+        source: /run/fil-one/import-sockets
+        target: /run/import-sockets
+        bind:
+          create_host_path: false
+    networks: !override
+      filone: {}
+
+  import-proxy:
+    profiles: !reset []

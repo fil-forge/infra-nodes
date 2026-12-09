@@ -1,0 +1,75 @@
+# The import service's proxy (import-proxy in ../../compose.yml), in front of
+# its workers when IMPORT_SERVICE_WORKERS is set. deploy-import.sh fills in
+# the two variables:
+#
+#   IMPORT_PROXY_UPSTREAMS    the workers' sockets, unix/<path> each
+#   IMPORT_PROXY_DEFAULT_SNI  the first name in the service's certificate
+{
+	admin localhost:2019
+	# The certificate is the service's own, from the files below; Caddy
+	# obtains none and redirects nothing.
+	auto_https off
+	# A box dials an address, so its handshake names no server. This serves
+	# the service's certificate to it.
+	default_sni {$IMPORT_PROXY_DEFAULT_SNI}
+	servers {
+		# HTTP/3 would need a UDP port nothing publishes.
+		protocols h1 h2
+		# With client certificates Caddy otherwise refuses, with 421, a
+		# request whose Host differs from the handshake's server name, and a
+		# box's handshake has none. The check guards sites with different
+		# client policies; this proxy serves one.
+		strict_sni_host insecure_off
+	}
+}
+
+:8443 {
+	# The mutual TLS the service terminated itself when it was one process:
+	# TLS 1.2 or later, and a client certificate the capture CA signed. The
+	# allow-list of common names stays in the workers.
+	tls /run/import/server.pem /run/import/server-key.pem {
+		protocols tls1.2
+		client_auth {
+			mode require_and_verify
+			trust_pool file /run/import/client-ca.pem
+		}
+	}
+
+	@account path_regexp account ^/accounts/([0-9]+)(/|$)
+
+	# In this order: route runs its directives as written.
+	route {
+		# The key that picks a worker, overwriting any the client sent. A
+		# worker holds its imports' states in memory, and a box polls the
+		# worker that took its import, so every request for one account goes
+		# to one worker. Everything else, a box's events and node summaries,
+		# goes by the box's certificate.
+		request_header X-Ist1-Affinity cert-{http.request.tls.client.fingerprint}
+		request_header @account X-Ist1-Affinity account-{re.account.1}
+
+		reverse_proxy {$IMPORT_PROXY_UPSTREAMS} {
+			# The verified client certificate, DER in base64, which a worker
+			# reads only on its Unix socket. Set, so it replaces any value the
+			# client sent.
+			header_up X-Ist1-Client-Cert {http.request.tls.client.certificate_der_base64}
+
+			# Hashed over the healthy workers, so a worker that fails moves
+			# only its own keys.
+			lb_policy header X-Ist1-Affinity
+
+			# A request that could not reach its worker goes to the next one
+			# for its key; Caddy retries none that reached a worker.
+			lb_try_duration 5s
+			lb_try_interval 250ms
+			fail_duration 10s
+
+			# GET /healthz answers on a worker's event loop with no ledger
+			# call. Three misses in a row take a worker out, so one busy
+			# moment does not.
+			health_uri /healthz
+			health_interval 5s
+			health_timeout 3s
+			health_fails 3
+		}
+	}
+}

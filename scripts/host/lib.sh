@@ -773,8 +773,8 @@ piri_services() {
   printf '%s\n' "$services"
 }
 
-# The apps project's services other than Bucket Intelligence's two and the
-# import service, one per line. deploy-rag.sh and deploy-import.sh deploy and
+# The apps project's services other than Bucket Intelligence's two, the
+# import service and its proxy, one per line. deploy-rag.sh and deploy-import.sh deploy and
 # wait for those on their own, so a deploy that waits on these is never failed
 # by them. Read without interpolation, as piri_services does.
 apps_core_services() {
@@ -782,7 +782,7 @@ apps_core_services() {
   services="$(docker compose --project-directory "$FILONE_NODE_DIR/apps" -p filone-apps \
     config --no-interpolate --services)" ||
     die "could not read the services in nodes/$FILONE_NODE/apps/compose.yml"
-  grep -vxE 'rag-embed|rag-engine|import-service' <<<"$services" || true
+  grep -vxE 'rag-embed|rag-engine|import-service|import-proxy' <<<"$services" || true
 }
 
 # --- The import service ----------------------------------------------------
@@ -838,6 +838,42 @@ if network.version != 4 or network.num_addresses < 4:
     sys.exit("not an IPv4 network with room for a container: %s" % network)
 print(network.broadcast_address - 1)
 ' "$1"
+}
+
+# The import service's worker count, from IMPORT_SERVICE_WORKERS in node.env.
+# Empty prints nothing: the service is one process that terminates its own
+# mutual TLS, as every image runs it. A number from 1 to 64 prints itself: the
+# service runs that many workers on Unix sockets, behind the import-proxy
+# container that terminates the TLS, which only an image with worker mode can
+# do. Anything else fails.
+import_service_workers() { # import_service_workers <value>
+  [ -n "$1" ] || return 0
+  [[ "$1" =~ ^[1-9][0-9]?$ ]] && [ "$1" -le 64 ] || return 1
+  echo "$1"
+}
+
+# The proxy's upstreams for <count> workers whose sockets are in <directory>,
+# space-separated in Caddy's unix/<path> form, worker 0 first: the names the
+# image's supervisor gives them.
+import_proxy_upstreams() { # import_proxy_upstreams <count> <directory>
+  local i upstreams=""
+  for ((i = 0; i < $1; i++)); do
+    upstreams="$upstreams${upstreams:+ }unix/$2/worker-$i.sock"
+  done
+  echo "$upstreams"
+}
+
+# The first subject alternative name of the PEM certificate at <file>, a DNS
+# name or an IP address, without its type. The proxy serves its certificate
+# under that name to a client whose handshake names no server, as a box that
+# dials an address sends. Fails on a certificate with no such name.
+import_cert_name() { # import_cert_name <file>
+  local text name
+  text="$(openssl x509 -noout -text -in "$1")" || return 1
+  name="$(awk '/X509v3 Subject Alternative Name:/ { getline; print; exit }' <<<"$text" |
+    cut -d, -f1 | sed -e 's/^ *//' -e 's/^DNS://' -e 's/^IP Address://')"
+  [ -n "$name" ] || return 1
+  echo "$name"
 }
 
 # The line of libpq's password file that gives the ledger password for any

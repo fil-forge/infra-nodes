@@ -20,6 +20,14 @@
 # its secrets from OpenBao; its image, pulled with a registry login that lives
 # only in the secrets tmpfs for the length of the pull; then the container,
 # recreated only when something it reads changed.
+#
+# IMPORT_SERVICE_WORKERS in node.env picks how it runs. Empty, the service is
+# one process that terminates its own mutual TLS and publishes the port, and
+# no import-proxy container is left. Set, the service runs that many workers
+# on Unix sockets (apps/import-workers.yml), and import-proxy in front of them
+# terminates the TLS and publishes the port. That needs an image with worker
+# mode, which this checks before it starts anything, and the service is
+# deployed and healthy before the proxy is.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -32,6 +40,12 @@ take_deploy_lock
 
 SERVICE=import-service
 CONTAINER=filone-import-service
+PROXY=import-proxy
+PROXY_CONTAINER=filone-import-proxy
+# The workers' sockets: on the host, and where both containers mount it, as
+# apps/compose.yml and apps/import-workers.yml say.
+SOCKETS_DIR=/run/fil-one/import-sockets
+CONTAINER_SOCKETS_DIR=/run/import-sockets
 # The image's user, which compose.yml runs it as. Its files on the tmpfs are
 # owned by it, since it cannot read root's.
 SERVICE_UID=10001
@@ -59,10 +73,27 @@ if [ -n "$unset_settings" ]; then
   echo "  not configured, so not started. Still a placeholder:"
   while read -r name; do echo "    $name"; done <<<"$unset_settings"
   echo "  docs/runbook/set-up-import-service.md says where each comes from."
+  import_service_remove "$PROXY_CONTAINER"
   import_service_remove "$CONTAINER"
   rm -f "$import_retry"
   exit 0
 fi
+
+workers="$(import_service_workers "${IMPORT_SERVICE_WORKERS:-}")" ||
+  die "IMPORT_SERVICE_WORKERS in nodes/$FILONE_NODE/node.env is '${IMPORT_SERVICE_WORKERS:-}'; leave it
+       empty, or set a number from 1 to 64."
+
+# The service with the file that turns it into workers, when there are any.
+# Every compose call below goes through this, so the hash, the image check and
+# the health wait see the definition that runs.
+compose_import() {
+  if [ -n "$workers" ]; then
+    compose_apps -f "$FILONE_NODE_DIR/apps/compose.yml" \
+      -f "$FILONE_NODE_DIR/apps/import-workers.yml" "$@"
+  else
+    compose_apps "$@"
+  fi
+}
 
 # Written first and removed only once the service passes its health wait, so
 # any failure on the way, a die included, leaves it for the next pass.
@@ -114,8 +145,11 @@ IMPORT_SERVICE_CONTAINER_ADDRESS="$(import_service_address "$subnet")" ||
 holders="$(docker network inspect \
   -f '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}' filone)" ||
   die "could not list the containers on the filone network"
+# The service or its proxy may hold it, whichever had the port before; the
+# deploy below hands it over.
 holder="$(awk -v address="$IMPORT_SERVICE_CONTAINER_ADDRESS" -v self="$CONTAINER" \
-  '{ split($2, a, "/") } a[1] == address && $1 != self { print $1 }' <<<"$holders")"
+  -v proxy="$PROXY_CONTAINER" \
+  '{ split($2, a, "/") } a[1] == address && $1 != self && $1 != proxy { print $1 }' <<<"$holders")"
 [ -z "$holder" ] ||
   die "$holder holds $IMPORT_SERVICE_CONTAINER_ADDRESS on the filone network, the address the
        import service listens on. Recreate $holder so Docker gives it another."
@@ -225,6 +259,19 @@ else
   echo "  pulled"
 fi
 
+if [ -n "$workers" ]; then
+  # An image from before worker mode would ignore the socket directory and
+  # fail to start without the TLS settings it no longer gets. Asked of the
+  # image itself, with no network and no mounts.
+  docker run --rm --network none --entrypoint test "$IMPORT_SERVICE_IMAGE" \
+    -f /usr/local/lib/import-service/supervisor.py ||
+    die "IMPORT_SERVICE_WORKERS is set in nodes/$FILONE_NODE/node.env, but $IMPORT_SERVICE_IMAGE
+       has no worker mode. Pin an image that has, or leave IMPORT_SERVICE_WORKERS empty."
+  # The proxy's image is public, as the platform's Caddy is.
+  compose_import pull --quiet --policy missing "$PROXY"
+  echo "  the proxy's image is present"
+fi
+
 # --- 5. Deploy --------------------------------------------------------------
 
 # Same change detection as deploy-rag.sh's: --no-recreate alone would never
@@ -233,34 +280,67 @@ echo "[5/5] The service"
 
 # As deploy-rag.sh's: start a service whose image and definition match what
 # was recorded, and recreate one that went unhealthy after it was.
-start_unchanged() {
-  local id state=""
-  id="$(compose_apps ps -aq "$SERVICE")" || die "could not list $SERVICE's container"
+start_unchanged() { # start_unchanged <service>
+  local service="$1" id state=""
+  id="$(compose_import ps -aq "$service")" || die "could not list $service's container"
   if [ -n "$id" ]; then
     state="$(docker inspect --type container \
       -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" ||
-      die "could not inspect $SERVICE's container"
+      die "could not inspect $service's container"
   fi
   if [[ "$state" == *" unhealthy" ]]; then
-    echo "  nothing changed, but it is ${state% unhealthy} and unhealthy; recreating it"
-    compose_apps up -d --force-recreate --no-deps "$SERVICE"
+    echo "  $service: nothing changed, but it is ${state% unhealthy} and unhealthy; recreating it"
+    compose_import up -d --force-recreate --no-deps "$service"
   else
-    echo "  nothing changed"
-    compose_apps up -d --no-recreate --no-deps "$SERVICE"
+    echo "  $service: nothing changed"
+    compose_import up -d --no-recreate --no-deps "$service"
   fi
 }
 
-changed="$rendered"
-mark changed image_differs compose_apps "$SERVICE"
-config_hash="$(compose_config_hash compose_apps "$SERVICE")"
-mark changed config_changed "$hash_name" "$config_hash"
-if [ "$changed" -eq 1 ]; then
-  compose_apps up -d --force-recreate --no-deps "$SERVICE"
+# Deploy one of the two, recreated when <changed> is 1 or its image or
+# definition differs from what was recorded under <hash name>, and wait for it.
+deploy_one() { # deploy_one <service> <hash name> <changed>
+  local service="$1" name="$2" changed="$3" hash
+  mark changed image_differs compose_import "$service"
+  hash="$(compose_config_hash compose_import "$service")"
+  mark changed config_changed "$name" "$hash"
+  if [ "$changed" -eq 1 ]; then
+    compose_import up -d --force-recreate --no-deps "$service"
+  else
+    start_unchanged "$service"
+  fi
+  wait_healthy compose_import 180 "$service"
+  config_hash_record "$name" "$hash"
+}
+
+if [ -n "$workers" ]; then
+  # The service first, which gives up the port and the address when it was
+  # one process, then the proxy, which takes them. The proxy reads the
+  # service's certificate files, so a render recreates it too. The socket
+  # directory is on /run, so a reboot empties it, and both containers wait
+  # for this deploy to create it again, as they wait for the secrets.
+  install -d -m 0700 -o "$SERVICE_UID" -g "$SERVICE_UID" "$SOCKETS_DIR"
+  IMPORT_PROXY_UPSTREAMS="$(import_proxy_upstreams "$workers" "$CONTAINER_SOCKETS_DIR")"
+  IMPORT_PROXY_DEFAULT_SNI="$(import_cert_name "$SERVICE_SECRETS/server.pem")" ||
+    die "the certificate in $FILONE_BAO_MOUNT/$BAO_PATH#tls_cert names no subject alternative
+       name for the proxy to serve it under."
+  export IMPORT_PROXY_UPSTREAMS IMPORT_PROXY_DEFAULT_SNI
+  echo "  $workers worker(s) behind $PROXY"
+  # A render forgets the service's hash alone. Its absence here means some
+  # run rendered a file and has not deployed it yet, so the proxy forgets its
+  # hash too, before the service's is recorded again.
+  if [ ! -e "$FILONE_STATE_DIR/$hash_name.sha256" ]; then
+    rm -f "$FILONE_STATE_DIR/apps-$PROXY.sha256" ||
+      die "could not forget the recorded hash $FILONE_STATE_DIR/apps-$PROXY.sha256"
+  fi
+  deploy_one "$SERVICE" "$hash_name" "$rendered"
+  deploy_one "$PROXY" "apps-$PROXY" "$rendered"
 else
-  start_unchanged
+  # The proxy, when it ran before, holds the port and the address.
+  import_service_remove "$PROXY_CONTAINER"
+  rm -f "$FILONE_STATE_DIR/apps-$PROXY.sha256"
+  deploy_one "$SERVICE" "$hash_name" "$rendered"
 fi
-wait_healthy compose_apps 180 "$SERVICE"
-config_hash_record "$hash_name" "$config_hash"
 
 rm -f "$import_retry"
 echo "=== import service deploy complete ==="
