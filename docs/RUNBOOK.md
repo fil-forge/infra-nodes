@@ -1737,6 +1737,67 @@ adverts are in the site's object storage, under the path `PIRI_S3_PATH` names, a
 Check that folder is empty first, and clear it by hand if it is not, taking care to stay inside it:
 the bucket is shared with other data.
 
+**Change the payee of a node's Piris.** Each Piri is registered in the ServiceProviderRegistry as a
+provider with two addresses: the worker, which is the Piri's owner wallet, and the payee, which
+Filecoin Pay settles its earnings to. Piri sends `PAYEE_ADDRESS` only when it registers, and a reset
+keeps the registration, so changing `PAYEE_ADDRESS` alone changes nothing. Only the current payee
+can remove a provider. Once a provider is removed, the next `provision-apps.sh` registers it again
+under a new provider ID, with the payee from `node.env`. The registry's owner can instead move a
+payee with `changePayee`. Do this only as part of a reset of the node's apps (above), because the
+old proof sets belong to the old provider.
+
+1. Reset the node and central as above, and leave the apps stopped.
+2. Merge the new `PAYEE_ADDRESS` into `nodes/<node>/node.env` and update the node's checkout.
+3. On the node as root, list each Piri's provider:
+
+   ```sh
+   . /etc/fil-one/node.conf
+   set -a; . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/node.env"; set +a
+   rpc=https://api.calibration.node.glif.io/rpc/v1
+   piri_bao() {
+     BAO_TOKEN="$(cat /etc/fil-one/bao-token)" docker exec -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN \
+       filone-openbao bao kv get -mount=filone -field="$2" "$1"
+   }
+   piris=$(docker compose --project-directory "$FILONE_CHECKOUT/nodes/$FILONE_NODE/apps" \
+     config --no-interpolate --services | grep -E '^piri-[0-9]+$' | sort -V)
+
+   for piri in $piris; do
+     address="$(piri_bao "$piri" owner_wallet_address)"
+     echo "$piri $address"
+     cast call "$SERVICE_PROVIDER_REGISTRY_ADDRESS" \
+       'getProviderByAddress(address)((uint256,(address,address,string,string,bool)))' \
+       "$address" --rpc-url "$rpc"
+     cast balance --ether "$address" --rpc-url "$rpc"
+   done
+   ```
+
+   Each provider shows its ID, its worker, its payee, its name and description, and `true` for
+   active. Each wallet needs at least 6 tFIL: registering again costs 5, which is not refunded, and
+   the gas comes from the same wallet.
+4. Remove the providers, from their current payee:
+   - **The payee is the Piri's own owner wallet** (it registered without `PAYEE_ADDRESS`): send
+     `removeProvider()` from each wallet. `cast` reads the key from `ETH_PRIVATE_KEY`, so it stays
+     out of the terminal and the process list:
+
+     ```sh
+     for piri in $piris; do
+       ETH_PRIVATE_KEY="0x$(piri_bao "$piri" owner_wallet_key)" \
+         cast send "$SERVICE_PROVIDER_REGISTRY_ADDRESS" 'removeProvider()' --rpc-url "$rpc"
+     done
+     ```
+
+   - **The payee is a Safe multisig:** its signers send one Safe transaction, built in the
+     Transaction Builder at https://safe.filecoin.io/, that calls
+     `removeProvider(uint256 providerId, bytes signature)` on `SERVICE_PROVIDER_REGISTRY_ADDRESS`
+     once per provider, with the IDs from step 3 and `0x` as the signature.
+     `removeProvider()` without arguments does not work here: it looks the provider up by the
+     caller's address, which only finds it when the worker calls, and requires that caller to be
+     the payee too.
+
+   Run the loop from step 3 again: each provider now shows `false` for active.
+5. Start the apps with `provision-apps.sh` and turn reconcile back on, as the reset describes.
+   Each Piri registers as a new provider with the new payee.
+
 **Move Ingot's data directory on staging.** A one-off for the change that moved it from the ZFS pool
 to `/var/lib/fil-one/ingot` on the root SSD. The directory holds the catalog log under `segments`
 and the cache, so copy them across before the new mount goes live. Before merging
