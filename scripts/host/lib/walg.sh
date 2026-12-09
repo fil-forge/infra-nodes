@@ -8,8 +8,8 @@
 # write_secret_file and sync_systemd_units, which are all defined by the time
 # any of them is called.
 #
-# Two settings turn it on, and a node with neither, staging among them, gets
-# nothing from this file: no file, no timer, no query.
+# Two settings turn it on, and a node with neither gets nothing from this
+# file: no file, no timer, no query.
 #
 #   WALG_VERSION and WALG_SHA256 in node.env  pin WAL-G; install-tools.sh
 #                                             installs it. node_has_walg.

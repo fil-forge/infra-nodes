@@ -3,11 +3,11 @@
 #
 #   scripts/host/tests/install-tools.test.sh
 #
-# Covers a node that pins no WAL-G, as staging does, which installs cast and
-# ucantool alone; a node that pins it, which installs WAL-G's build for its
-# architecture into a directory of the version's own, outside PATH; a re-run,
-# which downloads nothing; a new pin, which leaves the version before it in
-# place; and a checksum that does not match, which installs nothing.
+# Covers a node that pins no WAL-G, which installs cast and ucantool alone; a
+# node that pins it, which installs WAL-G's build for its architecture into a
+# directory of the version's own, outside PATH; a re-run, which downloads
+# nothing; a new pin, which leaves the version before it in place; and a
+# checksum that does not match, which installs nothing.
 #
 # install-tools.sh runs from a copy with /usr/local/bin and /etc/fil-one moved
 # under the case's own root, beside a lib.sh that sources the real one and
@@ -39,7 +39,6 @@ check() { # check <description> <command...>
   shift
   if "$@"; then pass "$description"; else flunk "$description"; fi
 }
-not() { ! "$@"; }
 
 # --- Stubs and fixtures ------------------------------------------------------
 
@@ -142,15 +141,13 @@ said() { grep -qF -- "$1" "$STUB_STATE/output"; }
 walg_at() { printf '%s/usr/local/lib/fil-one/wal-g/%s/wal-g\n' "$ROOT" "$1"; }
 mode() { stat -c %a "$1"; }
 
-setup "a node that pins no WAL-G, as staging" x86_64 ""
+setup "a node that pins no WAL-G" x86_64 ""
 install_tools
 check "succeeds" test "$status" -eq 0
 check "installs cast" test -x "$ROOT/usr/local/bin/cast"
 check "installs ucantool" test -x "$ROOT/usr/local/bin/ucantool"
 check "downloads no WAL-G" not_called "wal-g"
 check "creates no WAL-G directory" test ! -e "$ROOT/usr/local/lib/fil-one/wal-g"
-check "staging's node.env pins no WAL-G" \
-  not grep -q '^WALG_VERSION=' "$SCRIPTS/../../nodes/staging/eu-central-3/node.env"
 
 setup "a node that pins WAL-G" x86_64 v3.0.10
 install_tools

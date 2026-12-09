@@ -4,9 +4,10 @@
 #
 #   scripts/host/tests/walg.test.sh
 #
-# Covers a node that takes backups but pins no WAL-G, as staging does, for
-# which nothing runs at all; a node that pins it with archiving off in
-# versions.env, which renders nothing and disables the base backup timer; the
+# Covers a node that takes backups but pins no WAL-G, for which nothing runs
+# at all; a node that pins it with archiving off in versions.env, as prod does,
+# which renders nothing and disables the base backup timer; staging's
+# versions.env, which turns it on; the
 # config WAL-G gets, its archive under the cluster's system identifier, the
 # stale configs it removes and the WAL-G version it hands archive_command; the
 # optional encryption key, which starts an archive of its own, refuses
@@ -287,7 +288,7 @@ stamped() { grep -q '^postgres_basebackup_last_success_timestamp [0-9]' "$FILONE
 recorded() { test "$(cat "$(postgres_backup_record)" 2>/dev/null)" = "$1"; }
 no_metric() { ! grep -q "^$1 " "$FILONE_METRICS_DIR/postgres-archive.prom"; }
 
-setup "a node that takes backups and pins no WAL-G, as staging" "" ""
+setup "a node that takes backups and pins no WAL-G" "" ""
 touch "$FILONE_METRICS_DIR/postgres-archive.prom"
 run refresh_walg_config
 run stamp_postgres_archive
@@ -298,10 +299,6 @@ check "asks Docker nothing" not_called "^docker "
 check "asks systemd nothing" not_called "^systemctl "
 check "renders nothing" test ! -e "$FILONE_WALG_DIR"
 check "leaves the metrics directory as it was" test -e "$FILONE_METRICS_DIR/postgres-archive.prom"
-check "staging's node.env pins no WAL-G" \
-  bash -c "! grep -q '^WALG_VERSION=' '$NODES/staging/eu-central-3/node.env'"
-check "staging's compose.yml runs no archive_command" \
-  bash -c "! grep -qE 'archive_|wal-g|wal-push' '$NODES/staging/eu-central-3/platform/compose.yml'"
 
 setup "WAL-G pinned, archiving off in versions.env" v3.0.10 off
 touch "$STUB_STATE/timer-enabled" "$FILONE_METRICS_DIR/postgres-archive.prom"
@@ -325,6 +322,16 @@ check "and archive_timeout 0 with it" grep -qx 'POSTGRES_ARCHIVE_TIMEOUT=0' \
   "$NODES/prod/us-east-2/platform/versions.env"
 check "prod's node.env pins WAL-G with its checksum" \
   grep -qE '^WALG_SHA256=[0-9a-f]{64}$' "$NODES/prod/us-east-2/node.env"
+
+# Staging archives first; prod turns it on once a restore from staging's
+# archive has worked (docs/decisions/2026-12-postgres-wal-archive.md).
+setup "staging's versions.env" v3.0.10 ""
+FILONE_NODE_DIR="$NODES/staging/eu-central-3"
+check "turns archiving on" test "$(postgres_archive_mode_wanted)" = on
+check "and archive_timeout 60 with it" grep -qx 'POSTGRES_ARCHIVE_TIMEOUT=60' \
+  "$NODES/staging/eu-central-3/platform/versions.env"
+check "staging's node.env pins WAL-G with its checksum" \
+  grep -qE '^WALG_SHA256=[0-9a-f]{64}$' "$NODES/staging/eu-central-3/node.env"
 
 setup "rendering the config" v3.0.10 on
 echo '{}' >"$STUB_STATE/stale.json"
@@ -677,6 +684,16 @@ for node_env in "$NODES"/*/*/node.env; do
   check "has a wrapper" test -x "$wrapper"
   check "compose.yml runs it" grep -q 'archive_command=/usr/local/bin/filone-wal-push %p' \
     "$node_dir/platform/compose.yml"
+  check "compose.yml binds the installed WAL-G into Postgres" \
+    grep -qE '^ +source: /usr/local/lib/fil-one/wal-g$' "$node_dir/platform/compose.yml"
+  check "and the directory its config is rendered in" \
+    grep -qE '^ +source: /run/fil-one/walg$' "$node_dir/platform/compose.yml"
+  # archive_timeout moves with the mode: 0 while it is off, so the segments it
+  # would cut do not count as WAL the node wrote.
+  mode_and_timeout="$(sed -n -e 's/^POSTGRES_ARCHIVE_MODE=//p' -e 's/^POSTGRES_ARCHIVE_TIMEOUT=//p' \
+    "$node_dir/platform/versions.env" | tr '\n' ' ')"
+  check "versions.env sets the mode and the timeout together" \
+    test "$mode_and_timeout" = "on 60 " -o "$mode_and_timeout" = "off 0 "
   W="$STUB_STATE/wrapper"
   mkdir -p "$W/etc" "$W/opt/v3.0.10" "$W/bin" "$W/data"
   sed -e "s#/etc/wal-g#$W/etc#g" -e "s#/opt/wal-g#$W/opt#g" "$wrapper" >"$W/wal-push.sh"
