@@ -52,9 +52,9 @@ blocked in any case; see [Encryption](#encryption-is-blocked-on-the-history-over
 Whether prod's archive is encrypted stays one of prod's preconditions.
 
 **Staging keeps its backups 7 days, and prod 35.**
-[fil-forge/infra-central#588](https://github.com/fil-forge/infra-central/pull/588) sets staging's
-retention; what staging writes before it applies keeps prod's 35-day lock. A restore from
-staging's archive reaches back as far as its oldest base backup, so at most a week from then on.
+[fil-forge/infra-central#588](https://github.com/fil-forge/infra-central/pull/588) set staging's
+retention when it applied on 2026-12-09; what staging wrote before then keeps prod's 35-day lock. A
+restore from staging's archive reaches back as far as its oldest base backup, so at most a week.
 
 **Its base backups fail until central grants the sentinel check**, the first precondition below. Its
 WAL pushes work under today's writer policy, so its archive fills from the first segment. A
@@ -204,7 +204,7 @@ within a pass. `/run/fil-one/walg/basebackup-archive` records the archive the la
 to. Anything that leaves a gap in the archive drops the record, so a new base backup follows: the
 off switch, the node or the running server not archiving, and a reboot, since the record is on
 tmpfs with the switch. A reboot therefore costs a base backup, kept as long as the rest: 35 days on
-prod, and 7 on staging once fil-forge/infra-central#588 applies.
+prod and 7 on staging.
 
 ## `archive_timeout` moves with the mode
 
