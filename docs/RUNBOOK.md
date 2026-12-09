@@ -479,6 +479,12 @@ loki.source.journal "filone_openbao_snapshot" {
 }
 ```
 
+The Postgres base backup unit gets a third, `loki.source.journal "filone_postgres_backup"`, the
+same as the snapshot's but for `matches = "_SYSTEMD_UNIT=filone-postgres-backup.service"` and
+`service = "filone-postgres-backup"`. Staging archives its Postgres WAL, and every base backup logs
+its result to that unit's journal, which the host's other sources do not ship with the appliance's
+labels.
+
 The host Caddy's runtime log is `/root/storacha/logs/caddy/caddy.log`. Caddy writes and rolls
 that file itself, through a `log` block in the global options of `/root/storacha/caddy/Caddyfile`,
 the same way the host's access logs roll:
@@ -1558,17 +1564,21 @@ Each run stamps `openbao_snapshot_last_success_timestamp`, described in
 lost store back from one of these snapshots, checks a snapshot without downtime, and describes the
 quarterly restore drill.
 
-**The Postgres WAL archive and base backups.** On `prod/us-east-2`, Postgres can archive every WAL
-segment through WAL-G to `<region>/postgres/<system identifier>/wal_005/` in the backup bucket, and
+**The Postgres WAL archive and base backups.** Postgres archives every WAL segment through WAL-G to
+`<region>/postgres/<system identifier>/wal_005/` in the backup bucket, and
 `filone-postgres-backup.timer` adds a base backup to `<region>/postgres/<system
-identifier>/basebackups_005/` once a day. It is built and switched off. The node's
-`platform/versions.env` sets `POSTGRES_ARCHIVE_MODE=off` and `POSTGRES_ARCHIVE_TIMEOUT=0`, and
-[the decision record](decisions/2026-12-postgres-wal-archive.md#before-it-is-turned-on) lists what
-must be in place before a change sets them to `on` and `60`. Staging pins no WAL-G, so none of it
-runs there; the base backup's unit files reach it with every other unit, and stay disabled. A
-restore to a point in time needs a base backup from before that point and every segment after it,
-so the archive reaches back as far as the oldest base backup the bucket still holds, 35 days, after
-which the bucket expires base backups and segments alike.
+identifier>/basebackups_005/` once a day. Staging archives: its `platform/versions.env` sets
+`POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`. On `prod/us-east-2` it is built and
+switched off, with `off` and `0`, and [the decision
+record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on) lists what must be in
+place before a change sets them to `on` and `60`, a point-in-time restore from staging's archive
+among them. Until central's writer policy grants the base backup's sentinel check, or the WAL-G pin
+moves to v3.0.9, staging's base backups fail with a 403 while its WAL uploads, so its archive cannot
+be restored yet. A restore to a point in time needs a base backup from before that point and every
+segment after it, so the archive reaches back as far as the oldest base backup the bucket still
+holds, after which the bucket expires base backups and segments alike: 7 days on staging, as
+[fil-forge/infra-central#588](https://github.com/fil-forge/infra-central/pull/588) sets it, and 35
+on prod.
 
 The system identifier is the cluster's, chosen by `initdb`:
 
@@ -1654,12 +1664,13 @@ central's
 says more.
 
 **Restore Postgres from the archive into a scratch cluster.** This has been exercised in Docker
-only, not yet as a drill on the node. Run it on a machine with Docker and a credential that can
-read the backup bucket, from central; the node's writer key cannot. Use the image the node's
-`versions.env` pins and the WAL-G version its `node.env` pins, and give WAL-G a config like the
-node's, with the reading credential and with `WALG_S3_PREFIX` naming the archive to restore. Start
-the scratch cluster with `archive_mode=off`: it has the production cluster's system identifier, and
-once promoted it would push into the production archive.
+only, not yet from a node's archive. The first is a restore from staging's, which prod's archiving
+waits for, and it needs a base backup in that archive. Run it on a machine with Docker and a
+credential that can read the backup bucket, from central; the node's writer key cannot. Use the
+image the node's `versions.env` pins and the WAL-G version its `node.env` pins, and give WAL-G a
+config like the node's, with the reading credential and with `WALG_S3_PREFIX` naming the archive to
+restore. Start the scratch cluster with `archive_mode=off`: it has the production cluster's system
+identifier, and once promoted it would push into the production archive.
 
 ```sh
 wal-g --config restore.json backup-list
@@ -2145,7 +2156,8 @@ firing shows in `systemctl list-timers filone-openbao-snapshot.timer`.
 
 **The Postgres base backup is stale.** The node's last base backup to reach the bucket is more than
 26 hours old. The unit's journal has the reason:
-`{service_name="appliance-prod-us-east-2-host", unit="filone-postgres-backup.service"}` in Loki, or
+`{service_name="appliance-<stage>-<region>-host", unit="filone-postgres-backup.service"}` in Loki,
+with `appliance-staging-eu-central-3-host` on staging, or
 `journalctl -u filone-postgres-backup.service` on the host. An age of centuries means none has
 finished since archiving was turned on. Every reconcile pass starts one until the running cluster's
 archive has its first, so the journal shows each attempt:
@@ -2153,7 +2165,8 @@ archive has its first, so the journal shows each attempt:
 - `WAL-G ... is not installed` means run `install-tools.sh`.
 - A 403 on `HeadObject` for a `_backup_stop_sentinel.json` means central's writer policy does not
   grant the sentinel check yet; see
-  [the decision record](decisions/2026-12-postgres-wal-archive.md#before-it-is-turned-on).
+  [the decision record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on). Staging
+  fails this way on every attempt until that is resolved, and is not on the alert's list until then.
 - `discard-wal is set` means the off switch is set; see the next two entries.
 - With no attempts at all, check that the timer is enabled
   (`systemctl list-timers filone-postgres-backup.timer`). Each pass enables it while `versions.env`
@@ -2164,9 +2177,10 @@ restored from until a base backup lands, so take one by hand once the cause is f
 
 **The Postgres WAL archive is failing.** A WAL segment has waited more than 15 minutes in `pg_wal`
 because WAL-G has not uploaded it. Postgres keeps every one and retries, so nothing is lost yet, but
-`pg_wal` grows on the control volume until archiving works again, and a restore from the archive
-would stop at the last segment that made it. `docker logs filone-platform-postgres-1` has the error
-from WAL-G or `filone-wal-push` for each attempt:
+`pg_wal` grows on the control volume, the host's root filesystem on staging, until archiving works
+again, and a restore from the archive would stop at the last segment that made it.
+`docker logs filone-platform-postgres-1` has the error from WAL-G or `filone-wal-push` for each
+attempt:
 
 - `no WAL-G config for cluster` means no pass has rendered this cluster's config since a boot,
   and the reconcile journal says why: check that OpenBao is unsealed and that
@@ -2179,7 +2193,7 @@ from WAL-G or `filone-wal-push` for each attempt:
   [Encryption](decisions/2026-12-postgres-wal-archive.md#encryption-is-blocked-on-the-history-overwrite-check).
 - A key or bucket error reads more plainly from `check-backup-target.sh`.
 
-How long the control volume lasts at the current WAL rate is in
+How long that filesystem lasts at the current WAL rate is in
 [observability.md](observability.md#postgress-wal-rate). If it would fill before the cause is fixed,
 set the off switch, under **The Postgres WAL archive and base backups** in
 [Day-to-day operations](#day-to-day-operations), which gives up the archive from then on to keep

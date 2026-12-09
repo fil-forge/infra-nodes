@@ -13,8 +13,9 @@ design](decisions/2026-08-initial-design.md#telemetry).
 **Logs.** Every line each FilOne container writes to stdout or stderr: Piri, Ingot, OpenBao,
 Postgres, and on prod also Caddy and Alloy itself. On staging, Caddy is the host's, and the runtime
 log it writes for itself ships under the `-caddy` service name. The host journal too: on prod the
-whole journal, which is where Docker and a failed unit are legible; on staging only the reconcile
-and OpenBao snapshot units, since the rest of that host's journal is not the appliance's.
+whole journal, which is where Docker and a failed unit are legible; on staging only the reconcile,
+OpenBao snapshot and Postgres base backup units, since the rest of that host's journal is not the
+appliance's.
 
 **Metrics.** The host's CPU, disk I/O, filesystems, load and memory from a node exporter, scraped
 every minute, plus the deploy stamp and Postgres's WAL position, which the reconcile timer writes on
@@ -188,7 +189,8 @@ Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` f
 and prod,
 Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
 `openbao_snapshot_last_success_timestamp`, `postgres_wal_position_bytes`,
-`postgres_databases_size_bytes`, and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
+`postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
+WAL archive](#the-postgres-wal-archive)), and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
 labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own and container series), and
 `job`, which is `integrations/unix` for the host, `cadvisor` for containers, `caddy` for Caddy and
 `forge/piri` for Piri.
@@ -616,10 +618,12 @@ it carries the `-host` service name with the unit on the `unit` label, as on pro
 
 Two series measure what archiving Postgres's WAL would cost before archiving is turned on: how fast
 `pg_wal` would grow while archiving fails, the upload bandwidth it needs, and the size of a base
-backup. Every reconcile pass reads them with `psql` in the platform's Postgres container and writes
-`postgres.prom` to the textfile collector, so they ship the way the deploy stamp does, with no Alloy
-change on either node. The pass reads them first, before it updates its checkout, so a pass that
-fails later, in the fetch, a token renewal or a deploy, still reports.
+backup. Prod's are what its switch-on waits for; staging archives already, so its figures include
+what archiving adds, as below. Every reconcile pass reads them with `psql` in the platform's
+Postgres container and writes `postgres.prom` to the textfile collector, so they ship the way the
+deploy stamp does, with no Alloy change on either node. The pass reads them first, before it
+updates its checkout, so a pass that fails later, in the fetch, a token renewal or a deploy, still
+reports.
 
 | Metric | Type | Value |
 |---|---|---|
@@ -665,16 +669,16 @@ increase(postgres_wal_position_bytes{node="prod/us-east-2"}[1d])
 While archiving fails, Postgres keeps every WAL segment, so `pg_wal` grows at this rate until its
 filesystem is full. Hours until then on prod/us-east-2, where the cluster is the `control/postgres`
 dataset, whose free space is the pool's plus what is left of its reservation. On staging the cluster
-is under `/var/lib/fil-one/postgres`, on the root filesystem (`mountpoint="/"`):
+is under `/var/lib/fil-one/postgresql`, on the root filesystem (`mountpoint="/"`):
 
 ```promql
 node_filesystem_avail_bytes{node="prod/us-east-2", mountpoint="/mnt/data/fil-one/control/postgres"}
   / on (node) rate(postgres_wal_position_bytes{node="prod/us-east-2"}[2h]) / 3600
 ```
 
-Once archiving runs with an `archive_timeout`, each segment switch it forces moves the position on
-to the next segment boundary, every 16 MiB by default, so the counter then counts the unused end of
-each switched segment too, as the archive does.
+Once archiving runs with an `archive_timeout`, as on staging, each segment switch it forces moves
+the position on to the next segment boundary, every 16 MiB by default, so the counter then counts
+the unused end of each switched segment too, as the archive does.
 
 When Postgres is not running or gives no answer within ten seconds, the pass removes
 `postgres.prom`, so both series stop rather than hold their last value, and logs a warning:
@@ -687,9 +691,9 @@ Nothing alerts on these series; they are for measurement.
 
 ### The Postgres WAL archive
 
-Once `platform/versions.env` turns archiving on, two textfile metrics files report the archive on
-`prod/us-east-2`. Until then the node reports neither, and staging never does. The RUNBOOK's
-"The Postgres WAL archive and base backups" describes the archive itself.
+Two textfile metrics files report the archive on a node whose `platform/versions.env` turns
+archiving on: `staging/eu-central-3`. `prod/us-east-2` reports neither until it is turned on there.
+The RUNBOOK's "The Postgres WAL archive and base backups" describes the archive itself.
 
 `postgres-backup.prom` holds `postgres_basebackup_last_success_timestamp`, the Unix time of the
 last base backup that reached the backup bucket, written by `scripts/host/backup-postgres.sh`. The
@@ -736,13 +740,28 @@ time() - postgres_wal_archive_discarding_since_timestamp > 15 * 60
 A pass that finds Postgres not running, or a standby, or a server started with archiving off,
 writes nothing, and the last two cases remove the file. infra-central's three archive alerts, on
 the base backup's age, the oldest waiting segment and the off switch, cover the appliances listed
-in its `appliance_postgres_archive_appliances`.
+in its `appliance_postgres_archive_appliances`. A node goes on the list once its first base backup
+has landed, and staging's first waits for WAL-G's sentinel check
+([the decision record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on)). Until
+then nothing pages for staging's archive, and it is read from these series. Segments waiting on
+staging:
 
-The base backups log to the journal of `filone-postgres-backup.service`. WAL-G's errors for each
-segment go to the Postgres container's log:
+```promql
+postgres_wal_archive_pending{node="staging/eu-central-3"}
+```
+
+The base backups log to the journal of `filone-postgres-backup.service`. Prod ships it with the
+rest of its journal. Staging's host Alloy needs a journal source of its own for it, which the
+staging section of the [runbook](RUNBOOK.md) gives, so that it carries the `-host` service name
+with the unit on the `unit` label, as on prod. WAL-G's errors for each segment go to the Postgres
+container's log:
 
 ```logql
-{service_name="appliance-prod-us-east-2-host", unit="filone-postgres-backup.service"}
+{service_name=~"appliance-.*-host", unit="filone-postgres-backup.service"}
+```
+
+```logql
+{service_name="appliance-staging-eu-central-3-postgres"} |~ "(?i)wal-g|archive"
 ```
 
 ### The ZFS pool
