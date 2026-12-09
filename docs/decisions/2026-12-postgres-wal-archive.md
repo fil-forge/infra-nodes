@@ -1,47 +1,112 @@
-# Postgres's WAL archive on `prod/us-east-2`, built and switched off
+# Postgres's WAL archive: on for `staging/eu-central-3` first, off on `prod/us-east-2`
 
 [RFC 37]'s "Archive" bullet asks for continuous WAL archiving with `archive_timeout = 60s` and
 scheduled base backups, sent to the backup target, unencrypted at first
-([FIL-1599](https://linear.app/filecoin-foundation/issue/FIL-1599)). This record covers how
-`prod/us-east-2` does it. WAL-G v3.0.10 archives each WAL segment from `archive_command`, and a
-daily timer takes a base backup. Both go to central's backup bucket under the node's prefix. The
-node ships the code switched off: `platform/versions.env` sets `POSTGRES_ARCHIVE_MODE=off`, and
-turning it on is a separate change, made once the preconditions below are met.
+([FIL-1599](https://linear.app/filecoin-foundation/issue/FIL-1599)). This record covers how the
+appliances do it. WAL-G v3.0.10 archives each WAL segment from `archive_command`, and a daily timer
+takes a base backup. Both go to central's backup bucket under the node's prefix.
 
-Staging gets none of this. It has no WAL-G pin in its `node.env`, so every function in
-`scripts/host/lib/walg.sh` returns before it reads anything, and its Compose files are unchanged.
-The base backup's unit files reach it, as every unit in the checkout reaches every node, but nothing
-enables them there, and the script exits straight away on a node that does not archive.
+Staging goes first. `staging/eu-central-3` archives with it switched on: its `platform/versions.env`
+sets `POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`, RFC 37's 60 seconds.
+`prod/us-east-2` has the same code switched off, with `off` and `0`. Turning it on there is a
+separate change, made once the preconditions below are met, among them a point-in-time restore from
+staging's archive that worked. Each node pins WAL-G in its own `node.env` and has its own copy of
+the Compose changes and the `archive_command` wrapper, since each node owns its files; the scripts
+in `scripts/host/`, the base backup's units and infra-central's alerts serve both.
 
 [RFC 37]: https://github.com/fil-one/RFC/blob/9bdff0d3f9e0cd46932d77ed17275c01d7a4b209/rfcs/2026-10-appliance-layout-and-disaster-recovery.md
 
-## Before it is turned on
+## Staging first
 
-Turning it on is two lines in `nodes/prod/us-east-2/platform/versions.env`,
-`POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`. That change waits for four things:
+A mechanism that runs only in production is one nobody has tested, and an archive is known to work
+only once something has been restored from it. Staging holds test data only, so it archives first,
+takes its base backups and has the first point-in-time restore from a real archive. Prod archives
+only after that restore has worked.
 
-1. **Central's writer policy grants the base backup's sentinel check.** Before it uploads anything,
-   WAL-G v3.0.10's `backup-push` checks whether the backup's stop sentinel,
+Staging can run WAL-G only once it is on the image prod pins. The WAL-G build both nodes use needs
+glibc, and staging ran `postgres:16-alpine`, whose C library is musl.
+[fil-forge/infra-nodes#492](https://github.com/fil-forge/infra-nodes/pull/492) moves staging to
+`postgres:18-bookworm` by a reset of its apps. The changes therefore merge in this order:
+
+1. [fil-forge/infra-nodes#493](https://github.com/fil-forge/infra-nodes/pull/493), which reports
+   each node's WAL position and which this change carries.
+2. fil-forge/infra-nodes#492, with staging's reset, the runbook's "Move staging's Postgres to
+   PostgreSQL 18".
+3. This change.
+
+This change carries #492's commits too. Merged before the reset, it still archives nothing from the
+Alpine cluster: only a platform deploy restarts Postgres with archiving on, and #492's guard refuses
+every platform deploy on staging until the reset.
+
+**Staging's Postgres restarts once when this change deploys.** Its service gains the three archive
+settings on its command line and three binds, so the platform deploy that follows the merge
+recreates Postgres, behind each Piri's proving gate with the apps stopped, and it comes back
+archiving. [What restarts Postgres](#what-restarts-postgres) has the rest.
+
+**Staging archives unencrypted.** It holds test data only, and its Piris' wallets are on the
+Filecoin Calibration testnet, so its archive holds nothing encryption would protect. Encryption is
+blocked in any case; see [Encryption](#encryption-is-blocked-on-the-history-overwrite-check).
+Whether prod's archive is encrypted stays one of prod's preconditions.
+
+**Staging keeps its backups 7 days, and prod 35.**
+[fil-forge/infra-central#588](https://github.com/fil-forge/infra-central/pull/588) sets staging's
+retention; what staging writes before it applies keeps prod's 35-day lock. A restore from
+staging's archive reaches back as far as its oldest base backup, so at most a week from then on.
+
+**Its base backups fail until the sentinel check is resolved**, the first precondition below. Its
+WAL pushes work under today's writer policy, so its archive fills from the first segment. A
+point-in-time restore needs a base backup to replay that WAL onto, though, so staging's restore
+test, and with it prod's switch-on, waits for the sentinel check. Meanwhile every reconcile pass on
+staging starts a base backup, as it does for any archive that has none yet, and each fails on the
+403; `filone-postgres-backup.service`'s journal shows every attempt.
+
+Staging also needs, besides the merge:
+
+- **Someone to run `scripts/host/install-tools.sh` on staging** once the merge is in its checkout.
+  The deploys never download WAL-G. Until it is installed, every segment waits in `pg_wal` on the
+  host's root filesystem, and each reconcile pass warns.
+- **A journal source for `filone-postgres-backup.service` in the staging host's Alloy**, as it has
+  for the OpenBao snapshot unit. The host owns that config; the runbook's staging section gives the
+  source.
+- **A credential from central that can read staging's bucket**, for the restore test. The node's
+  writer key cannot read the archive.
+
+## Before prod turns it on
+
+Turning it on for prod is two lines in `nodes/prod/us-east-2/platform/versions.env`,
+`POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`, as staging's read. That change waits
+for five things:
+
+1. **Base backups pass WAL-G's sentinel check.** Before it uploads anything, WAL-G v3.0.10's
+   `backup-push` checks whether the backup's stop sentinel,
    `<region>/postgres/<archive>/basebackups_005/base_<segment>_backup_stop_sentinel.json`, already
-   exists. The check is a HEAD, which needs `s3:GetObject`. Central grants that only on
-   `<region>/postgres/*.history*`, so every base backup fails at once with a 403. With
-   `s3:GetObject` on `<region>/postgres/*_backup_stop_sentinel.json` it succeeds. A sentinel holds
-   the backup's name, LSNs, sizes and timestamps, and no table data. v3.0.9 does not make the check
-   and works under today's policy, sending `Content-MD5` where v3.0.10 sends a CRC32 checksum; Object
-   Lock accepts either. The pin stays on v3.0.10, the current release.
-2. **Someone runs `scripts/host/install-tools.sh` on prod**, which installs the pinned WAL-G. The
+   exists. The check is a HEAD, which needs `s3:GetObject`. Central's writer policy grants that
+   only on `<region>/postgres/*.history*`, so every base backup fails at once with a 403, on staging
+   from its first. With `s3:GetObject` on `<region>/postgres/*_backup_stop_sentinel.json` it
+   succeeds. A sentinel holds the backup's name, LSNs, sizes and timestamps, and no table data.
+   v3.0.9 does not make the check and works under today's policy, sending `Content-MD5` where
+   v3.0.10 sends a CRC32 checksum; Object Lock accepts either. So either central adds that grant,
+   or both pins move to v3.0.9, staging's first. Which of the two is open, and the pins stay on
+   v3.0.10, the current release, until it is decided. Central's writer policy comes from one module
+   for every stage, so the grant would cover both nodes. WAL pushes are unaffected either way.
+2. **Staging has archived, and a point-in-time restore from staging's archive has worked**, by the
+   runbook's "Restore Postgres from the archive into a scratch cluster". The restore needs a base
+   backup in staging's archive, so this waits for the first item.
+3. **Someone runs `scripts/host/install-tools.sh` on prod**, which installs the pinned WAL-G. The
    deploys never download anything.
-3. **The WAL-rate figures have been read.** `postgres_wal_position_bytes` has run on prod since
+4. **The WAL-rate figures have been read.** `postgres_wal_position_bytes` has run on prod since
    the WAL-rate change. Its peak two-hour rate gives the upload bandwidth the archive needs and how
    fast `pg_wal` grows while archiving fails, and its daily increase gives what the archive takes in.
-4. **A decision on encryption.** RFC 37 sends the archive unencrypted at first. Encryption with only
-   the public key on the node does not work through a timeline change; see
-   [Encryption](#encryption-is-blocked-on-the-history-overwrite-check).
+5. **A decision on encryption for prod.** RFC 37 sends the archive unencrypted at first, and
+   staging's is. Encryption with only the public key on the node does not work through a timeline
+   change; see [Encryption](#encryption-is-blocked-on-the-history-overwrite-check).
 
-Once the first base backup has landed, the node goes into infra-central's
-`appliance_postgres_archive_appliances`, so that the three archive alerts cover it. The list starts
-empty: a node with archiving off reports none of the series, and the base backup alert fires for a
-listed node with no stamp.
+Once a node's first base backup has landed, it goes into infra-central's
+`appliance_postgres_archive_appliances`, so that the three archive alerts cover it: staging once
+the sentinel check is resolved, prod once it archives. The list starts empty: a node with archiving
+off reports none of the series, and the base backup alert fires for a listed node with no stamp.
+Until staging is listed, nothing pages for its archive, and its series and logs are read in Grafana
+([observability.md](../observability.md#the-postgres-wal-archive)).
 
 ## The archive is named after the cluster
 
@@ -70,7 +135,7 @@ WAL-G is one static binary. `install-tools.sh` installs it under
 `/usr/local/lib/fil-one/wal-g/<version>/`, checksum-verified against the pin in `node.env`. Compose
 binds that directory into the Postgres container read-only. No custom image is built, and the
 Postgres image stays the published one its digest pins. The asset is WAL-G's Ubuntu 22.04 build,
-which needs glibc 2.34, and `postgres:18-bookworm` has 2.36.
+which needs glibc 2.34, and `postgres:18-bookworm`, which both nodes pin, has 2.36.
 
 `archive_command` is `config/postgres/wal-push.sh`, mounted as `/usr/local/bin/filone-wal-push`.
 For each segment it reads the WAL-G version to run from `/etc/wal-g/wal-g-version`, which the
@@ -92,9 +157,9 @@ history file, the background uploads inherit the history file's overwrite check.
 ordinary segments, which the writer key may not read, and fail with a 403.
 
 The lower value also bounds memory, and `wal-push` runs inside Postgres's own cgroup, which is
-capped at 4 GiB. In the Docker test, one `wal-push` peaked at about 86 MiB with nothing waiting.
-While it drained a backlog, peak resident memory was 105 MiB at a concurrency of 1, 163 MiB at 2,
-315 MiB at 4 and 1,001 MiB at 16, WAL-G's default.
+capped at 4 GiB on prod and 32 GiB on staging. In the Docker test, one `wal-push` peaked at about
+86 MiB with nothing waiting. While it drained a backlog, peak resident memory was 105 MiB at a
+concurrency of 1, 163 MiB at 2, 315 MiB at 4 and 1,001 MiB at 16, WAL-G's default.
 
 ## Base backups run in a container of their own
 
@@ -108,8 +173,8 @@ concurrency of 2. A `timeout` inside the container ends it before the unit's 12-
 and the unit removes the container when it stops.
 
 Running it in Postgres's container instead would count its memory against Postgres's limit, and
-its CPU against Postgres's 16 CPUs, which Ingot's queries already use. Running it from the host
-would need a Postgres client and a route to the server.
+its CPU against Postgres's CPUs, 16 on prod and 8 on staging, which Ingot's queries already use.
+Running it from the host would need a Postgres client and a route to the server.
 
 In the Docker test, a 4.9 GB cluster was backed up in 25 to 26 seconds at a concurrency of 1, 18 to
 22 at 2, and 19 at 4 and at 16. Peak resident memory was 170 to 227 MiB at 1, about 208 MiB at 2,
@@ -121,7 +186,8 @@ backup follows within a pass of archiving being turned on, and a first backup th
 within a pass. `/run/fil-one/walg/basebackup-archive` records the archive the last good backup went
 to. Anything that leaves a gap in the archive drops the record, so a new base backup follows: the
 off switch, the node or the running server not archiving, and a reboot, since the record is on
-tmpfs with the switch. A reboot therefore costs a base backup, kept for 35 days like the rest.
+tmpfs with the switch. A reboot therefore costs a base backup, kept as long as the rest: 35 days on
+prod, and 7 on staging once fil-forge/infra-central#588 applies.
 
 ## `archive_timeout` moves with the mode
 
@@ -135,9 +201,9 @@ off and sets both together.
 
 The file `/run/fil-one/walg/discard-wal` makes the wrapper report every segment as archived without
 uploading it. `pg_wal` then stops growing, at the cost of a gap in the archive. It is for an archive
-that fails faster than it can be fixed, on a control volume that would fill before then. Setting it
-needs no restart, which matters on this node, because every restart of Postgres waits for each
-Piri's proving gate and stops the apps.
+that fails faster than it can be fixed, on a volume that would fill before then. Setting it needs no
+restart, which matters on both nodes, because every restart of Postgres waits for each Piri's
+proving gate and stops the apps.
 
 Two alternatives were rejected. Setting `archive_mode=off` recreates Postgres. So would a different
 `archive_command`, because both are on the container's command line, where an `ALTER SYSTEM` would
@@ -189,9 +255,11 @@ own.
 
 ## What restarts Postgres
 
-- **Merging this change.** The Postgres service gains a `command` and three binds, so its
-  definition hash changes. The next platform deploy recreates Postgres once, behind every Piri's
-  proving gate, with the apps stopped. Archiving is still off afterwards.
+- **Merging this change**, once on each node. Prod's Postgres service gains a `command` and three
+  binds, and staging's gains the archive settings on its command line and the same binds, so each
+  one's definition hash changes. The next platform deploy recreates Postgres once, behind every
+  Piri's proving gate, with the apps stopped. Prod's comes back with archiving still off. Staging's
+  comes back archiving; under the merge order above, that deploy follows #492's reset.
 - **Turning archiving on**, and turning it off again. Both settings are on the command line.
 - **Nothing else this adds.** A new WAL-G pin, a new backup key, a new public key and the off switch
   are all read per segment from the tmpfs directory.
@@ -203,4 +271,5 @@ scratch cluster has the production cluster's system identifier. If it archived, 
 the production archive, and after its promotion it would push a timeline history file there. The
 writer key cannot read the archive, so the restore needs a credential that can, from central. The
 Docker test restored a base backup and replayed the archive to a target time with `wal-g
-backup-fetch` and a `restore_command` of `wal-g wal-fetch %f %p`.
+backup-fetch` and a `restore_command` of `wal-g wal-fetch %f %p`. The first restore from a node's
+archive is staging's, which prod's switch-on waits for.
