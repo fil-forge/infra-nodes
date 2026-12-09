@@ -12,14 +12,18 @@
 # Kept: the control volume's OpenBao and its unseal token at
 # /etc/fil-one/seal-token, every key, wallet and DID in the node's OpenBao, and
 # the stored hilt-to-ingot delegation. The databases come back empty with the
-# same roles and passwords, so nothing has to be rendered again: the next
-# deploy-apps.sh recreates them.
+# same roles and passwords, so nothing has to be rendered again: the deploy
+# that provision-apps.sh runs recreates them.
 #
 # This is the node half of an app reset. Central is reset after it, and the apps
 # stay stopped here until then, with filone-reconcile.timer disabled so no pass
-# starts them: the next deploy-apps.sh brings them back, each Piri then has to
-# be onboarded again, and the operator enables the timer. infra-central's docs/reset-apps.md
-# has the whole order.
+# starts them. To bring them back, the operator runs keygen.sh, which reissues
+# a Piri's delegation to sprue if SPRUE_DID changed, and onboarding-request.sh,
+# which prints a make onboard-appliance command for each Piri. Once central has
+# run those, provision-apps.sh starts the apps; it is the only script that lets
+# a Piri create a proof set, so a plain deploy-apps.sh leaves every Piri
+# refusing to start. Last, the operator enables the timer. infra-central's
+# docs/reset-apps.md covers central's side of the reset.
 #
 # On a node whose Ingot keeps its catalog log on a filesystem of its own, bound
 # over the data directory's segments folder, that filesystem is not emptied. The
@@ -165,7 +169,7 @@ echo "  containers to stop, and the data directories to empty:"
 while read -r container; do
   echo "    $container  ${data_dirs[$container]}"
 done <<<"$app_containers"
-echo "  databases to drop; deploy-apps.sh recreates them empty:"
+echo "  databases to drop; provision-apps.sh recreates them empty:"
 if [ -n "$databases" ]; then
   # shellcheck disable=SC2086 # one database name per word
   printf '    %s\n' $databases
@@ -236,6 +240,10 @@ done <<<"$app_containers"
 echo
 echo "=== apps reset; they stay stopped ==="
 echo "filone-reconcile.timer is disabled, so nothing starts them early."
-echo "Next: reset central (make reset-apps in infra-central), then run"
-echo "deploy-apps.sh, which starts them again, and onboard each Piri."
-echo "Then: systemctl enable --now filone-reconcile.timer"
+echo "Next: reset central (make reset-apps in infra-central), then:"
+echo "  1. scripts/host/keygen.sh"
+echo "  2. scripts/host/onboarding-request.sh, and run the make onboard-appliance"
+echo "     commands it prints in infra-central"
+echo "  3. scripts/host/provision-apps.sh"
+echo "     (not deploy-apps.sh: only provision-apps.sh lets a Piri create a proof set)"
+echo "  4. systemctl enable --now filone-reconcile.timer"
