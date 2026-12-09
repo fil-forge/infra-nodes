@@ -13,6 +13,8 @@
 [pdp]
 chain_id = "${CHAIN_ID}"
 payer_address = "${PAYER_ADDRESS}"
+payee_address = "${PAYEE_ADDRESS}"
+storage_terms_id = "${STORAGE_TERMS_ID}"
 
 [pdp.signing_service]
 did = "${SIGNING_SERVICE_DID}"
@@ -24,7 +26,7 @@ provider_registry = "${SERVICE_PROVIDER_REGISTRY_ADDRESS}"
 service = "${FWSS_ADDRESS}"
 service_view = "${FWSS_VIEW_ADDRESS}"
 payments = "${FILECOIN_PAY_ADDRESS}"
-usdfc_token = "${USDFC_TOKEN_ADDRESS}"
+payment_token = "${PAYMENT_TOKEN_ADDRESS}"
 
 # Where Piri uploads to. There is no [ucan.services.indexer] block and no
 # ipni_announce_urls because no indexing service is deployed: with both omitted
