@@ -104,17 +104,19 @@ for five things:
    the check and works under today's policy, sending `Content-MD5` where v3.0.10 sends a CRC32
    checksum, but pinning it would only put the check off to the next upgrade. Central's writer
    policy comes from one module for every stage, so the grant covers both nodes. WAL pushes are
-   unaffected. 2. **Staging has archived, and a point-in-time restore from staging's archive has
-   worked**, by the runbook's "Restore Postgres from the archive into a scratch cluster". The
-   restore needs a base backup in staging's archive, so this waits for the first item. 3. **Someone
-   runs `scripts/host/install-tools.sh` on prod**, which installs the pinned WAL-G. The deploys
-   never download anything. 4. **The WAL-rate figures have been read.**
-   `postgres_wal_position_bytes` has run on prod since the WAL-rate change. Its peak two-hour rate
-   gives the upload bandwidth the archive needs and how fast `pg_wal` grows while archiving fails,
-   and its daily increase gives what the archive takes in. 5. **A decision on encryption for prod.**
-   RFC 37 sends the archive unencrypted at first, and staging's is. Encryption with only the public
-   key on the node does not work through a timeline change; see
-   [Encryption](#encryption-is-blocked-on-the-history-overwrite-check).
+   unaffected.
+2. **Staging has archived, and a point-in-time restore from staging's archive has worked**, by the
+   runbook's "Restore Postgres from the archive into a scratch cluster". The restore needs a base
+   backup in staging's archive, so this waits for the first item.
+3. **Someone runs `scripts/host/install-tools.sh` on prod**, which installs the pinned WAL-G. The
+   deploys never download anything.
+4. **The WAL-rate figures have been read.** `postgres_wal_position_bytes` has run on prod since
+   the WAL-rate change. Its peak two-hour rate gives the upload bandwidth the archive needs and how
+   fast `pg_wal` grows while archiving fails, and its daily increase gives what the archive takes
+   in.
+5. **A decision on encryption for prod.** RFC 37 sends the archive unencrypted at first, and
+   staging's is. Encryption with only the public key on the node does not work through a timeline
+   change; see [Encryption](#encryption-is-blocked-on-the-history-overwrite-check).
 
 Once a node's first base backup has landed, it goes into infra-central's
 `appliance_postgres_archive_appliances`, so that the three archive alerts cover it: staging once

@@ -2247,13 +2247,18 @@ archive has its first, so the journal shows each attempt:
   [fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590), and
   [the decision record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on) says why.
   Staging fails this way on every attempt until that applies, and is not on the alert's list until
-  then. If the 403 goes on after it has applied, run central's
-  `scripts/check-appliance-backup-access.sh <stage> <region>`. A failed `get missing ... returns
-  404` means S3 answers a missing key with a 403 despite the writer's prefix-limited
-  `s3:ListBucket`, which central has to fix in its writer policy.
-- `cannot reserve backup name ... no backup data uploaded` means S3 refused the put, sent with
-  `If-None-Match: *`, that reserves the backup's name. The same check's `put ... if absent` shows
-  whether S3 takes such puts on central's bucket at all.
+  then. If the 403 goes on after that PR has merged, run central's
+  `scripts/check-appliance-backup-access.sh <stage> <region>` with administrator credentials for the
+  stage's account. If its `get ..._backup_stop_sentinel.json` fails too, the grant has not applied
+  yet. If that passes and `get missing ..._backup_stop_sentinel.json returns 404` fails, S3 answers
+  a missing key with a 403 despite the writer's prefix-limited `s3:ListBucket`, and central has to
+  choose another way past the check; that PR gives the options.
+- `cannot reserve backup name ... no backup data uploaded` means the put that reserves the backup's
+  name failed. WAL-G sends it with `If-None-Match: *`, before the sentinel check, so this can show
+  before the grant applies. If it ends in `object already exists`, the name was already reserved,
+  and the next attempt reserves a new one. Otherwise, the `put ... if absent` in
+  [fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590)'s version of
+  central's access check shows whether S3 takes such puts on central's bucket at all.
 - `discard-wal is set` means the off switch is set; see the next two entries.
 - With no attempts at all, check that the timer is enabled
   (`systemctl list-timers filone-postgres-backup.timer`). Each pass enables it while `versions.env`
@@ -2278,6 +2283,10 @@ attempt:
 - `failed to init decrypt reader` on a `.history` file means the archive is encrypted and WAL-G
   cannot check the history file already in the bucket; see
   [Encryption](decisions/2026-12-postgres-wal-archive.md#encryption-is-blocked-on-the-history-overwrite-check).
+- A 403 on a `.history` file means WAL-G could not check whether the file is already in the
+  bucket. Run central's `scripts/check-appliance-backup-access.sh <stage> <region>`: a failed
+  `get missing .../missing.history returns 404` means S3 answers a missing key with a 403, which
+  central has to fix before archiving can go on past a promotion.
 - A key or bucket error reads more plainly from `check-backup-target.sh`.
 
 How long that filesystem lasts at the current WAL rate is in
