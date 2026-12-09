@@ -1748,7 +1748,8 @@ old proof sets belong to the old provider.
 
 1. Reset the node and central as above, and leave the apps stopped.
 2. Merge the new `PAYEE_ADDRESS` into `nodes/<node>/node.env` and update the node's checkout.
-3. On the node as root, list each Piri's provider:
+3. On the node as root, run `bash` first: root's shell is fish, which rejects the variable and
+   function syntax below. Then list each Piri's provider:
 
    ```sh
    . /etc/fil-one/node.conf
@@ -1776,15 +1777,19 @@ old proof sets belong to the old provider.
    the gas comes from the same wallet.
 4. Remove the providers, from their current payee:
    - **The payee is the Piri's own owner wallet** (it registered without `PAYEE_ADDRESS`): send
-     `removeProvider()` from each wallet. `cast` reads the key from `ETH_PRIVATE_KEY`, so it stays
-     out of the terminal and the process list:
+     `removeProvider()` from each wallet, in the same `bash` session:
 
      ```sh
      for piri in $piris; do
-       ETH_PRIVATE_KEY="0x$(piri_bao "$piri" owner_wallet_key)" \
-         cast send "$SERVICE_PROVIDER_REGISTRY_ADDRESS" 'removeProvider()' --rpc-url "$rpc"
+       cast send --private-key "0x$(piri_bao "$piri" owner_wallet_key)" \
+         "$SERVICE_PROVIDER_REGISTRY_ADDRESS" 'removeProvider()' --rpc-url "$rpc"
      done
      ```
+
+     `cast` takes a raw key only as `--private-key`; it ignores an `ETH_PRIVATE_KEY` variable. The
+     key stays out of the terminal and the shell history, which records the `$(...)` unexpanded,
+     but it is in `cast`'s command line while `cast` runs, a few seconds per Piri, where any user on
+     the node can read it with `ps`. Run it only on a node without other interactive users.
 
    - **The payee is a Safe multisig:** its signers send one Safe transaction, built in the
      Transaction Builder at https://safe.filecoin.io/, that calls
