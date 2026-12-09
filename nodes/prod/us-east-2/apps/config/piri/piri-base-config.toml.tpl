@@ -21,7 +21,7 @@ provider_registry = "${SERVICE_PROVIDER_REGISTRY_ADDRESS}"
 service = "${FWSS_ADDRESS}"
 service_view = "${FWSS_VIEW_ADDRESS}"
 payments = "${FILECOIN_PAY_ADDRESS}"
-payment_token = "${USDFC_TOKEN_ADDRESS}"
+payment_token = "${PAYMENT_TOKEN_ADDRESS}"
 
 # Piri keeps its blobs in S3-compatible object storage, in the bucket and folder
 # that path names: the piri dataset is sized for its config and state alone.
