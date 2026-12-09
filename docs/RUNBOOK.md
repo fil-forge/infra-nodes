@@ -2704,16 +2704,15 @@ gives up on a batch, and its blobs wait until it is freed.
      AddRoots fee is deducted from the allowance as well as from the payer's funds, so the
      allowance drains with use even when the payer holds plenty of the token. Filecoin Pay keeps
      a separate allowance for each token. A node is paid in the token at `PAYMENT_TOKEN_ADDRESS` in
-     its `node.env`: on staging that is FFTT, a 6-decimal test token that stands in for axlUSDC on
-     calibration. A node that has not moved to that variable still names USDFC in
-     `USDFC_TOKEN_ADDRESS`. Read the approval from an infra-nodes checkout on any machine with
+     its `node.env`: USDFC on prod, and on staging FFTT, a 6-decimal test token that stands in for
+     axlUSDC on calibration. Read the approval from an infra-nodes checkout on any machine with
      `cast`, setting `node` to the node's directory under `nodes/`, for example
      `staging/eu-central-3`:
 
      ```sh
      node=staging/eu-central-3
      set -a; . "nodes/${node:?}/node.env"; set +a
-     token="${PAYMENT_TOKEN_ADDRESS:-$USDFC_TOKEN_ADDRESS}"
+     token="$PAYMENT_TOKEN_ADDRESS"
      cast call "$FILECOIN_PAY_ADDRESS" \
        "operatorApprovals(address,address,address)(bool,uint256,uint256,uint256,uint256,uint256)" \
        "${token:?}" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
