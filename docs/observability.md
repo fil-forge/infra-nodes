@@ -753,12 +753,13 @@ postgres_wal_archive_pending{node="staging/eu-central-3"}
 The base backups log to the journal of `filone-postgres-backup.service`. Prod ships it with the
 rest of its journal. Staging's host Alloy needs a journal source of its own for it, which the
 staging section of the [runbook](RUNBOOK.md) gives, so that it carries the `-host` service name
-with the unit on the `unit` label, as on prod. WAL-G's errors for each segment go to the Postgres
-container's log:
+with the unit on the `unit` label, as on prod:
 
 ```logql
 {service_name=~"appliance-.*-host", unit="filone-postgres-backup.service"}
 ```
+
+WAL-G's errors for each segment go to the Postgres container's log, here staging's:
 
 ```logql
 {service_name="appliance-staging-eu-central-3-postgres"} |~ "(?i)wal-g|archive"
