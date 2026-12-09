@@ -36,7 +36,9 @@ glibc, and staging ran `postgres:16-alpine`, whose C library is musl.
 
 This change carries #492's commits too. Merged before the reset, it still archives nothing from the
 Alpine cluster: only a platform deploy restarts Postgres with archiving on, and #492's guard refuses
-every platform deploy on staging until the reset.
+every platform deploy on staging until the reset. Going back to the Alpine cluster once this has
+merged means reverting this change first, or switching staging's archiving off in the same revert,
+as the runbook's rollback for #492 says: the Alpine cluster cannot run WAL-G's glibc build.
 
 **Staging's Postgres restarts once when this change deploys.** Its service gains the three archive
 settings on its command line and three binds, so the platform deploy that follows the merge
@@ -57,8 +59,12 @@ staging's archive reaches back as far as its oldest base backup, so at most a we
 WAL pushes work under today's writer policy, so its archive fills from the first segment. A
 point-in-time restore needs a base backup to replay that WAL onto, though, so staging's restore
 test, and with it prod's switch-on, waits for the sentinel check. Meanwhile every reconcile pass on
-staging starts a base backup, as it does for any archive that has none yet, and each fails on the
-403; `filone-postgres-backup.service`'s journal shows every attempt.
+staging, every 5 minutes, starts a base backup, as it does for any archive that has none yet, and
+each fails on the 403: about 288 a day, each in `filone-postgres-backup.service`'s journal. By the
+time it fails, an attempt has started the backup in Postgres, which switches to a new WAL segment
+and takes an immediate checkpoint, and has written a small reservation marker that the bucket locks
+for its retention. Staging holds test data only, so the attempts do no harm there, but deciding
+the sentinel check before this change merges avoids them altogether.
 
 Staging also needs, besides the merge:
 
@@ -77,18 +83,23 @@ Turning it on for prod is two lines in `nodes/prod/us-east-2/platform/versions.e
 `POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`, as staging's read. That change waits
 for five things:
 
-1. **Base backups pass WAL-G's sentinel check.** Before it uploads anything, WAL-G v3.0.10's
-   `backup-push` checks whether the backup's stop sentinel,
-   `<region>/postgres/<archive>/basebackups_005/base_<segment>_backup_stop_sentinel.json`, already
-   exists. The check is a HEAD, which needs `s3:GetObject`. Central's writer policy grants that
-   only on `<region>/postgres/*.history*`, so every base backup fails at once with a 403, on staging
-   from its first. With `s3:GetObject` on `<region>/postgres/*_backup_stop_sentinel.json` it
-   succeeds. A sentinel holds the backup's name, LSNs, sizes and timestamps, and no table data.
-   v3.0.9 does not make the check and works under today's policy, sending `Content-MD5` where
-   v3.0.10 sends a CRC32 checksum; Object Lock accepts either. So either central adds that grant,
-   or both pins move to v3.0.9, staging's first. Which of the two is open, and the pins stay on
-   v3.0.10, the current release, until it is decided. Central's writer policy comes from one module
-   for every stage, so the grant would cover both nodes. WAL pushes are unaffected either way.
+1. **Base backups pass WAL-G's sentinel check.** WAL-G v3.0.10's `backup-push` starts the backup in
+   Postgres (`pg_backup_start`, a segment switch and an immediate checkpoint) and reserves its name
+   with a conditional PUT (`If-None-Match: *`) of
+   `<region>/postgres/<archive>/backup_reservations/basebackups_005/<name>.json`, which it leaves in
+   place. Then, before it uploads any of the data directory, it checks whether the backup's stop
+   sentinel, `<region>/postgres/<archive>/basebackups_005/base_<segment>_backup_stop_sentinel.json`,
+   already exists. The check is a HEAD, which needs `s3:GetObject`. Central's writer policy grants
+   that only on `<region>/postgres/*.history*`, so every base backup fails there with a 403, on
+   staging from its first. With `s3:GetObject` on `<region>/postgres/*_backup_stop_sentinel.json` it
+   succeeds against MinIO. Whether real S3 takes the conditional PUT on the Object Lock bucket is
+   untested; staging's first base backup after the grant shows it. A sentinel holds the backup's
+   name, LSNs, sizes and timestamps, and no table data. v3.0.9 does not make the check and works
+   under today's policy, sending `Content-MD5` where v3.0.10 sends a CRC32 checksum; Object Lock
+   accepts either. So either central adds that grant, or both pins move to v3.0.9, staging's first.
+   Which of the two is open, and the pins stay on v3.0.10, the current release, until it is decided.
+   Central's writer policy comes from one module for every stage, so the grant would cover both
+   nodes. WAL pushes are unaffected either way.
 2. **Staging has archived, and a point-in-time restore from staging's archive has worked**, by the
    runbook's "Restore Postgres from the archive into a scratch cluster". The restore needs a base
    backup in staging's archive, so this waits for the first item.

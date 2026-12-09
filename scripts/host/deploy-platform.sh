@@ -206,6 +206,10 @@ compose_platform up -d --no-recreate --remove-orphans
 
 echo "[6/7] Health"
 wait_healthy compose_platform 300
+# Again, now that Postgres is up: a cluster this deploy initialised, as in a
+# reset, has a system identifier the render above could not know, and archives
+# nothing until it has a config of its own.
+refresh_walg_config
 
 echo "[7/7] Piri and Ingot"
 if [ "$apps_stopped" -eq 1 ]; then

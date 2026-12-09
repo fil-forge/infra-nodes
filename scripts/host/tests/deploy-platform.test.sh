@@ -109,7 +109,7 @@ stop_apps() {
   FILONE_STOPPED_APPS="filone-piri-0 filone-ingot"
 }
 start_apps() { echo "start apps" >>"$STUB_STATE/calls"; }
-wait_healthy() { :; }
+wait_healthy() { echo "wait healthy" >>"$STUB_STATE/calls"; }
 config_hash_record() { echo "record $1 $2" >>"$STUB_STATE/calls"; }
 stamp_deploy_success() { echo "stamp $1" >>"$STUB_STATE/calls"; }
 request_openbao_snapshot() { :; }
@@ -146,6 +146,13 @@ before() {
   first="$(grep -nxE "$1" "$STUB_STATE/calls" | head -n 1 | cut -d: -f1)"
   second="$(grep -nxE "$2" "$STUB_STATE/calls" | head -n 1 | cut -d: -f1)"
   [ -n "$first" ] && [ -n "$second" ] && [ "$first" -lt "$second" ]
+}
+# again_after <first> <second>: the second call is recorded again after the first.
+again_after() {
+  local first last
+  first="$(grep -nxE "$1" "$STUB_STATE/calls" | head -n 1 | cut -d: -f1)"
+  last="$(grep -nxE "$2" "$STUB_STATE/calls" | tail -n 1 | cut -d: -f1)"
+  [ -n "$first" ] && [ -n "$last" ] && [ "$first" -lt "$last" ]
 }
 not_called() { ! called "$1"; }
 said() { grep -qF -- "$1" "$STUB_STATE/output"; }
@@ -201,6 +208,8 @@ deploy "Postgres changed, the move to PostgreSQL 18 allowed" postgres 0 0 0
 check "asks whether Postgres may move" called "postgres 18 check"
 check "recreates Postgres behind the gate" called "gate piri-0"
 check "recreates Postgres" called "up -d --force-recreate postgres"
+check "renders WAL-G's config again once the platform is healthy" \
+  again_after "wait healthy" "refresh walg config"
 check "succeeds" test "$status" -eq 0
 
 echo

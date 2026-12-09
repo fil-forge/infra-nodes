@@ -1518,9 +1518,10 @@ scripts/host/check-backup-target.sh
 ```
 
 It puts a small object at `<region>/provisioning-check/<UTC timestamp>` in the backup bucket. The
-key can neither read nor delete it; the bucket's lifecycle removes it after 36 days on prod and 8
-on staging, as it does every backup. An `InvalidAccessKeyId` means central deleted the key, usually
-by reissuing it, and the fix is `provision-backups.sh --replace` with the new wrapping token.
+key can neither read nor delete it; the bucket's lifecycle removes it after 36 days on prod, and on
+staging after 8 once fil-forge/infra-central#588 applies and 36 before, as it does every backup. An
+`InvalidAccessKeyId` means central deleted the key, usually by reissuing it, and the fix is
+`provision-backups.sh --replace` with the new wrapping token.
 
 **Reissue the backup key.** When the key leaked, or `provision-backups.sh` could not exchange its
 wrapping token, ask central to run the mint with `MINT_ARGS=--reissue-backup-key`. That deletes the
@@ -1658,10 +1659,10 @@ Each pass stamps the archiver's state, and each base backup its time, as describ
 [observability.md](observability.md#the-postgres-wal-archive). WAL-G sends a CRC32 checksum with
 every upload, which the bucket's Object Lock requires. Besides writing, it reads only timeline
 history files, which central's writer policy lets it read under the node's own prefix, and a base
-backup's stop sentinel, which v3.0.10 checks for before the upload and the policy does not grant
-yet. The key can't delete a backup or change a locked version, but a put to an existing key adds a
-newer current version, so a restore after a leaked key reads the versions written before the leak;
-central's
+backup's stop sentinel, which v3.0.10 checks for once it has started the backup in Postgres and
+reserved its name, and which the policy does not grant yet. The key can't delete a backup or
+change a locked version, but a put to an existing key adds a newer current version, so a restore
+after a leaked key reads the versions written before the leak; central's
 [backup target decision](https://github.com/fil-forge/infra-central/blob/main/docs/decisions/2026-11-appliance-backup-target.md)
 says more.
 
@@ -2127,14 +2128,19 @@ and hold these until step 7 passes:
    `lib.test.sh` and `deploy-platform.test.sh`, the sentences about it and the Alpine cluster in the
    comment on Postgres in staging's `platform/compose.yml`, and the note on its refusal in
    `docs/observability.md`. Since step 5 it has let every platform deploy on staging through, and it
-   never runs on prod. Until this step, a plain revert of the change is the way back.
+   never runs on prod. Until this step, a revert of the change is the way back, as below.
 
 To go back to the Alpine cluster before step 8: before step 1, a revert needs nothing else, since
 the guard has kept the Alpine cluster serving. From step 1 on, the apps must hold no state when the
 revert lands, because the revert removes the guard too. Before step 6 has started them they hold
-none. Once it has, reset them again first, as in steps 1 and 2, which also turns the timer off. Then
-merge a revert of the change; with the timer off, nothing brings it to the host by itself. Bring the
-host's checkout to it with the two `git` commands of step 4 and run
+none. Once it has, reset them again first, as in steps 1 and 2, which also turns the timer off.
+Once staging archives its WAL
+([the archive's decision record](decisions/2026-12-postgres-wal-archive.md)), revert that change
+first, or set staging's `platform/versions.env` to `POSTGRES_ARCHIVE_MODE=off` and
+`POSTGRES_ARCHIVE_TIMEOUT=0` in the same revert: the Alpine cluster cannot run WAL-G's glibc build,
+so with archiving on every segment would fail and `pg_wal` would grow on the host's root
+filesystem. Then merge a revert of the change; with the timer off, nothing brings it to the host by
+itself. Bring the host's checkout to it with the two `git` commands of step 4 and run
 `sudo scripts/host/deploy-platform.sh`: the Alpine cluster comes back with its roles and no app
 databases. Delete the cluster step 5 created, so that the change, merged again later, starts from
 an empty directory, with `sudo rm -rf /var/lib/fil-one/postgresql/18`. Reset central as in step 2

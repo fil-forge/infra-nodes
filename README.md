@@ -178,8 +178,8 @@ Linear.
 central's backup bucket, and another after each write to OpenBao.
 [Restore the appliance's OpenBao from a snapshot](docs/runbook/restore-openbao-from-snapshot.md)
 brings a lost store back, and [FIL-1166][] tracks the first restore drill on staging. Staging
-archives Postgres's WAL and takes daily base backups to the same bucket. Prod has the same, switched
-off until the preconditions in
+archives Postgres's WAL to the same bucket, and takes daily base backups there once WAL-G's sentinel
+check is resolved. Prod has the same, switched off until the preconditions in
 [the archive's decision record](docs/decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on)
 are met, among them a point-in-time restore from staging's archive. Postgres replication is
 [FIL-807][].
