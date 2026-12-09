@@ -443,15 +443,17 @@ prometheus.relabel "apps" {
 	}
 
 	// Every sender is named by the node, as every other series from this node
-	// is, except Piri. A node runs several Piris, and each sets
-	// service.instance.id to <node>/piri-<n>, so its instance is kept: set aside
-	// before the overwrite and put back after it.
+	// is, except the replicated ones. A node runs several Piris, each with
+	// service.instance.id <node>/piri-<n>, and the import service can run as
+	// several workers, each with <node>/import-service/<i>. Each replica sends
+	// its own cumulative counters, so its instance is kept: set aside before
+	// the overwrite and put back after it.
 	rule {
 		source_labels = ["job", "instance"]
 		separator     = ";"
-		regex         = "forge/piri;(.+)"
+		regex         = "forge/(?:piri|import-service);(.+)"
 		replacement   = "$1"
-		target_label  = "__tmp_piri_instance"
+		target_label  = "__tmp_replica_instance"
 	}
 
 	rule {
@@ -460,13 +462,13 @@ prometheus.relabel "apps" {
 	}
 
 	rule {
-		source_labels = ["__tmp_piri_instance"]
+		source_labels = ["__tmp_replica_instance"]
 		regex         = "(.+)"
 		target_label  = "instance"
 	}
 
 	rule {
 		action = "labeldrop"
-		regex  = "__tmp_piri_instance"
+		regex  = "__tmp_replica_instance"
 	}
 }

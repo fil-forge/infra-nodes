@@ -14,6 +14,10 @@ services:
     environment:
       IST1_IMPORT_SOCKET_DIR: /run/import-sockets
       IST1_IMPORT_WORKERS: ${IMPORT_SERVICE_WORKERS:-1}
+      # Names each worker's metrics, service.instance.id
+      # <node>/import-service/<i>, which config.alloy keeps as instance. The
+      # container's host name changes each time it is recreated.
+      IST1_IMPORT_NODE: ${FILONE_NODE}
     volumes:
       - type: bind
         source: /run/fil-one/import-sockets

@@ -176,8 +176,10 @@ compose file, and the service runs that many worker processes instead:
   to the site, which every worker shares.
 - **Health.** The service's container is healthy when every worker answers `GET /healthz` on its
   socket. The proxy checks the same path every 5 seconds and takes a worker out after three misses
-  in a row, and its own container is healthy when its admin endpoint answers. The deploy starts
-  the service and waits for it before it starts the proxy.
+  in a row, and its own container is healthy when its admin endpoint answers. The service's
+  supervisor checks it every 10 seconds, from a minute after a worker starts, and kills a worker
+  that misses three in a row, so a frozen worker restarts as one that exits does. The deploy
+  starts the service and waits for it before it starts the proxy.
 
 Worker mode needs an image that has it. `deploy-import.sh` asks the pinned image for its
 supervisor before it starts anything, and stops with a message when it has none, so leave
@@ -195,8 +197,8 @@ Switching on, start with one worker, then check through the proxy, from a client
   a box dials an address. The deploy gives it the first subject alternative name in the
   certificate for that.
 
-Then raise the count. Dashboards that read the service's metrics sum over `service.instance.id`,
-one per worker.
+Then raise the count. Each worker's metrics carry `instance="<node>/import-service/<i>"`, so
+dashboards that read the service's metrics sum over `instance`.
 
 ## Take it off the node
 

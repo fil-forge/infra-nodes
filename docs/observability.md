@@ -188,7 +188,8 @@ Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` f
 and prod,
 Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
 `openbao_snapshot_last_success_timestamp`, and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
-labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own and container series), and
+labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own and container series, and
+`<node>/import-service/<i>` on the OTLP series of the import service's workers), and
 `job`, which is `integrations/unix` for the host, `cadvisor` for containers, `caddy` for Caddy and
 `forge/piri` for Piri.
 
@@ -516,8 +517,10 @@ is restarted:
 {service_name="appliance-prod-us-east-2-import-service"} |= "supervisor worker-"
 ```
 
-Each worker pushes its own OTLP series, told apart by `service.instance.id`, which arrives as the
-`instance` label, so a query of the service's totals sums over it, as the ones below do.
+Each worker pushes its own OTLP series, told apart by `service.instance.id`,
+`<node>/import-service/<i>`, which arrives as the `instance` label, as Piri's does, so a query of
+the service's totals sums over it, as the ones below do. As one process, the service's series
+carry the node name as `instance`.
 
 The service also pushes its own metrics over OTLP to the node's Alloy, every minute, at the
 `OTEL_EXPORTER_OTLP_ENDPOINT` prod/us-east-2's `apps/compose.yml` sets. Compose names it
@@ -783,10 +786,10 @@ go.
 
   Replicas are the exception. Staging's `piri-0` to `piri-2` share one `service.name` (`piri`) and
   are told apart by `service.instance.id`, and prod's `config.alloy` keeps replicas apart only for
-  Piri:
-  its `prometheus.relabel "apps"` keeps `instance` for `job="forge/piri"` alone, and its container
-  log rules map only `piri-<n>` to the shared `service_name`. A new replicated service needs those
-  rules extended to it. Staging sets `instance` to the node for every series and names logs per
+  Piri and the import service's workers:
+  its `prometheus.relabel "apps"` keeps `instance` for `job="forge/piri"` and
+  `job="forge/import-service"` alone, and its container log rules map only `piri-<n>` to the
+  shared `service_name`. A new replicated service needs those rules extended to it. Staging sets `instance` to the node for every series and names logs per
   Compose service, so replicas there would need rules of their own too.
 - **Metrics scraped on prod.** Add a scrape to `nodes/prod/us-east-2/platform/config/alloy/config.alloy`,
   routed through a `prometheus.relabel` that sets `service_name` (built as
