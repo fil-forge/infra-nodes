@@ -17,7 +17,7 @@ uses the root token: deploys, reconcile passes and snapshots run as the host tok
 revoking the root token leaves them alone; step 2 checks that on the live tokens.
 
 Every snapshot taken before the rotation still holds the leaked token, and the backup bucket keeps
-each one for 35 days.
+each one for 35 days on prod and 7 on staging.
 [Snapshots taken before the rotation](#snapshots-taken-before-the-rotation) covers what that means
 for 1Password and for a later restore.
 
@@ -155,8 +155,11 @@ Each root-token item opens a range of snapshot keys, and the notes say which. Th
 - `<start>` is where the leaked token's range begins. On the first rotation that is
   `the first snapshot`. After an earlier rotation it is the key that rotation's step 6 printed,
   which the existing item's note names.
-- The delete date is 36 days after the rotation: the bucket locks a snapshot for 35 days and
-  deletes it a day later.
+- `<delete date>` is when the last snapshot holding the leaked token is gone. The bucket locks a
+  snapshot for 35 days on prod and 7 on staging and deletes it a day later, so that is 36 days after
+  the rotation on prod and 8 on staging, unless a staging snapshot holding the token was taken
+  before [fil-forge/infra-central#588](https://github.com/fil-forge/infra-central/pull/588) applied:
+  those keep their 35-day lock, so the date is 36 days after the last of them if that is later.
 
 ```text
 Root token of the local OpenBao on <stage>/<region>, minted <date> with
@@ -185,7 +188,7 @@ s3://<bucket>/<region>/openbao/ from <start> up to, not including,
   docs/runbook/replace-openbao-root-token.md, which revokes it a second time.
 
 Delete this item once the oldest key under s3://<bucket>/<region>/openbao/
-is <timestamp>.snap or later, on or after <date + 36 days>.
+is <timestamp>.snap or later, on or after <delete date>.
 ```
 
 Print the new token, copy it into the existing item, then clear the screen and the scrollback:
@@ -293,13 +296,16 @@ exit
 ## Snapshots taken before the rotation
 
 Every snapshot with a key before step 6's `<timestamp>` holds the leaked token. The bucket locks
-each snapshot for 35 days and deletes it a day later, so the last of them is gone about 36 days
-after the rotation. A snapshot unseals only through central's `appliance-unseal-<region>` transit
-key, so the leaked token in it is worth nothing to someone who cannot reach central.
+each snapshot for 35 days on prod and 7 on staging and deletes it a day later, so the last of them
+is gone about 36 days after the rotation on prod and 8 on staging, or, for a staging snapshot taken
+before [fil-forge/infra-central#588](https://github.com/fil-forge/infra-central/pull/588) applied,
+which keeps its 35-day lock, about 36 days after it was taken. A snapshot unseals only through
+central's `appliance-unseal-<region>` transit key, so the leaked token in it is worth nothing to
+someone who cannot reach central.
 
-A rotation inside those 36 days of an earlier one leaves three ranges of keys, each opened by a
-different root token, and a third rotation leaves four. The 1Password notes from step 4 name each
-item's range. To find the token a snapshot takes, pick the item whose range holds its key.
+A rotation made while snapshots from before an earlier one remain leaves three ranges of keys, each
+opened by a different root token, and a third rotation leaves four. The 1Password notes from step 4
+name each item's range. To find the token a snapshot takes, pick the item whose range holds its key.
 
 **Deleting the leaked token's item.** Delete it once the oldest key in the bucket is `<timestamp>`
 or later. From a laptop signed in to the stage's central account, on staging:

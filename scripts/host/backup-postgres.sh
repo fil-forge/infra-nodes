@@ -21,8 +21,8 @@
 # change a locked version, but a put to an existing key adds a newer current
 # version (central's docs/decisions/2026-11-appliance-backup-target.md). The
 # bucket locks each object for central's appliance_backups.retention_days, 35
-# days, and then expires it, so old base backups and the WAL after them age out
-# together.
+# days on prod and 7 on staging once fil-forge/infra-central#588 applies, and
+# then expires it, so old base backups and the WAL after them age out together.
 #
 # Runs from filone-postgres-backup.timer once a day. The platform deploy and
 # every reconcile pass enable the timer while the node archives and disable it

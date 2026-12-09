@@ -1518,9 +1518,9 @@ scripts/host/check-backup-target.sh
 ```
 
 It puts a small object at `<region>/provisioning-check/<UTC timestamp>` in the backup bucket. The
-key can neither read nor delete it; the bucket's lifecycle removes it after 36 days, as it does
-every backup. An `InvalidAccessKeyId` means central deleted the key, usually by reissuing it, and
-the fix is `provision-backups.sh --replace` with the new wrapping token.
+key can neither read nor delete it; the bucket's lifecycle removes it after 36 days on prod and 8
+on staging, as it does every backup. An `InvalidAccessKeyId` means central deleted the key, usually
+by reissuing it, and the fix is `provision-backups.sh --replace` with the new wrapping token.
 
 **Reissue the backup key.** When the key leaked, or `provision-backups.sh` could not exchange its
 wrapping token, ask central to run the mint with `MINT_ARGS=--reissue-backup-key`. That deletes the
@@ -1543,13 +1543,15 @@ marker to `state/openbao-snapshot-claimed` while it works; one left behind by a 
 harmless, and the next run takes it over. Runs take turns through
 `/run/fil-one/openbao-snapshot.lock`, so one started by hand waits for the timer's.
 
-A snapshot leaves the node as OpenBao wrote it. OpenBao encrypts every value before it reaches
-raft, and central's `appliance-unseal-<region>` transit key wraps the root key, so a snapshot
-cannot be read without the unseal key at central; the root token and recovery key alone cannot
-unseal it. Mount paths, policy names and secret names stay in plaintext. The bucket locks each
-snapshot in compliance mode for central's `appliance_backups.retention_days` (35 days on staging)
-and deletes it a day after that. Never raise `min_decryption_version` on the unseal key inside
-that window, or the older snapshots stop restoring.
+A snapshot leaves the node as OpenBao wrote it. OpenBao encrypts every value before it reaches raft,
+and central's `appliance-unseal-<region>` transit key wraps the root key, so a snapshot cannot be
+read without the unseal key at central; the root token and recovery key alone cannot unseal it.
+Mount paths, policy names and secret names stay in plaintext. The bucket locks each snapshot in
+compliance mode for central's `appliance_backups.retention_days`, 35 days on prod and 7 on staging,
+as [fil-forge/infra-central#588](https://github.com/fil-forge/infra-central/pull/588) sets it, and deletes it a day after that. A
+staging snapshot taken before that change applied keeps its 35-day lock. Never raise
+`min_decryption_version` on the unseal key inside that window, or the older snapshots stop
+restoring.
 
 To take one now, as root:
 
