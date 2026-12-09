@@ -1576,10 +1576,11 @@ switched off, with `off` and `0`, and [the decision
 record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on) lists what must be in
 place before a change sets them to `on` and `60`, a point-in-time restore from staging's archive
 among them. Until central's writer policy grants the base backup's sentinel check, which
-[fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590) adds, staging's base backups fail
-with a 403 while its WAL uploads, so its archive cannot be restored yet. A restore to a point in time needs a base backup from before that point and every
-segment after it, so the archive reaches back as far as the oldest base backup the bucket still
-holds, after which the bucket expires base backups and segments alike: 7 days on staging, as
+[fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590) adds, staging's
+base backups fail with a 403 while its WAL uploads, so its archive cannot be restored yet. A restore
+to a point in time needs a base backup from before that point and every segment after it, so the
+archive reaches back as far as the oldest base backup the bucket still holds, after which the bucket
+expires base backups and segments alike: 7 days on staging, as
 [fil-forge/infra-central#588](https://github.com/fil-forge/infra-central/pull/588) sets it, and 35
 on prod.
 
@@ -1661,10 +1662,11 @@ every upload, which the bucket's Object Lock requires. Besides writing, it reads
 history files, which central's writer policy lets it read under the node's own prefix, and a base
 backup's stop sentinel, which v3.0.10 checks for once it has started the backup in Postgres and
 reserved its name, and which the policy grants once
-[fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590) applies. The key can't delete a backup or
-change a locked version, but a put to an existing key adds a newer current version, so a restore
-after a leaked key reads the versions written before the leak; central's
-[backup target decision](https://github.com/fil-forge/infra-central/blob/main/docs/decisions/2026-11-appliance-backup-target.md)
+[fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590) applies. The key
+can't delete a backup or change a locked version, but a put to an existing key adds a newer current
+version, so a restore after a leaked key reads the versions written before the leak; central's
+[backup target
+decision](https://github.com/fil-forge/infra-central/blob/main/docs/decisions/2026-11-appliance-backup-target.md)
 says more.
 
 **Restore Postgres from the archive into a scratch cluster.** This has been exercised in Docker
@@ -2241,10 +2243,17 @@ archive has its first, so the journal shows each attempt:
 
 - `WAL-G ... is not installed` means run `install-tools.sh`.
 - A 403 on `HeadObject` for a `_backup_stop_sentinel.json` means central's writer policy does not
-  grant the sentinel check yet; [fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590)
-  adds it, and [the decision record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on)
-  says why. Staging fails this way on every attempt until that applies, and is not on the alert's
-  list until then.
+  grant the sentinel check yet. Central adds it in
+  [fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590), and
+  [the decision record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on) says why.
+  Staging fails this way on every attempt until that applies, and is not on the alert's list until
+  then. If the 403 goes on after it has applied, run central's
+  `scripts/check-appliance-backup-access.sh <stage> <region>`. A failed `get missing ... returns
+  404` means S3 answers a missing key with a 403 despite the writer's prefix-limited
+  `s3:ListBucket`, which central has to fix in its writer policy.
+- `cannot reserve backup name ... no backup data uploaded` means S3 refused the put, sent with
+  `If-None-Match: *`, that reserves the backup's name. The same check's `put ... if absent` shows
+  whether S3 takes such puts on central's bucket at all.
 - `discard-wal is set` means the off switch is set; see the next two entries.
 - With no attempts at all, check that the timer is enabled
   (`systemctl list-timers filone-postgres-backup.timer`). Each pass enables it while `versions.env`

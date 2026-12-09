@@ -94,26 +94,27 @@ for five things:
    that only on `<region>/postgres/*.history*`, so every base backup fails there with a 403, on
    staging from its first. Central grants `s3:GetObject` on
    `<region>/postgres/*_backup_stop_sentinel.json` in
-   [fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590), and the pins stay on v3.0.10,
-   the current release. With that grant a base backup succeeds against MinIO. Whether real S3 takes
-   the conditional PUT on the Object Lock bucket, and answers a missing sentinel with a 404 rather
-   than a 403, is untested; central's access check tests both once the grant applies, and staging's
-   first base backup after it shows them. A sentinel holds backup metadata (LSNs, sizes, times, the
-   host name and data directory) and no table data. v3.0.9 does not make the check and works under
-   today's policy, sending `Content-MD5` where v3.0.10 sends a CRC32 checksum, but pinning it would
-   only put the check off to the next upgrade. Central's writer policy comes from one module for
-   every stage, so the grant covers both nodes. WAL pushes are unaffected.
-2. **Staging has archived, and a point-in-time restore from staging's archive has worked**, by the
-   runbook's "Restore Postgres from the archive into a scratch cluster". The restore needs a base
-   backup in staging's archive, so this waits for the first item.
-3. **Someone runs `scripts/host/install-tools.sh` on prod**, which installs the pinned WAL-G. The
-   deploys never download anything.
-4. **The WAL-rate figures have been read.** `postgres_wal_position_bytes` has run on prod since
-   the WAL-rate change. Its peak two-hour rate gives the upload bandwidth the archive needs and how
-   fast `pg_wal` grows while archiving fails, and its daily increase gives what the archive takes in.
-5. **A decision on encryption for prod.** RFC 37 sends the archive unencrypted at first, and
-   staging's is. Encryption with only the public key on the node does not work through a timeline
-   change; see [Encryption](#encryption-is-blocked-on-the-history-overwrite-check).
+   [fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590), and the pins
+   stay on v3.0.10, the current release. With that grant a base backup succeeds against MinIO.
+   Whether real S3 takes the conditional PUT on the Object Lock bucket, and answers a missing
+   sentinel with a 404 rather than a 403, is untested. The history file check, which archiving needs
+   after a promotion, relies on the same 404. Central's access check tests these once the grant
+   applies, and staging's first base backup after it shows them. A sentinel holds backup metadata
+   (LSNs, sizes, times, the host name and data directory) and no table data. v3.0.9 does not make
+   the check and works under today's policy, sending `Content-MD5` where v3.0.10 sends a CRC32
+   checksum, but pinning it would only put the check off to the next upgrade. Central's writer
+   policy comes from one module for every stage, so the grant covers both nodes. WAL pushes are
+   unaffected. 2. **Staging has archived, and a point-in-time restore from staging's archive has
+   worked**, by the runbook's "Restore Postgres from the archive into a scratch cluster". The
+   restore needs a base backup in staging's archive, so this waits for the first item. 3. **Someone
+   runs `scripts/host/install-tools.sh` on prod**, which installs the pinned WAL-G. The deploys
+   never download anything. 4. **The WAL-rate figures have been read.**
+   `postgres_wal_position_bytes` has run on prod since the WAL-rate change. Its peak two-hour rate
+   gives the upload bandwidth the archive needs and how fast `pg_wal` grows while archiving fails,
+   and its daily increase gives what the archive takes in. 5. **A decision on encryption for prod.**
+   RFC 37 sends the archive unencrypted at first, and staging's is. Encryption with only the public
+   key on the node does not work through a timeline change; see
+   [Encryption](#encryption-is-blocked-on-the-history-overwrite-check).
 
 Once a node's first base backup has landed, it goes into infra-central's
 `appliance_postgres_archive_appliances`, so that the three archive alerts cover it: staging once
