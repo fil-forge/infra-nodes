@@ -33,8 +33,8 @@
 # overlapping it.
 #
 # A backup counts as the archive's only if the archive gained no gap while it
-# ran, as far as the reconcile passes saw: no off switch, and archiving on
-# throughout. With WAL missing meanwhile it may not restore. One that does not
+# ran, as far as the reconcile passes and platform deploys saw: no off switch,
+# and archiving on throughout. With WAL missing meanwhile it may not restore. One that does not
 # count fails the run, and a reconcile pass starts another once the node
 # archives again.
 #

@@ -235,9 +235,10 @@ pass has seen it takes the record with it.
 A base backup running while the switch is set may lack WAL it needs. Each run places a claim beside
 the record before it starts, then checks the switch, and a pass that finds the switch set drops the
 claim with the record. A run whose claim has gone, or that finds the switch set when it finishes,
-records nothing and fails. A pass that finds archiving off drops both too. One case is left: a
-switch set and cleared between two passes, five minutes apart, while a backup runs. The runbook's
-step for clearing the switch takes a new base backup, which covers it.
+records nothing and fails. A pass that finds archiving off drops both too, as does a platform deploy
+that turns it off. One case is left: a switch set and cleared between two passes, five minutes
+apart, while a backup runs. The runbook's step for clearing the switch takes a new base backup,
+which covers it.
 
 ## Encryption is blocked on the history overwrite check
 
