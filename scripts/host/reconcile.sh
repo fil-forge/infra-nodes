@@ -52,6 +52,12 @@ echo "=== reconcile ($FILONE_NODE) ==="
 # scripts below take the same lock when they are run on their own.
 take_deploy_lock
 
+# Report Postgres's WAL position first, so that a pass that fails later, in
+# the fetch, a token renewal or a deploy, still measures it. It only reads,
+# warns instead of failing and gives psql ten seconds; lib.sh says what it
+# writes.
+stamp_postgres_wal
+
 # --- 1. Update the checkout -------------------------------------------------
 
 # Refuse to clobber hand edits. The reset below would discard uncommitted

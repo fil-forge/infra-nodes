@@ -1403,6 +1403,80 @@ stamp_deploy_success() {
   publish_node_status
 }
 
+# Report the node's Postgres WAL position and the size of its databases to
+# Alloy's textfile collector, in postgres.prom. They measure what archiving the
+# WAL would cost before it is turned on:
+#
+#   postgres_wal_position_bytes    where Postgres is writing WAL, in bytes from
+#                                  0/0. It only moves forward, so its rate() is
+#                                  the WAL the node writes per second, and no
+#                                  statistics reset touches it.
+#   postgres_databases_size_bytes  pg_database_size summed over every
+#                                  database: about what a base backup copies,
+#                                  less the WAL it carries.
+#
+# reconcile.sh calls it on every pass. It only reads, and it never fails or
+# holds up the pass: psql gets ten seconds, its query eight, so a wedged
+# Postgres is not left a backend per pass, and every failure is a warning.
+# When Postgres is not running or gives no answer, it removes postgres.prom, so
+# the series stop rather than stay at a value that no longer moves.
+#
+# Over the container's own socket, as admin, as reset-apps.sh queries it: the
+# image trusts local connections, so no password is involved. The container is
+# found by its Compose labels, as ensure_app_database finds it.
+stamp_postgres_wal() {
+  local container values tmp status=0 nl=$'\n'
+  if ! container="$(docker ps -q --filter label=com.docker.compose.project=filone-platform \
+    --filter label=com.docker.compose.service=postgres)"; then
+    postgres_wal_unreported "Docker did not list the Postgres container"
+    return 0
+  fi
+  container="${container%%"$nl"*}"
+  if [ -z "$container" ]; then
+    postgres_wal_unreported "Postgres is not running"
+    return 0
+  fi
+
+  # One row, the two numbers separated by a space. Anything else, an error
+  # included, is no answer.
+  values="$(docker exec -e PGOPTIONS='-c statement_timeout=8s' "$container" timeout 10 \
+    psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F ' ' -c \
+    "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0'),
+            (SELECT sum(pg_database_size(oid)) FROM pg_database)" 2>&1)" || status=$?
+  # timeout stops psql silently, with 124 from GNU's (Debian) and 143 from
+  # BusyBox's (Alpine).
+  case "$status" in 124 | 143) values="no answer within ten seconds" ;; esac
+  if [ "$status" -ne 0 ] || [[ ! "$values" =~ ^[0-9]+\ [0-9]+$ ]]; then
+    postgres_wal_unreported "Postgres gave no WAL position (status $status): $(printf '%s' "$values" | tr '\n' ' ')"
+    return 0
+  fi
+
+  # Written aside and moved, as deploy.prom is, so a scrape never reads half a
+  # file. Both families are declared here and in no other file.
+  if ! tmp="$(mktemp "$FILONE_METRICS_DIR/.postgres.XXXXXX")"; then
+    postgres_wal_unreported "could not create a file in $FILONE_METRICS_DIR"
+    return 0
+  fi
+  if ! printf '%s\n' \
+    "# HELP postgres_wal_position_bytes Where Postgres is writing WAL, in bytes from 0/0. Its rate is the WAL written per second." \
+    "# TYPE postgres_wal_position_bytes counter" \
+    "postgres_wal_position_bytes ${values% *}" \
+    "# HELP postgres_databases_size_bytes The size of every database in Postgres, summed." \
+    "# TYPE postgres_databases_size_bytes gauge" \
+    "postgres_databases_size_bytes ${values#* }" >"$tmp" ||
+    ! chmod 0644 "$tmp" || ! mv "$tmp" "$FILONE_METRICS_DIR/postgres.prom"; then
+    rm -f "$tmp" || true
+    postgres_wal_unreported "could not write $FILONE_METRICS_DIR/postgres.prom"
+  fi
+}
+
+# Warn that this pass reports no WAL position, and remove the last report.
+postgres_wal_unreported() {
+  echo "WARNING: $1; Postgres's WAL position goes unreported this pass" >&2
+  rm -f "$FILONE_METRICS_DIR/postgres.prom" ||
+    echo "WARNING: could not remove $FILONE_METRICS_DIR/postgres.prom, which keeps its last values" >&2
+}
+
 # --- The status document ---------------------------------------------------
 
 # Write what this node is running to a file Caddy serves at
