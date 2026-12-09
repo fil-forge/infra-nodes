@@ -1702,7 +1702,7 @@ Two steps differ on prod:
    alerts](#piris-proving-alerts) say where to look when they do not.
 
 **Reset the apps on staging.** This drops the `ingot` and Piri databases and empties the apps'
-data directories; the next deploy recreates the databases empty. It keeps the node's identity: OpenBao and its
+data directories; `provision-apps.sh` recreates the databases empty. It keeps the node's identity: OpenBao and its
 unseal token, every key and wallet, and the hilt proof. The node is reset first, and the apps stay
 stopped until central has been reset too:
 
@@ -1713,11 +1713,13 @@ scripts/host/reset-apps.sh
 It shows what it will stop, drop and empty, and asks you to type `reset-<stage>`; `--yes` skips the
 question. It refuses any other stage, production included; the paragraph below covers
 production. It disables `filone-reconcile.timer` before it stops the apps,
-because a reconcile pass starts any app container that is not running. Once central is reset, start
-the apps with `provision-apps.sh`, not `deploy-apps.sh`: each Piri's data directory is empty, so
-each creates a new proof set, which only `provision-apps.sh` allows, and needs onboarding again. It
-is safe to rerun and skips the secrets OpenBao already holds. `systemctl enable --now
-filone-reconcile.timer` then turns reconcile back on. infra-central's
+because a reconcile pass starts any app container that is not running. Once central is reset, run
+`keygen.sh` and start the apps with `provision-apps.sh`, not `deploy-apps.sh`: each Piri's data
+directory is empty, so each creates a new proof set, which only `provision-apps.sh` allows, and
+needs onboarding again. Until it is onboarded each Piri restarts and `provision-apps.sh` stops with
+`deploy-apps.sh failed`. Onboard each Piri from infra-central with `make onboard-appliance`, then
+rerun `provision-apps.sh` for its acceptance checks; it is safe to rerun and skips the secrets
+OpenBao already holds. `systemctl enable --now filone-reconcile.timer` then turns reconcile back on. infra-central's
 [app reset guide](https://github.com/fil-forge/infra-central/blob/main/docs/reset-apps.md) has the
 full order, and the on-chain cost of leaving the old proof sets behind.
 
@@ -1730,7 +1732,7 @@ scripts/host/reset-apps.sh --production
 ```
 
 It always asks you to type `reset-prod`; `--yes` is refused. The apps start again with
-`provision-apps.sh`, as on staging. Two things on this node are outside
+`keygen.sh` and `provision-apps.sh`, as on staging. Two things on this node are outside
 what it wipes. Ingot's catalog log has a dataset of its own, `ingot/segments`, which the reset does
 not empty: it stops before changing anything when that dataset holds data. Piri's blobs and IPNI
 adverts are in the site's object storage, under the path `PIRI_S3_PATH` names, and stay there.
