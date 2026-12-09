@@ -1518,8 +1518,9 @@ scripts/host/check-backup-target.sh
 ```
 
 It puts a small object at `<region>/provisioning-check/<UTC timestamp>` in the backup bucket. The
-key can neither read nor delete it; the bucket's lifecycle removes it after 36 days on prod, and on
-staging after 8 once fil-forge/infra-central#588 applies and 36 before, as it does every backup. An
+key can neither read nor delete it; the bucket's lifecycle removes it after 36 days on prod and 8
+on staging, or 36 for one staging wrote before fil-forge/infra-central#588 applied on 2026-12-09, as
+it does every backup. An
 `InvalidAccessKeyId` means central deleted the key, usually by reissuing it, and the fix is
 `provision-backups.sh --replace` with the new wrapping token.
 
