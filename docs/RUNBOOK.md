@@ -2304,18 +2304,17 @@ gives up on a batch, and its blobs wait until it is freed.
      Filecoin Pay). It hits every Piri on the node at once, because they share one payer. Each
      AddRoots fee is deducted from the allowance as well as from the payer's funds, so the
      allowance drains with use even when the payer holds plenty of the token. Filecoin Pay keeps
-     a separate allowance for each token. A node whose `node.env` sets `STORAGE_TERMS_ID` creates
-     its data sets under storage terms that pay in another token: on staging that is FFTT, a
-     6-decimal test token that stands in for axlUSDC on calibration, at `FFTT_TOKEN_ADDRESS`. A
-     node without it pays in USDFC, at `USDFC_TOKEN_ADDRESS`. Data
-     sets created before a node switched keep paying in USDFC. Read the approval from an
-     infra-nodes checkout on any machine with `cast`, setting `node` to the node's directory
-     under `nodes/`, for example `staging/eu-central-3`, and `token` to the token's address:
+     a separate allowance for each token. A node is paid in the token at `PAYMENT_TOKEN_ADDRESS` in
+     its `node.env`: on staging that is FFTT, a 6-decimal test token that stands in for axlUSDC on
+     calibration. A node that has not moved to that variable still names USDFC in
+     `USDFC_TOKEN_ADDRESS`. Read the approval from an infra-nodes checkout on any machine with
+     `cast`, setting `node` to the node's directory under `nodes/`, for example
+     `staging/eu-central-3`:
 
      ```sh
      node=staging/eu-central-3
      set -a; . "nodes/${node:?}/node.env"; set +a
-     token="$FFTT_TOKEN_ADDRESS"   # or "$USDFC_TOKEN_ADDRESS"
+     token="${PAYMENT_TOKEN_ADDRESS:-$USDFC_TOKEN_ADDRESS}"
      cast call "$FILECOIN_PAY_ADDRESS" \
        "operatorApprovals(address,address,address)(bool,uint256,uint256,uint256,uint256,uint256)" \
        "${token:?}" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
@@ -2327,14 +2326,13 @@ gives up on a batch, and its blobs wait until it is freed.
      set's reserve adds about 0.5 USDFC of usage, so allow at least 0.5 per Piri above the
      usage, plus room for fees. Under storage terms the top-up follows the storage terms' price. The
      payer wallet lives in infra-central: ask whoever runs it to raise the allowance there, with
-     the node's stage in `STAGE` (`staging` for `staging/eu-central-3`), and `--token fftt` for
-     FFTT:
+     the node's stage in `STAGE`. Without `--token` it funds USDFC:
 
      ```sh
-     # The allowance in USDFC: data sets on record zero, and every node without STORAGE_TERMS_ID
-     make fund-payer STAGE=staging FUND_ARGS="--lockup-allowance <amount>"
-     # The allowance in FFTT: data sets under staging's storage terms (STORAGE_TERMS_ID)
+     # staging/eu-central-3, paid in FFTT
      make fund-payer STAGE=staging FUND_ARGS="--token fftt --lockup-allowance <amount>"
+     # prod/us-east-2, paid in USDFC
+     make fund-payer STAGE=prod FUND_ARGS="--lockup-allowance <amount>"
      ```
 
      The amount is in whole tokens. Its dry run must name this node's `PAYER_ADDRESS`, or `STAGE`
