@@ -460,10 +460,11 @@ postgres_base_backup() {
 # The deadman for the base backups, in the shape of the OpenBao snapshot stamp.
 #
 # Records nothing, and fails, when the off switch is set, or when the run's
-# claim has gone because a reconcile pass found the archive gaining a gap while
-# the backup ran (forget_postgres_base_backup): segments the backup needs may
-# not have been archived, so it may not restore. The record goes too, so a pass
-# starts a base backup once the node archives again.
+# claim has gone because a reconcile pass, or a platform deploy that turns
+# archiving off, found the archive gaining a gap while the backup ran
+# (forget_postgres_base_backup): segments the backup needs may not have been
+# archived, so it may not restore. The record goes too, so a pass starts a base
+# backup once the node archives again.
 stamp_postgres_backup_success() {
   local archive="$1" record tmp
   if [ -e "$FILONE_WALG_DISCARD" ] || [ ! -e "$(postgres_backup_claim)" ]; then
@@ -513,7 +514,7 @@ stamp_postgres_archive() {
   local prom="$FILONE_METRICS_DIR/postgres-archive.prom"
   node_has_walg || return 0
   if ! node_archives_wal; then
-    rm -f "$prom"
+    rm -f "$prom" || echo "  WARNING: could not remove $prom, which keeps its last values" >&2
     forget_postgres_base_backup
     return 0
   fi
@@ -538,7 +539,7 @@ stamp_postgres_archive() {
   read -r on recovery archived failed last_archived last_failed pending oldest <<<"$row"
   # A standby archives nothing with archive_mode=on, and its primary reports.
   if [ "$on" != on ] || [ "$recovery" != f ]; then
-    rm -f "$prom"
+    rm -f "$prom" || echo "  WARNING: could not remove $prom, which keeps its last values" >&2
     forget_postgres_base_backup
     return 0
   fi
