@@ -1737,6 +1737,72 @@ adverts are in the site's object storage, under the path `PIRI_S3_PATH` names, a
 Check that folder is empty first, and clear it by hand if it is not, taking care to stay inside it:
 the bucket is shared with other data.
 
+**Change the payee of a node's Piris.** Each Piri is registered in the ServiceProviderRegistry as a
+provider with two addresses: the worker, which is the Piri's owner wallet, and the payee, which
+Filecoin Pay settles its earnings to. Piri sends `PAYEE_ADDRESS` only when it registers, and a reset
+keeps the registration, so changing `PAYEE_ADDRESS` alone changes nothing. Only the current payee
+can remove a provider. Once a provider is removed, the next `provision-apps.sh` registers it again
+under a new provider ID, with the payee from `node.env`. The registry's owner can instead move a
+payee with `changePayee`. Do this only as part of a reset of the node's apps (above), because the
+old proof sets belong to the old provider.
+
+1. Reset the node and central as above, and leave the apps stopped.
+2. Merge the new `PAYEE_ADDRESS` into `nodes/<node>/node.env` and update the node's checkout.
+3. On the node as root, run `bash` first: root's shell is fish, which rejects the variable and
+   function syntax below. Then list each Piri's provider:
+
+   ```sh
+   . /etc/fil-one/node.conf
+   set -a; . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/node.env"; set +a
+   rpc=https://api.calibration.node.glif.io/rpc/v1
+   piri_bao() {
+     BAO_TOKEN="$(cat /etc/fil-one/bao-token)" docker exec -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN \
+       filone-openbao bao kv get -mount=filone -field="$2" "$1"
+   }
+   piris=$(docker compose --project-directory "$FILONE_CHECKOUT/nodes/$FILONE_NODE/apps" \
+     config --no-interpolate --services | grep -E '^piri-[0-9]+$' | sort -V)
+
+   for piri in $piris; do
+     address="$(piri_bao "$piri" owner_wallet_address)"
+     echo "$piri $address"
+     cast call "$SERVICE_PROVIDER_REGISTRY_ADDRESS" \
+       'getProviderByAddress(address)((uint256,(address,address,string,string,bool)))' \
+       "$address" --rpc-url "$rpc"
+     cast balance --ether "$address" --rpc-url "$rpc"
+   done
+   ```
+
+   Each provider shows its ID, its worker, its payee, its name and description, and `true` for
+   active. Each wallet needs at least 6 tFIL: registering again costs 5, which is not refunded, and
+   the gas comes from the same wallet.
+4. Remove the providers, from their current payee:
+   - **The payee is the Piri's own owner wallet** (it registered without `PAYEE_ADDRESS`): send
+     `removeProvider()` from each wallet, in the same `bash` session:
+
+     ```sh
+     for piri in $piris; do
+       cast send --private-key "0x$(piri_bao "$piri" owner_wallet_key)" \
+         "$SERVICE_PROVIDER_REGISTRY_ADDRESS" 'removeProvider()' --rpc-url "$rpc"
+     done
+     ```
+
+     `cast` takes a raw key only as `--private-key`; it ignores an `ETH_PRIVATE_KEY` variable. The
+     key stays out of the terminal and the shell history, which records the `$(...)` unexpanded,
+     but it is in `cast`'s command line while `cast` runs, a few seconds per Piri, where any user on
+     the node can read it with `ps`. Run it only on a node without other interactive users.
+
+   - **The payee is a Safe multisig:** its signers send one Safe transaction, built in the
+     Transaction Builder at https://safe.filecoin.io/, that calls
+     `removeProvider(uint256 providerId, bytes signature)` on `SERVICE_PROVIDER_REGISTRY_ADDRESS`
+     once per provider, with the IDs from step 3 and `0x` as the signature.
+     `removeProvider()` without arguments does not work here: it looks the provider up by the
+     caller's address, which only finds it when the worker calls, and requires that caller to be
+     the payee too.
+
+   Run the loop from step 3 again: each provider now shows `false` for active.
+5. Start the apps with `provision-apps.sh` and turn reconcile back on, as the reset describes.
+   Each Piri registers as a new provider with the new payee.
+
 **Move Ingot's data directory on staging.** A one-off for the change that moved it from the ZFS pool
 to `/var/lib/fil-one/ingot` on the root SSD. The directory holds the catalog log under `segments`
 and the cache, so copy them across before the new mount goes live. Before merging
@@ -2303,31 +2369,48 @@ gives up on a batch, and its blobs wait until it is freed.
      warm storage contract is used up (`OperatorLockupAllowanceExceeded(allowed, attemptedUsage)` in
      Filecoin Pay). It hits every Piri on the node at once, because they share one payer. Each
      AddRoots fee is deducted from the allowance as well as from the payer's funds, so the
-     allowance drains with use even when the payer holds plenty of USDFC. Read the approval from
-     an infra-nodes checkout on any machine with `cast`, setting `node` to the node's directory
-     under `nodes/`, for example `staging/eu-central-3`:
+     allowance drains with use even when the payer holds plenty of the token. Filecoin Pay keeps
+     a separate allowance for each token. A node is paid in the token at `PAYMENT_TOKEN_ADDRESS` in
+     its `node.env`: on staging that is FFTT, a 6-decimal test token that stands in for axlUSDC on
+     calibration. A node that has not moved to that variable still names USDFC in
+     `USDFC_TOKEN_ADDRESS`. Read the approval from an infra-nodes checkout on any machine with
+     `cast`, setting `node` to the node's directory under `nodes/`, for example
+     `staging/eu-central-3`:
 
      ```sh
      node=staging/eu-central-3
      set -a; . "nodes/${node:?}/node.env"; set +a
+     token="${PAYMENT_TOKEN_ADDRESS:-$USDFC_TOKEN_ADDRESS}"
      cast call "$FILECOIN_PAY_ADDRESS" \
        "operatorApprovals(address,address,address)(bool,uint256,uint256,uint256,uint256,uint256)" \
-       "$USDFC_TOKEN_ADDRESS" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
+       "${token:?}" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
        --rpc-url https://api.calibration.node.glif.io/rpc/v1
      ```
 
-     The third and fifth values are the lockup allowance and its usage, in USDFC with 18
-     decimals. An AddRoots that tops up a data set's reserve adds about 0.5 USDFC of usage, so
-     allow at least 0.5 per Piri above the usage, plus room for fees. The payer wallet lives in
-     infra-central: ask whoever runs it to raise the allowance there, with the node's stage in
-     `STAGE` (`staging` for `staging/eu-central-3`):
+     The third and fifth values are the lockup allowance and its usage, in the token's smallest
+     unit: USDFC has 18 decimals and FFTT 6. Under USDFC, an AddRoots that tops up a data
+     set's reserve adds about 0.5 USDFC of usage, so allow at least 0.5 per Piri above the
+     usage, plus room for fees. Under storage terms the top-up follows the storage terms' price.
+     Who raises the allowance depends on the node's payer:
 
-     ```sh
-     make fund-payer STAGE=staging FUND_ARGS="--lockup-allowance <USDFC>"
-     ```
+     - **prod/us-east-2:** the payer wallet lives in infra-central. Ask whoever runs it to raise
+       the allowance there:
 
-     Its dry run must name this node's `PAYER_ADDRESS`, or `STAGE` names the wrong stage. Without
-     `--lockup-allowance` it sets the allowance to 3 USDFC, which may be lower than the usage. Once the new allowance shows in the call above, go to step 5.
+       ```sh
+       make fund-payer STAGE=prod FUND_ARGS="--lockup-allowance <amount>"
+       ```
+
+       The amount is in whole tokens. Its dry run must name this node's `PAYER_ADDRESS`, or
+       `STAGE` names the wrong stage. Without `--lockup-allowance` it sets the allowance to 3
+       tokens, which may be lower than the usage.
+     - **staging/eu-central-3:** the payer is a Safe multisig, managed through
+       https://safe.filecoin.io/. Ask its signers for a Safe transaction that calls
+       `setOperatorApproval(token, operator, approved, rateAllowance, lockupAllowance,
+       maxLockupPeriod)` on `FILECOIN_PAY_ADDRESS`, with `token` and `operator` as in the call
+       above, `approved` true, the new lockup allowance in base units (FFTT has 6 decimals), and
+       the second and sixth values of the call above unchanged.
+
+     Once the new allowance shows in the call above, go to step 5.
    - **It holds FIL and the error is something else:** record the last AddRoots error from step 2
      on the incident and post it in `#filone-eng` on Slack. Go to step 5 once the error is
      understood and fixed, or straight away if the logs showed no error, since the batch may have
