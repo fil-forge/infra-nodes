@@ -2324,20 +2324,27 @@ gives up on a batch, and its blobs wait until it is freed.
      The third and fifth values are the lockup allowance and its usage, in the token's smallest
      unit: USDFC has 18 decimals and FFTT 6. Under USDFC, an AddRoots that tops up a data
      set's reserve adds about 0.5 USDFC of usage, so allow at least 0.5 per Piri above the
-     usage, plus room for fees. Under storage terms the top-up follows the storage terms' price. The
-     payer wallet lives in infra-central: ask whoever runs it to raise the allowance there, with
-     the node's stage in `STAGE`. Without `--token` it funds USDFC:
+     usage, plus room for fees. Under storage terms the top-up follows the storage terms' price.
+     Who raises the allowance depends on the node's payer:
 
-     ```sh
-     # staging/eu-central-3, paid in FFTT
-     make fund-payer STAGE=staging FUND_ARGS="--token fftt --lockup-allowance <amount>"
-     # prod/us-east-2, paid in USDFC
-     make fund-payer STAGE=prod FUND_ARGS="--lockup-allowance <amount>"
-     ```
+     - **prod/us-east-2:** the payer wallet lives in infra-central. Ask whoever runs it to raise
+       the allowance there:
 
-     The amount is in whole tokens. Its dry run must name this node's `PAYER_ADDRESS`, or `STAGE`
-     names the wrong stage. Without `--lockup-allowance` it sets the allowance to 3 tokens, which
-     may be lower than the usage. Once the new allowance shows in the call above, go to step 5.
+       ```sh
+       make fund-payer STAGE=prod FUND_ARGS="--lockup-allowance <amount>"
+       ```
+
+       The amount is in whole tokens. Its dry run must name this node's `PAYER_ADDRESS`, or
+       `STAGE` names the wrong stage. Without `--lockup-allowance` it sets the allowance to 3
+       tokens, which may be lower than the usage.
+     - **staging/eu-central-3:** the payer is a Safe multisig, managed through
+       https://safe.filecoin.io/. Ask its signers for a Safe transaction that calls
+       `setOperatorApproval(token, operator, approved, rateAllowance, lockupAllowance,
+       maxLockupPeriod)` on `FILECOIN_PAY_ADDRESS`, with `token` and `operator` as in the call
+       above, `approved` true, the new lockup allowance in base units (FFTT has 6 decimals), and
+       the second and sixth values of the call above unchanged.
+
+     Once the new allowance shows in the call above, go to step 5.
    - **It holds FIL and the error is something else:** record the last AddRoots error from step 2
      on the incident and post it in `#filone-eng` on Slack. Go to step 5 once the error is
      understood and fixed, or straight away if the logs showed no error, since the batch may have
