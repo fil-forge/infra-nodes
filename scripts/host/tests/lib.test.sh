@@ -16,7 +16,8 @@
 # import service's helpers: its placeholders, address, password file, DSN
 # check and site secret file, the hash a changed render forgets, the container
 # removed when a setting is a placeholder again, and the key source its compose
-# definition gives it.
+# definition gives it; and the check that holds staging's move to PostgreSQL 18
+# until the apps are reset.
 #
 # No real mount is made. Stub stat, mv, cp and install come first on PATH: stat
 # reports a directory named in $STUB_STATE/mounts as on a device of its own,
@@ -116,6 +117,17 @@ cat >"$BIN/docker" <<'STUB'
 echo "docker $*" >>"$STUB_STATE/calls"
 case "$1" in
   inspect)
+    # Postgres's container: its bind sources, one per line, from
+    # $STUB_STATE/postgres-mounts, no such container without that file, and
+    # no answer while $STUB_STATE/docker-down exists.
+    if [ "${*: -1}" = filone-platform-postgres-1 ]; then
+      [ ! -e "$STUB_STATE/docker-down" ] ||
+        { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1; }
+      [ -e "$STUB_STATE/postgres-mounts" ] ||
+        { echo "Error: No such container: filone-platform-postgres-1" >&2; exit 1; }
+      [ "$2" != -f ] || cat "$STUB_STATE/postgres-mounts"
+      exit 0
+    fi
     [ -e "$STUB_STATE/bao-running" ] || { echo "Error: No such object: ${*: -1}" >&2; exit 1; }
     echo true
     ;;
@@ -914,6 +926,145 @@ current="deploy-apps.sh"
 # shellcheck disable=SC2016 # the literal line deploy-apps.sh holds
 check "hands the import service to deploy-import.sh, outside its own success" \
   grep -qxF '"$SCRIPT_DIR/deploy-import.sh" || true' "$SCRIPTS/deploy-apps.sh"
+
+echo "==> staging's move to PostgreSQL 18"
+
+# The directory the guard watches, as lib.sh sets it, before the cases move it.
+postgres_18_dir="$FILONE_POSTGRES_18_DIR"
+staging_platform="$NODES/staging/eu-central-3/platform/compose.yml"
+current="staging's compose.yml"
+binds_watched_dir() {
+  grep -A1 -xF "        source: $postgres_18_dir" "$staging_platform" |
+    grep -qxF '        target: /var/lib/postgresql'
+}
+check "binds Postgres from the directory the guard watches" binds_watched_dir
+
+# Two Piris, Ingot and rag-embed, bound as staging's apps compose.yml binds
+# them, under the case directory. Every app directory starts out empty, as
+# reset-apps.sh leaves it, and Postgres 18's has no cluster.
+postgres_18_case() { # postgres_18_case <description> <node>
+  new_case "require_reset_for_postgres_18, $1"
+  FILONE_NODE="$2"
+  FILONE_NODE_DIR="$CASE/node"
+  FILONE_POSTGRES_18_DIR="$CASE/postgresql"
+  "$REAL_MKDIR" -p "$CASE/data/piri-0" "$CASE/data/piri-1" "$CASE/data/rag-embed" \
+    "$CASE/ingot" "$FILONE_POSTGRES_18_DIR"
+  cat >"$STUB_STATE/compose.json" <<JSON
+{"services": {
+  "piri-0": {"volumes": [
+    {"type": "bind", "source": "/run/fil-one/secrets/piri-0.pem", "target": "/keys/piri.pem"},
+    {"type": "bind", "source": "$CASE/data/piri-0", "target": "/data/piri"}]},
+  "piri-1": {"volumes": [{"type": "bind", "source": "$CASE/data/piri-1", "target": "/data/piri"}]},
+  "ingot": {"volumes": [
+    {"type": "bind", "source": "/run/fil-one/secrets/ingot.pem", "target": "/keys/ingot.pem"},
+    {"type": "bind", "source": "$CASE/ingot", "target": "/data"}]},
+  "rag-embed": {"volumes": [{"type": "bind", "source": "$CASE/data/rag-embed", "target": "/data"}]}
+}}
+JSON
+}
+with_cluster() {
+  "$REAL_MKDIR" -p "$FILONE_POSTGRES_18_DIR/18/docker"
+  echo 18 >"$FILONE_POSTGRES_18_DIR/18/docker/PG_VERSION"
+}
+
+postgres_18_case "staging, apps reset" staging/eu-central-3
+"$REAL_MKDIR" "$CASE/ingot/lost+found"
+run require_reset_for_postgres_18
+check "passes" test "$status" -eq 0
+check "reads the apps' compose.yml" called "^docker compose --project-directory $CASE/node/apps "
+
+postgres_18_case "staging, a Piri still holds data" staging/eu-central-3
+touch "$CASE/data/piri-1/piri-config.toml"
+run require_reset_for_postgres_18
+check "refuses" test "$status" -ne 0
+check "names that Piri's directory" said "$CASE/data/piri-1"
+check "names no empty one" eval "! said '$CASE/data/piri-0'"
+check "says nothing was changed" said "Nothing was changed"
+check "points at the runbook" said "Move staging's Postgres to PostgreSQL 18"
+
+postgres_18_case "staging, Ingot still holds data" staging/eu-central-3
+"$REAL_MKDIR" "$CASE/ingot/segments"
+run require_reset_for_postgres_18
+check "refuses" test "$status" -ne 0
+check "names Ingot's directory" said "$CASE/ingot"
+
+postgres_18_case "staging, a cluster directory with an empty PG_VERSION" staging/eu-central-3
+"$REAL_MKDIR" -p "$FILONE_POSTGRES_18_DIR/18/docker"
+touch "$FILONE_POSTGRES_18_DIR/18/docker/PG_VERSION" "$CASE/ingot/catalog.db"
+run require_reset_for_postgres_18
+check "refuses, as for no cluster" test "$status" -ne 0
+
+postgres_18_case "staging, only rag-embed holds data" staging/eu-central-3
+touch "$CASE/data/rag-embed/model.safetensors"
+run require_reset_for_postgres_18
+check "passes, since it is not an app with state in Postgres" test "$status" -eq 0
+
+postgres_18_case "staging, a Piri's directory is missing" staging/eu-central-3
+rmdir "$CASE/data/piri-1"
+run require_reset_for_postgres_18
+check "refuses, since it cannot tell" test "$status" -ne 0
+check "names it as missing" said "$CASE/data/piri-1 (missing)"
+
+postgres_18_case "staging, the apps' compose.yml unreadable" staging/eu-central-3
+rm "$STUB_STATE/compose.json"
+run require_reset_for_postgres_18
+check "refuses" test "$status" -ne 0
+check "says it could not read it" said "could not read nodes/staging/eu-central-3/apps/compose.yml"
+
+postgres_18_case "staging, a compose.yml with no app data directory" staging/eu-central-3
+echo '{"services": {"rag-embed": {}}}' >"$STUB_STATE/compose.json"
+run require_reset_for_postgres_18
+check "refuses" test "$status" -ne 0
+check "says so" said "names no app data directory"
+
+postgres_18_case "staging, after the move" staging/eu-central-3
+with_cluster
+echo "$FILONE_POSTGRES_18_DIR" >"$STUB_STATE/postgres-mounts"
+touch "$CASE/data/piri-0/piri-config.toml" "$CASE/ingot/catalog.db"
+run require_reset_for_postgres_18
+check "passes" test "$status" -eq 0
+check "does not read the apps' compose.yml" not_called "^docker compose "
+
+postgres_18_case "staging, after the move, Postgres's container removed" staging/eu-central-3
+with_cluster
+touch "$CASE/data/piri-0/piri-config.toml"
+run require_reset_for_postgres_18
+check "passes" test "$status" -eq 0
+
+postgres_18_case "staging, a rollback left the new cluster behind" staging/eu-central-3
+with_cluster
+echo /var/lib/fil-one/postgres >"$STUB_STATE/postgres-mounts"
+touch "$CASE/data/piri-0/piri-config.toml"
+run require_reset_for_postgres_18
+check "refuses while the Alpine cluster runs" test "$status" -ne 0
+check "names that Piri's directory" said "$CASE/data/piri-0"
+
+postgres_18_case "staging, a rollback left the new cluster behind, apps reset" staging/eu-central-3
+with_cluster
+echo /var/lib/fil-one/postgres >"$STUB_STATE/postgres-mounts"
+run require_reset_for_postgres_18
+check "passes" test "$status" -eq 0
+
+postgres_18_case "staging, after the move, Docker not answering" staging/eu-central-3
+with_cluster
+touch "$STUB_STATE/docker-down"
+run require_reset_for_postgres_18
+check "refuses" test "$status" -ne 0
+check "says Docker did not answer" said "could not ask Docker whether filone-platform-postgres-1 exists"
+
+postgres_18_case "prod/us-east-2" prod/us-east-2
+touch "$CASE/data/piri-0/piri-config.toml" "$CASE/ingot/catalog.db"
+run require_reset_for_postgres_18
+check "passes" test "$status" -eq 0
+check "reads nothing" not_called "^docker "
+FILONE_POSTGRES_18_DIR="$postgres_18_dir"
+unset FILONE_NODE FILONE_NODE_DIR
+
+current="deploy-platform.sh"
+# shellcheck disable=SC2016 # the literal lines grep looks for
+check "asks before anything it starts or stops" \
+  test "$(grep -nx 'require_reset_for_postgres_18' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)" \
+  -lt "$(grep -nx 'create_volume_dirs "$FILONE_NODE_DIR/platform"' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)"
 
 echo
 if [ "$failures" -ne 0 ]; then

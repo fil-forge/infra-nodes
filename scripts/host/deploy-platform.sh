@@ -28,6 +28,10 @@ take_deploy_lock
 
 echo "=== deploy platform ($FILONE_NODE) ==="
 
+# Before anything is started or stopped. On staging until its move to
+# PostgreSQL 18 is done, and nowhere else; lib.sh says why.
+require_reset_for_postgres_18
+
 if node_ships_telemetry; then
   require_configured GRAFANA_LOGS_URL PLACEHOLDER
   require_configured GRAFANA_METRICS_URL PLACEHOLDER

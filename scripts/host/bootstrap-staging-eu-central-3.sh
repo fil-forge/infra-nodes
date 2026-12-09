@@ -37,14 +37,16 @@ if [ "${BASH_REMATCH[1]}" -lt 2 ] ||
 fi
 command -v ufw >/dev/null || { echo "ERROR: ufw is not installed" >&2; exit 1; }
 
+# Postgres's directory too: the image keeps the cluster 0700 in 18/docker below
+# it, and its postgres user has to pass through to reach that.
 install -d -m 0755 \
   /mnt/data/fil-one/control/openbao \
   /mnt/data/fil-one/control/state/metrics \
   /mnt/data/fil-one/data/piri-0 \
   /mnt/data/fil-one/data/piri-1 \
   /mnt/data/fil-one/data/piri-2 \
-  /var/lib/fil-one/ingot
-install -d -m 0700 /var/lib/fil-one/postgres
+  /var/lib/fil-one/ingot \
+  /var/lib/fil-one/postgresql
 install -d -m 0700 /run/fil-one /run/fil-one/secrets /run/fil-one/bao
 install -d -m 0755 /etc/fil-one
 cat >/etc/tmpfiles.d/filone.conf <<'TMPFILES'

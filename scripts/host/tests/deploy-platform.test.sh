@@ -7,10 +7,12 @@
 # Covers a change to Alloy's config file alone, which is reloaded into the
 # running Alloy with no gate, no stopped apps and no recreate; a change to
 # Alloy's definition, which still recreates it behind the gate with the apps
-# stopped; and a reload Alloy refuses, which fails the deploy after the rest of
-# the platform has deployed, without recording Alloy's hash. Also that the
-# Postgres WAL archive's config is rendered before Postgres is recreated, and
-# its base backups are synced after the deploy stamps success.
+# stopped; a reload Alloy refuses, which fails the deploy after the rest of
+# the platform has deployed, without recording Alloy's hash; and staging's move
+# to PostgreSQL 18 refused while the apps hold data, which fails the deploy
+# before it changes anything. Also that the Postgres WAL archive's config is
+# rendered before Postgres is recreated, and its base backups are synced after
+# the deploy stamps success.
 #
 # deploy-platform.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for OpenBao, compose and Docker, and a stub pdp-gate.sh.
@@ -53,7 +55,8 @@ mkdir -p "$HOST"
 cp "$SCRIPTS/deploy-platform.sh" "$HOST/"
 
 # STUB_CHANGED lists the platform services whose hash differs from the
-# recorded one. STUB_ALLOY_CONFIG_ONLY and STUB_RELOAD_FAILS are 1 or 0.
+# recorded one. STUB_ALLOY_CONFIG_ONLY, STUB_RELOAD_FAILS and
+# STUB_POSTGRES_18_REFUSED are 1 or 0.
 cat >"$HOST/lib.sh" <<'STUB'
 die() { echo "DIE: $*" >&2; exit 1; }
 listed() { [[ " $1 " == *" $2 "* ]]; }
@@ -62,10 +65,15 @@ filone_init() {
   FILONE_STATE_DIR="$STUB_STATE"
 }
 take_deploy_lock() { :; }
+require_reset_for_postgres_18() {
+  echo "postgres 18 check" >>"$STUB_STATE/calls"
+  [ "$STUB_POSTGRES_18_REFUSED" -eq 0 ] ||
+    die "Postgres moves to the PostgreSQL 18 cluster in /var/lib/fil-one/postgresql, which holds none of the apps' data"
+}
+create_volume_dirs() { echo "create volume dirs" >>"$STUB_STATE/calls"; }
+write_openbao_env() { echo "write openbao env" >>"$STUB_STATE/calls"; }
 node_ships_telemetry() { :; }
 require_configured() { :; }
-create_volume_dirs() { :; }
-write_openbao_env() { :; }
 bao_is_unsealed() { :; }
 renew_bao_token() { :; }
 renew_ingot_regionkey_token() { :; }
@@ -79,7 +87,7 @@ mark() {
 compose_platform() {
   case "$1" in
     config) [ "$2" = --services ] && printf '%s\n' openbao postgres caddy alloy ;;
-    up) echo "$*" >>"$STUB_STATE/calls" ;;
+    up | pull) echo "$*" >>"$STUB_STATE/calls" ;;
   esac
 }
 image_differs() { return 1; }
@@ -119,13 +127,15 @@ chmod +x "$HOST"/*.sh
 
 case_count=0
 # deploy <description> <changed> <alloy config only> <reload fails>
+# [<postgres 18 refused>]
 deploy() {
   current="$1"
   case_count=$((case_count + 1))
   STUB_STATE="$WORK/case$case_count"
   mkdir -p "$STUB_STATE"
   : >"$STUB_STATE/calls"
-  export STUB_STATE STUB_CHANGED="$2" STUB_ALLOY_CONFIG_ONLY="$3" STUB_RELOAD_FAILS="$4"
+  export STUB_STATE STUB_CHANGED="$2" STUB_ALLOY_CONFIG_ONLY="$3" STUB_RELOAD_FAILS="$4" \
+    STUB_POSTGRES_18_REFUSED="${5:-0}"
   status=0
   bash "$HOST/deploy-platform.sh" >"$STUB_STATE/output" 2>&1 || status=$?
 }
@@ -173,6 +183,25 @@ check "does not record Alloy's definition" not_called "record platform-alloy-def
 check "stamps no success" not_called "stamp platform"
 check "fails" test "$status" -ne 0
 check "passes on Alloy's error" said 'unrecognized block name "bogus"'
+
+deploy "the move to PostgreSQL 18 waits for an app reset" postgres 0 0 1
+check "asks whether Postgres may move" called "postgres 18 check"
+check "reads no secret and creates no directory" \
+  not_called "(write openbao env|create volume dirs)"
+check "pulls nothing" not_called "pull .*"
+check "starts nothing" not_called "up .*"
+check "takes no gate" not_called "gate .*"
+check "stops no app" not_called "stop apps"
+check "records no hash" not_called "record .*"
+check "stamps no success" not_called "stamp platform"
+check "fails" test "$status" -ne 0
+check "says why" said "which holds none of the apps' data"
+
+deploy "Postgres changed, the move to PostgreSQL 18 allowed" postgres 0 0 0
+check "asks whether Postgres may move" called "postgres 18 check"
+check "recreates Postgres behind the gate" called "gate piri-0"
+check "recreates Postgres" called "up -d --force-recreate postgres"
+check "succeeds" test "$status" -eq 0
 
 echo
 if [ "$failures" -gt 0 ]; then
