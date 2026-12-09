@@ -206,10 +206,6 @@ compose_platform up -d --no-recreate --remove-orphans
 
 echo "[6/7] Health"
 wait_healthy compose_platform 300
-# Again, now that Postgres is up: a cluster this deploy initialised, as in a
-# reset, has a system identifier the render above could not know, and archives
-# nothing until it has a config of its own.
-refresh_walg_config
 
 echo "[7/7] Piri and Ingot"
 if [ "$apps_stopped" -eq 1 ]; then
@@ -258,5 +254,12 @@ rm -f "$FILONE_STATE_DIR/platform.sha256"
 
 stamp_deploy_success platform
 request_openbao_snapshot
+# WAL-G's config again, now that Postgres is up: a cluster this deploy
+# initialised, as in a reset, has a system identifier the render before the
+# restart could not know, and archives nothing until it has a config of its own.
+# Here rather than before the apps start, to keep its OpenBao reads out of the
+# time they are stopped; a deploy that fails first leaves it to the next
+# reconcile pass.
+refresh_walg_config
 sync_postgres_backups
 echo "=== platform deploy complete ==="

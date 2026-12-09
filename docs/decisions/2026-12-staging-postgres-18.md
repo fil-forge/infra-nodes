@@ -116,8 +116,10 @@ the apps before a revert lands on apps that have run on the new cluster.
 request of its own: the function, its call in `deploy-platform.sh`, its cases, stubs and header
 sentences in `lib.test.sh` and `deploy-platform.test.sh`, the sentences about it in the comment on
 Postgres in staging's `platform/compose.yml`, and the note on its refusal in
-`docs/observability.md`. Until then the Alpine cluster is the way back, and a plain revert of this
-change, guard included, is how to take it. Nothing else depends on the guard.
+`docs/observability.md`. Until then the Alpine cluster is the way back, and a revert of this
+change, guard included, is how to take it, as the runbook's rollback says. Once the change that
+archives staging's WAL has merged, that revert also switches staging's archiving off. Nothing else
+depends on the guard.
 
 A new Postgres pin goes to staging's `platform/versions.env` first and to prod's after, like any
 other change.

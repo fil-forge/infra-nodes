@@ -36,9 +36,10 @@ glibc, and staging ran `postgres:16-alpine`, whose C library is musl.
 
 This change carries #492's commits too. Merged before the reset, it still archives nothing from the
 Alpine cluster: only a platform deploy restarts Postgres with archiving on, and #492's guard refuses
-every platform deploy on staging until the reset. Going back to the Alpine cluster once this has
-merged means reverting this change first, or switching staging's archiving off in the same revert,
-as the runbook's rollback for #492 says: the Alpine cluster cannot run WAL-G's glibc build.
+every platform deploy on staging until the reset. Once this has merged, whether or not staging
+has archived anything yet, going back to the Alpine cluster means switching staging's archiving off
+in the revert of #492, or reverting this change first, as the runbook's rollback for #492 says: the
+Alpine cluster cannot run WAL-G's glibc build.
 
 **Staging's Postgres restarts once when this change deploys.** Its service gains the three archive
 settings on its command line and three binds, so the platform deploy that follows the merge

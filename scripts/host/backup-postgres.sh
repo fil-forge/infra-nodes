@@ -17,9 +17,10 @@
 #
 # The backup key can write, and read only the timeline history files WAL-G
 # looks for under its own prefix and, once central grants it, the stop sentinel
-# WAL-G v3.0.10 checks for before a base backup. It cannot delete a backup or
-# change a locked version, but a put to an existing key adds a newer current
-# version (central's docs/decisions/2026-11-appliance-backup-target.md). The
+# WAL-G v3.0.10 checks for once it has started a base backup and reserved its
+# name. It cannot delete a backup or change a locked version, but a put to an
+# existing key adds a newer current version (central's
+# docs/decisions/2026-11-appliance-backup-target.md). The
 # bucket locks each object for central's appliance_backups.retention_days, 35
 # days on prod and 7 on staging once fil-forge/infra-central#588 applies, and
 # then expires it, so old base backups and the WAL after them age out together.
