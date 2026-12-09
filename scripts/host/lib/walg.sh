@@ -350,11 +350,15 @@ forget_postgres_base_backup() {
 
 # At the end of every platform deploy and every reconcile pass: enable the
 # daily base backup while the node archives, and ask for a first one into the
-# current archive; disable it while the node does not. Failures only warn,
-# since they come after the work the caller is there for.
+# current archive; disable it while the node does not, and forget the archive's
+# base backup, as stamp_postgres_archive does on the next pass. A deploy that
+# turns archiving off and on again before that pass would otherwise leave the
+# archive's record standing across the gap. Failures only warn, since they come
+# after the work the caller is there for.
 sync_postgres_backups() {
   node_has_walg || return 0
   if ! node_archives_wal; then
+    forget_postgres_base_backup
     if systemctl is-enabled --quiet "$FILONE_POSTGRES_BACKUP_TIMER" 2>/dev/null; then
       if systemctl disable --now "$FILONE_POSTGRES_BACKUP_TIMER" >/dev/null; then
         echo "  versions.env turns archiving off, so $FILONE_POSTGRES_BACKUP_TIMER is disabled"
@@ -505,7 +509,7 @@ stamp_postgres_backup_success() {
 # not read it. The record of the last base backup is dropped then too, since
 # WAL written meanwhile is not archived. Only reads, and only warns.
 stamp_postgres_archive() {
-  local container row on recovery archived failed last_archived last_failed pending oldest since tmp
+  local container row on recovery archived failed last_archived last_failed pending oldest since body tmp
   local prom="$FILONE_METRICS_DIR/postgres-archive.prom"
   node_has_walg || return 0
   if ! node_archives_wal; then
@@ -546,9 +550,7 @@ stamp_postgres_archive() {
     forget_postgres_base_backup
   fi
 
-  mkdir -p "$FILONE_METRICS_DIR"
-  tmp="$(mktemp "$FILONE_METRICS_DIR/.postgres-archive.XXXXXX")"
-  {
+  body="$(
     echo "# HELP postgres_wal_archived_total WAL segments archived since the archiver's statistics were last reset, discarded ones included."
     echo "# TYPE postgres_wal_archived_total counter"
     echo "postgres_wal_archived_total $archived"
@@ -576,7 +578,18 @@ stamp_postgres_archive() {
       echo "# TYPE postgres_wal_archive_discarding_since_timestamp gauge"
       echo "postgres_wal_archive_discarding_since_timestamp $since"
     fi
-  } >"$tmp"
-  chmod 0644 "$tmp"
-  mv "$tmp" "$prom"
+  )"
+
+  # Written aside and moved, as postgres.prom is, so a scrape never reads half
+  # a file. reconcile.sh calls this before it fetches, so a write that fails (a
+  # full disk, say) warns and leaves the last report rather than ending the pass.
+  if ! mkdir -p "$FILONE_METRICS_DIR" ||
+    ! tmp="$(mktemp "$FILONE_METRICS_DIR/.postgres-archive.XXXXXX")"; then
+    echo "  WARNING: could not create a file in $FILONE_METRICS_DIR; the WAL archiver's state goes unreported this pass" >&2
+    return 0
+  fi
+  if ! printf '%s\n' "$body" >"$tmp" || ! chmod 0644 "$tmp" || ! mv "$tmp" "$prom"; then
+    rm -f "$tmp" || true
+    echo "  WARNING: could not write $prom; the WAL archiver's state goes unreported this pass" >&2
+  fi
 }

@@ -6,14 +6,15 @@
 #
 # Covers a node that takes backups but pins no WAL-G, for which nothing runs
 # at all; a node that pins it with archiving off in versions.env, as prod does,
-# which renders nothing and disables the base backup timer; staging's
-# versions.env, which turns it on; the
+# which renders nothing, disables the base backup timer and forgets the
+# archive's base backup; staging's versions.env, which turns it on; the
 # config WAL-G gets, its archive under the cluster's system identifier, the
 # stale configs it removes and the WAL-G version it hands archive_command; the
 # optional encryption key, which starts an archive of its own, refuses
 # anything but a public key block and never falls back to plaintext when
 # OpenBao cannot be read; the archiver's metrics, the off switch's and a
-# standby's; when a first base backup is started; the container the base
+# standby's, and a report that cannot be written, which does not end a
+# reconcile pass; when a first base backup is started; the container the base
 # backup runs in; backup-postgres.sh, which counts a base backup only when the
 # off switch stayed clear while it ran; and the wrapper, which discards while
 # the off switch is set and otherwise runs the pinned WAL-G with the cluster's
@@ -270,10 +271,20 @@ bash -c '. "\$1"; filone_init; stamp_postgres_archive' _ "$HOST/lib.sh"
 rm -f "$FILONE_WALG_DISCARD"
 RUN
 }
-# run <function> <args...>: in a subshell, as the scripts call it, under set -e.
+# run <function> <args...>: in a subshell, as the scripts call it, keeping its
+# status. The subshell sits on the left of ||, where bash ignores set -e, so a
+# command that fails does not end it there; in_a_pass is for that.
 run() {
   status=0
   ("$@") >"$STUB_STATE/output" 2>&1 || status=$?
+}
+# in_a_pass <commands>: in a shell of its own under set -euo pipefail, as
+# reconcile.sh runs, which then says it went on.
+in_a_pass() {
+  write_settings
+  status=0
+  bash -c 'set -euo pipefail; . "$1"; filone_init; eval "$2"; echo "the pass went on"' \
+    _ "$HOST/lib.sh" "$1" >"$STUB_STATE/output" 2>&1 || status=$?
 }
 called() { grep -qE "$1" "$STUB_STATE/calls"; }
 not_called() { ! called "$1"; }
@@ -310,8 +321,17 @@ run stamp_postgres_archive
 check "removes an earlier archive report" test ! -e "$FILONE_METRICS_DIR/postgres-archive.prom"
 check "forgets the archive's base backup, so turning it on again starts one" \
   test ! -e "$(postgres_backup_record)"
+# A deploy that turns archiving off and on again between two passes leaves no
+# pass to see the gap, so the deploy forgets the base backup itself.
+echo "$SYSID" >"$(postgres_backup_record)"
+claim_postgres_backup
 run sync_postgres_backups
 check "disables the base backup timer" called "^systemctl disable --now filone-postgres-backup.timer"
+check "forgets the archive's base backup and a running one's claim" \
+  test ! -e "$(postgres_backup_record)" -a ! -e "$(postgres_backup_claim)"
+echo "$SYSID" >"$(postgres_backup_record)"
+run sync_postgres_backups
+check "forgets it with the timer already disabled" test ! -e "$(postgres_backup_record)"
 check "starts no base backup" not_called "^systemctl start"
 check "asks Postgres nothing" not_called "^docker "
 
@@ -455,6 +475,23 @@ check "only warns" test "$status" -eq 0
 check "leaves the last report, whose age goes on growing" grep -qx stale \
   "$FILONE_METRICS_DIR/postgres-archive.prom"
 check "keeps the record of the base backup" recorded "$SYSID"
+
+# reconcile.sh writes the report before it fetches, so a report it cannot
+# write must not end the pass.
+setup "a report that cannot be written" v3.0.10 on
+echo "on f 120 0 1700000100 0 0 0" >"$STUB_STATE/psql-archiver"
+: >"$STUB_STATE/state/not-a-directory"
+FILONE_METRICS_DIR="$STUB_STATE/state/not-a-directory/metrics"
+in_a_pass stamp_postgres_archive
+check "a directory that cannot be made does not end the pass" said "the pass went on"
+check "and says why" said "could not create a file in $FILONE_METRICS_DIR"
+FILONE_METRICS_DIR="$STUB_STATE/state/metrics"
+echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
+in_a_pass 'mv() { return 1; }; stamp_postgres_archive'
+check "a file that cannot be moved into place does not end the pass" said "the pass went on"
+check "and says why" said "could not write $FILONE_METRICS_DIR/postgres-archive.prom"
+check "leaves the last report" grep -qx stale "$FILONE_METRICS_DIR/postgres-archive.prom"
+check "and no file aside" test -z "$(find "$FILONE_METRICS_DIR" -name '.postgres-archive.*')"
 
 setup "the record of the last base backup" v3.0.10 on
 check "is on tmpfs beside the off switch, so a reboot clears it with the switch" \
