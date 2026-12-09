@@ -56,16 +56,16 @@ Whether prod's archive is encrypted stays one of prod's preconditions.
 retention; what staging writes before it applies keeps prod's 35-day lock. A restore from
 staging's archive reaches back as far as its oldest base backup, so at most a week from then on.
 
-**Its base backups fail until the sentinel check is resolved**, the first precondition below. Its
+**Its base backups fail until central grants the sentinel check**, the first precondition below. Its
 WAL pushes work under today's writer policy, so its archive fills from the first segment. A
 point-in-time restore needs a base backup to replay that WAL onto, though, so staging's restore
-test, and with it prod's switch-on, waits for the sentinel check. Meanwhile every reconcile pass on
+test, and with it prod's switch-on, waits for that grant. Meanwhile every reconcile pass on
 staging, every 5 minutes, starts a base backup, as it does for any archive that has none yet, and
 each fails on the 403: about 288 a day, each in `filone-postgres-backup.service`'s journal. By the
 time it fails, an attempt has started the backup in Postgres, which switches to a new WAL segment
 and takes an immediate checkpoint, and has written a small reservation marker that the bucket locks
-for its retention. Staging holds test data only, so the attempts do no harm there, but deciding
-the sentinel check before this change merges avoids them altogether.
+for its retention. Staging holds test data only, so the attempts do no harm there, but applying
+the grant before this change merges avoids them altogether.
 
 Staging also needs, besides the merge:
 
@@ -92,15 +92,17 @@ for five things:
    sentinel, `<region>/postgres/<archive>/basebackups_005/base_<segment>_backup_stop_sentinel.json`,
    already exists. The check is a HEAD, which needs `s3:GetObject`. Central's writer policy grants
    that only on `<region>/postgres/*.history*`, so every base backup fails there with a 403, on
-   staging from its first. With `s3:GetObject` on `<region>/postgres/*_backup_stop_sentinel.json` it
-   succeeds against MinIO. Whether real S3 takes the conditional PUT on the Object Lock bucket is
-   untested; staging's first base backup after the grant shows it. A sentinel holds the backup's
-   name, LSNs, sizes and timestamps, and no table data. v3.0.9 does not make the check and works
-   under today's policy, sending `Content-MD5` where v3.0.10 sends a CRC32 checksum; Object Lock
-   accepts either. So either central adds that grant, or both pins move to v3.0.9, staging's first.
-   Which of the two is open, and the pins stay on v3.0.10, the current release, until it is decided.
-   Central's writer policy comes from one module for every stage, so the grant would cover both
-   nodes. WAL pushes are unaffected either way.
+   staging from its first. Central grants `s3:GetObject` on
+   `<region>/postgres/*_backup_stop_sentinel.json` in
+   [fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590), and the pins stay on v3.0.10,
+   the current release. With that grant a base backup succeeds against MinIO. Whether real S3 takes
+   the conditional PUT on the Object Lock bucket, and answers a missing sentinel with a 404 rather
+   than a 403, is untested; central's access check tests both once the grant applies, and staging's
+   first base backup after it shows them. A sentinel holds backup metadata (LSNs, sizes, times, the
+   host name and data directory) and no table data. v3.0.9 does not make the check and works under
+   today's policy, sending `Content-MD5` where v3.0.10 sends a CRC32 checksum, but pinning it would
+   only put the check off to the next upgrade. Central's writer policy comes from one module for
+   every stage, so the grant covers both nodes. WAL pushes are unaffected.
 2. **Staging has archived, and a point-in-time restore from staging's archive has worked**, by the
    runbook's "Restore Postgres from the archive into a scratch cluster". The restore needs a base
    backup in staging's archive, so this waits for the first item.
@@ -115,7 +117,7 @@ for five things:
 
 Once a node's first base backup has landed, it goes into infra-central's
 `appliance_postgres_archive_appliances`, so that the three archive alerts cover it: staging once
-the sentinel check is resolved, prod once it archives. The list starts empty: a node with archiving
+the grant has applied, prod once it archives. The list starts empty: a node with archiving
 off reports none of the series, and the base backup alert fires for a listed node with no stamp.
 Until staging is listed, nothing pages for its archive, and its series and logs are read in Grafana
 ([observability.md](../observability.md#the-postgres-wal-archive)).

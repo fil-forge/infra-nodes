@@ -741,7 +741,7 @@ A pass that finds Postgres not running, or a standby, or a server started with a
 writes nothing, and the last two cases remove the file. infra-central's three archive alerts, on
 the base backup's age, the oldest waiting segment and the off switch, cover the appliances listed
 in its `appliance_postgres_archive_appliances`. A node goes on the list once its first base backup
-has landed, and staging's first waits for WAL-G's sentinel check
+has landed, and staging's first waits for central's grant of WAL-G's sentinel check
 ([the decision record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on)). Until
 then nothing pages for staging's archive, and it is read from these series. Segments waiting on
 staging:
