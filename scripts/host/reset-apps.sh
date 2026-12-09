@@ -17,12 +17,13 @@
 #
 # This is the node half of an app reset. Central is reset after it, and the apps
 # stay stopped here until then, with filone-reconcile.timer disabled so no pass
-# starts them. keygen.sh and then provision-apps.sh bring them back:
-# provision-apps.sh is the only script that lets a Piri create a proof set, so a
-# plain deploy-apps.sh leaves every Piri refusing to start. The Piris restart
-# until each is onboarded again from infra-central, provision-apps.sh is rerun
-# for its checks, and the operator enables the timer. infra-central's
-# docs/reset-apps.md has the whole order.
+# starts them. To bring them back, the operator runs keygen.sh, which reissues
+# a Piri's delegation to sprue if SPRUE_DID changed, and onboarding-request.sh,
+# which prints a make onboard-appliance command for each Piri. Once central has
+# run those, provision-apps.sh starts the apps; it is the only script that lets
+# a Piri create a proof set, so a plain deploy-apps.sh leaves every Piri
+# refusing to start. Last, the operator enables the timer. infra-central's
+# docs/reset-apps.md covers central's side of the reset.
 #
 # On a node whose Ingot keeps its catalog log on a filesystem of its own, bound
 # over the data directory's segments folder, that filesystem is not emptied. The
@@ -239,11 +240,10 @@ done <<<"$app_containers"
 echo
 echo "=== apps reset; they stay stopped ==="
 echo "filone-reconcile.timer is disabled, so nothing starts them early."
-echo "Next: reset central (make reset-apps in infra-central), then run"
-echo "  scripts/host/keygen.sh"
-echo "  scripts/host/provision-apps.sh"
-echo "Not deploy-apps.sh: only provision-apps.sh lets a Piri create a proof set."
-echo "Each Piri restarts until it is onboarded with make onboard-appliance in"
-echo "infra-central. Once every Piri is healthy, rerun provision-apps.sh, then:"
-echo "  systemctl enable --now filone-reconcile.timer"
-echo "infra-central's docs/reset-apps.md has the whole order."
+echo "Next: reset central (make reset-apps in infra-central), then:"
+echo "  1. scripts/host/keygen.sh"
+echo "  2. scripts/host/onboarding-request.sh, and run the make onboard-appliance"
+echo "     commands it prints in infra-central"
+echo "  3. scripts/host/provision-apps.sh"
+echo "     (not deploy-apps.sh: only provision-apps.sh lets a Piri create a proof set)"
+echo "  4. systemctl enable --now filone-reconcile.timer"
