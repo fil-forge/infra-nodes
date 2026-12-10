@@ -1973,14 +1973,15 @@ fails for staging, no other platform change, such as an OpenBao bump, reaches st
 stopped platform container is not started again. App image bumps still deploy. Merge it at step 3.
 
 It takes root on the staging host (steps 1 and 4 to 8), someone who runs infra-central against
-staging for `make reset-apps` and `make onboard-appliance`, and `make fund-payer` if a Piri hits
-`InsufficientLockupAllowance` (steps 2 and 6), tFIL to fund each Piri's owner wallet (step 6),
-write access here to merge and to start Test nodes (steps 3, 7 and 8), and FilOne's staging
-credentials for the tenant reset in step 6.
+staging for `make reset-apps` and `make onboard-appliance` (steps 2 and 6), the signers of
+staging's payer, a Safe, if a Piri hits `InsufficientLockupAllowance` (step 6; [Piri is not adding
+aggregates on chain](#piri-is-not-adding-aggregates-on-chain) says what they sign), tFIL to fund
+each Piri's owner wallet (step 6), write access here to merge and to start Test nodes (steps 3, 7
+and 8), and FilOne's staging credentials for the tenant reset in step 6.
 
 Plan for two hours of downtime, from step 1 until step 7 passes, and longer while a Piri waits for
-its onboarding or a wallet top-up. Before step 1, say in `#filone-eng` that staging is going down,
-and hold these until step 7 passes:
+its onboarding, a wallet top-up or the Safe's signers. Before step 1, say in `#filone-eng` that
+staging is going down, and hold these until step 7 passes:
 
 - **Prod promotions.** Test nodes fails for staging while it is down and posts each failure to
   `filone-alerts`, so the prod promotion pull request is not rebuilt. Do not merge it, or run
