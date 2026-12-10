@@ -2084,8 +2084,7 @@ staging is going down, and hold these until step 7 passes:
 
    Then remove the guard, in a pull request of its own: `require_reset_for_postgres_18` in
    `scripts/host/lib.sh`, its call in `deploy-platform.sh`, its cases, stubs and header sentences in
-   `lib.test.sh` and `deploy-platform.test.sh`, the sentences about it and the Alpine cluster in the
-   comment on Postgres in staging's `platform/compose.yml`, and the note on its refusal in
+   `lib.test.sh` and `deploy-platform.test.sh`, and the note on its refusal in
    `docs/observability.md`. Since step 5 it has let every platform deploy on staging through, and it
    never runs on prod. Until this step, a revert of the change is the way back, as the next
    paragraph says.

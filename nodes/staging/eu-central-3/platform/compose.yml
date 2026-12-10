@@ -35,15 +35,8 @@ services:
     cpus: 1
     restart: unless-stopped
 
-  # Production's Postgres: the image prod/us-east-2 pins, the same initdb
-  # arguments and the same bind, with this host's sizing.
-  #
   # PostgreSQL 18 keeps its cluster in /var/lib/postgresql/18/docker, one level
-  # per major version below the directory bound here. The directory is new with
-  # the move from postgres:16-alpine, whose cluster stays in
-  # /var/lib/fil-one/postgres until it is removed by hand; deploy-platform.sh
-  # refuses to start Postgres here until the apps have been reset
-  # (docs/RUNBOOK.md, "Move staging's Postgres to PostgreSQL 18").
+  # per major version below the directory bound here.
   postgres:
     image: ${POSTGRES_IMAGE}
     # A quarter of mem_limit; the 128 MB default is far below the catalogue's working set (sc-104).
@@ -56,8 +49,8 @@ services:
       # library.
       POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8 --encoding=UTF8
     volumes:
-      # 0755, unlike the Alpine cluster's 0700: the image's postgres user has
-      # to pass through it to the 18/docker directory the image creates.
+      # 0755: the image's postgres user has to pass through it to the 18/docker
+      # directory the image creates.
       - type: bind
         source: /var/lib/fil-one/postgresql
         target: /var/lib/postgresql
