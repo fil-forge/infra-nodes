@@ -1354,8 +1354,8 @@ FILONE_POSTGRES_WAL_DOCKER_WAIT="${FILONE_POSTGRES_WAL_DOCKER_WAIT:-20}"
 stamp_postgres_wal() {
   local container values tmp status=0 nl=$'\n' deadline="$FILONE_POSTGRES_WAL_DOCKER_WAIT"
   # Killed, so a client that is stuck cannot outlive its deadline. GNU's timeout
-  # then exits 137 and uutils' 124. Only the client dies; inside the container,
-  # psql's timeout still ends the query.
+  # then exits 137, but not every timeout does: CI's runner gives 124. Only the
+  # client dies; inside the container, psql's timeout still ends the query.
   container="$(timeout -s KILL "$deadline" docker ps -q \
     --filter label=com.docker.compose.project=filone-platform \
     --filter label=com.docker.compose.service=postgres)" || status=$?
