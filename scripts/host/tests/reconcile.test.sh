@@ -84,13 +84,17 @@ fi
 # The platform's Postgres is pg-container while a file postgres-running exists,
 # and listing it fails while docker-ps-fails does. psql in it prints
 # psql-answer, or fails with psql-error's text and the status in psql-status,
-# 2 by default, when psql-error exists.
+# 2 by default, when psql-error exists. docker-ps-hangs and docker-exec-hangs
+# make the listing and the exec hang, as a Docker daemon that has stopped
+# answering does; exec, so that the deadline's kill reaches the sleep itself.
 if [ "$1" = ps ] && [[ " $* " == *" label=com.docker.compose.service=postgres "* ]]; then
   [ ! -e "$STUB_STATE/docker-ps-fails" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+  [ ! -e "$STUB_STATE/docker-ps-hangs" ] || exec sleep 30
   [ ! -e "$STUB_STATE/postgres-running" ] || echo pg-container
   exit 0
 fi
 if [ "$1" = exec ] && [[ " $* " == *" pg-container "* ]]; then
+  [ ! -e "$STUB_STATE/docker-exec-hangs" ] || exec sleep 30
   if [ -e "$STUB_STATE/psql-error" ]; then
     cat "$STUB_STATE/psql-error" >&2
     exit "$(cat "$STUB_STATE/psql-status" 2>/dev/null || echo 2)"
@@ -615,6 +619,47 @@ run_reconcile
 check "exits zero" succeeded
 check "warns" said "WARNING: Docker did not list the Postgres container"
 check "removes the last report" not_reported
+show_output_on_failure "$before"
+
+# A Docker call that runs past its deadline is killed, so the pass goes on with
+# the deploy lock rather than waiting out the unit's start timeout. Each case
+# shortens the deadline to a second; the stub would hang for thirty.
+quick() { [ $((SECONDS - started)) -lt 15 ]; }
+
+new_case "Docker not listing the Postgres container in time"
+deployed_at_head
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "reports on the pass before" reported
+touch "$STUB_STATE/docker-ps-hangs"
+export FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+started=$SECONDS
+run_reconcile
+unset FILONE_POSTGRES_WAL_DOCKER_WAIT
+check "exits zero" succeeded
+check "goes on at the deadline" quick
+check "warns" said "WARNING: Docker did not list the Postgres container within 1s"
+check "removes the last report" not_reported
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "Docker not answering the exec in time"
+deployed_at_head
+postgres_running "123456789 987654"
+before=$failures
+run_reconcile
+check "reports on the pass before" reported
+touch "$STUB_STATE/docker-exec-hangs"
+export FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+started=$SECONDS
+run_reconcile
+unset FILONE_POSTGRES_WAL_DOCKER_WAIT
+check "exits zero" succeeded
+check "goes on at the deadline" quick
+check "warns" said "no WAL position (status 137): Docker gave no answer within 1s"
+check "removes the last report" not_reported
+check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"
 
 new_case "Postgres answering with one number"

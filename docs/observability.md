@@ -667,8 +667,9 @@ Once archiving runs with an `archive_timeout`, each segment switch it forces mov
 to the next segment boundary, every 16 MiB by default, so the counter then counts the unused end of
 each switched segment too, as the archive does.
 
-When Postgres is not running or gives no answer within ten seconds, the pass removes
-`postgres.prom`, so both series stop rather than hold their last value, and logs a warning:
+When Postgres is not running, or gives no answer within ten seconds, or Docker gives none within
+twenty, the pass removes `postgres.prom`, so both series stop rather than hold their last value, and
+logs a warning:
 
 ```logql
 {unit="filone-reconcile.service"} |= "WAL position goes unreported"

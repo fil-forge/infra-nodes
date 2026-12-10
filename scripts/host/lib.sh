@@ -1324,6 +1324,10 @@ stamp_deploy_success() {
   publish_node_status
 }
 
+# How long stamp_postgres_wal waits on each Docker call, in seconds: past
+# psql's own ten, so a slow psql still reports as itself. A test shortens it.
+FILONE_POSTGRES_WAL_DOCKER_WAIT="${FILONE_POSTGRES_WAL_DOCKER_WAIT:-20}"
+
 # Report the node's Postgres WAL position and the size of its databases to
 # Alloy's textfile collector, in postgres.prom. They measure what archiving the
 # WAL would cost before it is turned on:
@@ -1338,7 +1342,9 @@ stamp_deploy_success() {
 #
 # reconcile.sh calls it on every pass. It only reads, and it never fails or
 # holds up the pass: psql gets ten seconds, its query eight, so a wedged
-# Postgres is not left a backend per pass, and every failure is a warning.
+# Postgres is not left a backend per pass, and each Docker call gets
+# FILONE_POSTGRES_WAL_DOCKER_WAIT, so a Docker daemon that has stopped
+# answering does not keep the deploy lock either. Every failure is a warning.
 # When Postgres is not running or gives no answer, it removes postgres.prom, so
 # the series stop rather than stay at a value that no longer moves.
 #
@@ -1346,9 +1352,17 @@ stamp_deploy_success() {
 # image trusts local connections, so no password is involved. The container is
 # found by its Compose labels, as ensure_app_database finds it.
 stamp_postgres_wal() {
-  local container values tmp status=0 nl=$'\n'
-  if ! container="$(docker ps -q --filter label=com.docker.compose.project=filone-platform \
-    --filter label=com.docker.compose.service=postgres)"; then
+  local container values tmp status=0 nl=$'\n' deadline="$FILONE_POSTGRES_WAL_DOCKER_WAIT"
+  # Killed rather than asked to stop, so a Docker call past its deadline exits
+  # 137, which psql's own timeout never gives (below). Only the client dies;
+  # inside the container, psql's timeout still ends the query.
+  container="$(timeout -s KILL "$deadline" docker ps -q \
+    --filter label=com.docker.compose.project=filone-platform \
+    --filter label=com.docker.compose.service=postgres)" || status=$?
+  if [ "$status" -eq 137 ]; then
+    postgres_wal_unreported "Docker did not list the Postgres container within ${deadline}s"
+    return 0
+  elif [ "$status" -ne 0 ]; then
     postgres_wal_unreported "Docker did not list the Postgres container"
     return 0
   fi
@@ -1360,13 +1374,16 @@ stamp_postgres_wal() {
 
   # One row, the two numbers separated by a space. Anything else, an error
   # included, is no answer.
-  values="$(docker exec -e PGOPTIONS='-c statement_timeout=8s' "$container" timeout 10 \
-    psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F ' ' -c \
+  values="$(timeout -s KILL "$deadline" docker exec -e PGOPTIONS='-c statement_timeout=8s' \
+    "$container" timeout 10 psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F ' ' -c \
     "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0'),
             (SELECT sum(pg_database_size(oid)) FROM pg_database)" 2>&1)" || status=$?
   # timeout stops psql silently, with 124 from GNU's (Debian) and 143 from
   # BusyBox's (Alpine).
-  case "$status" in 124 | 143) values="no answer within ten seconds" ;; esac
+  case "$status" in
+    124 | 143) values="no answer within ten seconds" ;;
+    137) values="Docker gave no answer within ${deadline}s" ;;
+  esac
   if [ "$status" -ne 0 ] || [[ ! "$values" =~ ^[0-9]+\ [0-9]+$ ]]; then
     postgres_wal_unreported "Postgres gave no WAL position (status $status): $(printf '%s' "$values" | tr '\n' ' ')"
     return 0

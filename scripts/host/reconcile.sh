@@ -54,8 +54,8 @@ take_deploy_lock
 
 # Report Postgres's WAL position first, so that a pass that fails later, in
 # the fetch, a token renewal or a deploy, still measures it. It only reads,
-# warns instead of failing and gives psql ten seconds; lib.sh says what it
-# writes.
+# warns instead of failing, and bounds both psql and its Docker calls; lib.sh
+# says what it writes and how long each part may take.
 stamp_postgres_wal
 
 # --- 1. Update the checkout -------------------------------------------------
