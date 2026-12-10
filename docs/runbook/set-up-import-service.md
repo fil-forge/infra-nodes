@@ -163,8 +163,9 @@ process, and a number from 2 to 16 runs that many, with two more containers from
   the service, listens on 8443 in its container, so `import-firewall.sh`'s table guards it
   unchanged, and passes each connection to the replica with the fewest, with no stickiness. It
   finds the replicas through Docker's DNS and sends a replica traffic once its plain-HTTP
-  `/healthz` on port 8081 has answered twice, and stops after three missed checks, about 15
-  seconds. That endpoint calls no ledger, so a ledger outage leaves every replica up and the boxes
+  `/healthz` on port 8081 has answered twice, a new replica included, and stops after three
+  missed checks, about 15 seconds. A connection a replica refuses goes, on its last retry, to
+  another replica. That endpoint calls no ledger, so a ledger outage leaves every replica up and the boxes
   get 503s, which they retry. `config/import-lb/haproxy.cfg` holds its settings.
 - **`filone-import-pgbouncer`**, PgBouncer in transaction mode, between the replicas and the
   ledger. The replicas reach it over the filone network with SCRAM and no TLS; it reaches the
