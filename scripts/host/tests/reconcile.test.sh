@@ -61,12 +61,17 @@ echo "docker $*" >>"$STUB_STATE/calls"
 [ "$1" != stop ] || [ ! -e "$STUB_STATE/docker-stop-fails" ] || exit 1
 # A file docker-no-container makes Docker say no container exists, and
 # docker-not-answering makes it fail as a daemon it cannot reach does. The
-# import service's container exists only with a file import-container.
+# import service's container exists only with a file import-container, and its
+# load balancer's only with a file import-lb-container.
 if [ "$1" = inspect ]; then
   [ ! -e "$STUB_STATE/docker-no-container" ] || { echo "Error: No such container: ${*: -1}" >&2; exit 1; }
   [ ! -e "$STUB_STATE/docker-not-answering" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
   if [ "${*: -1}" = filone-import-service ] && [ ! -e "$STUB_STATE/import-container" ]; then
     echo "Error: No such container: filone-import-service" >&2
+    exit 1
+  fi
+  if [ "${*: -1}" = filone-import-lb ] && [ ! -e "$STUB_STATE/import-lb-container" ]; then
+    echo "Error: No such container: filone-import-lb" >&2
     exit 1
   fi
 fi
@@ -439,6 +444,39 @@ check "exits zero" succeeded
 check "warns" said "stopping the import service so its port is not open to every address"
 check "stops the service" stopped filone-import-service
 check "leaves a retry for the next pass" test -e "$ROOT/mnt/fil-one/control/state/import-retry"
+show_output_on_failure "$before"
+
+# With IMPORT_SERVICE_REPLICAS set, the load balancer publishes the port, and
+# the replicas, which Compose names itself, publish nothing.
+new_case "deployed with replicas, the import service's firewall fails with no table"
+deployed_at_head
+touch "$ROOT/mnt/fil-one/control/state/apps-import-service.sha256" "$STUB_STATE/fail-import-firewall.sh"
+touch "$STUB_STATE/import-lb-container"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "stops the load balancer" stopped filone-import-lb
+check "says there is no single process to stop" said "filone-import-service does not exist"
+check "leaves a retry for the next pass" test -e "$ROOT/mnt/fil-one/control/state/import-retry"
+show_output_on_failure "$before"
+
+new_case "deployed with replicas, a load balancer left without the recorded hash"
+deployed_at_head
+touch "$STUB_STATE/import-lb-container"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "applies the import service's firewall" deployed import-firewall.sh
+check "and deploys nothing" only_deployed import-firewall.sh
+show_output_on_failure "$before"
+
+current="deployed with replicas, a load balancer left without the recorded hash, its firewall fails with no table"
+touch "$STUB_STATE/fail-import-firewall.sh"
+: >"$STUB_STATE/calls"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "stops the load balancer" stopped filone-import-lb
 show_output_on_failure "$before"
 
 new_case "deployed, no import service container, no recorded hash and Docker does not answer"

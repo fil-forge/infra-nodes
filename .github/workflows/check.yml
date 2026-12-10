@@ -67,3 +67,5 @@ jobs:
       - run: make check-compose
 
       - run: make check-bind-mounts
+
+      - run: make check-import-replicas

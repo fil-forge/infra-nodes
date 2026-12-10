@@ -1,0 +1,35 @@
+# The import service as IMPORT_SERVICE_REPLICAS identical replicas behind
+# import-lb, with import-pgbouncer in front of the ledger. deploy-import.sh adds
+# this file to compose.yml when node.env sets IMPORT_SERVICE_REPLICAS, and only
+# then; no other script reads it. The replicas need an image that keeps its
+# state in the ledger, which deploy-import.sh checks before it uses one.
+#
+# Each replica terminates its own mutual TLS, as the single process does, and
+# keeps everything else compose.yml gives it: the secrets bind, the read-only
+# root, the user, the capabilities and the threads. It gives up the published
+# port, which import-lb takes, and the fixed address: each listens on the
+# address its own host name resolves to.
+services:
+  import-service:
+    container_name: !reset null
+    deploy:
+      replicas: ${IMPORT_SERVICE_REPLICAS:?set in node.env for replicas}
+    ports: !reset []
+    environment:
+      IST1_IMPORT_LISTEN_IP: hostname
+      # GET /healthz in plain HTTP, no ledger call and no client certificate,
+      # which import-lb checks. Reached on the filone network only, never
+      # published.
+      IST1_IMPORT_HEALTH_PORT: "8081"
+      # Names each replica's metrics, service.instance.id
+      # <node>/import-service/<host name>, which config.alloy keeps as
+      # instance.
+      IST1_IMPORT_NODE: ${FILONE_NODE}
+    networks: !override
+      filone: {}
+
+  import-lb:
+    profiles: !reset []
+
+  import-pgbouncer:
+    profiles: !reset []

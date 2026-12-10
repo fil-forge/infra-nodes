@@ -11,7 +11,7 @@
 SHELL := /bin/bash
 
 .PHONY: check
-check: check-tofu check-shell check-script-tests check-compose check-bind-mounts
+check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-import-replicas
 
 # -backend=false because validating a root does not need its state, and reaching
 # the state bucket would need credentials the CI job does not have.
@@ -62,6 +62,10 @@ check-script-tests:
 # compose file expects and no env file supplies — which on a node shows up as a
 # service starting with an empty password.
 #
+# A node's apps/import-replicas.yml, which deploy-import.sh adds when
+# IMPORT_SERVICE_REPLICAS is set, is checked merged over its compose.yml too,
+# here and in check-bind-mounts.
+#
 # The loop finds nodes by their node.env rather than by a fixed glob depth, so
 # a node may sit directly at nodes/<stage> or one level deeper, as
 # nodes/staging/eu-central-3 does.
@@ -89,6 +93,16 @@ check-compose:
 	      --env-file "$$secrets" \
 	      config >/dev/null; \
 	  done; \
+	  replicas="$${node}apps/import-replicas.yml"; \
+	  [ -f "$$replicas" ] || continue; \
+	  echo "==> $${node}apps with $${replicas##*/}"; \
+	  IMPORT_SERVICE_REPLICAS=2 docker compose \
+	    --project-directory "$${node}apps" \
+	    -f "$${node}apps/compose.yml" -f "$$replicas" \
+	    --env-file "$${node}node.env" \
+	    --env-file "$${node}apps/versions.env" \
+	    --env-file "$$secrets" \
+	    config >/dev/null; \
 	done
 
 # No appliance data bind may let Docker run on an unmounted volume;
@@ -105,4 +119,18 @@ check-bind-mounts:
 	    docker compose --project-directory "$${node}$${project}" \
 	      config --no-interpolate --format json | scripts/ci/check-bind-mounts.sh; \
 	  done; \
+	  replicas="$${node}apps/import-replicas.yml"; \
+	  [ -f "$$replicas" ] || continue; \
+	  echo "==> $${node}apps with $${replicas##*/}"; \
+	  docker compose --project-directory "$${node}apps" \
+	    -f "$${node}apps/compose.yml" -f "$$replicas" \
+	    config --no-interpolate --format json | scripts/ci/check-bind-mounts.sh; \
 	done
+
+# The import service's load balancer and PgBouncer configs, which
+# check-compose validates neither of: the pinned HAProxy checks its config,
+# and the pinned PgBouncer starts on an ini rendered from a sample DSN, the
+# way deploy-import.sh renders it. Needs a Docker daemon.
+.PHONY: check-import-replicas
+check-import-replicas:
+	scripts/ci/check-import-replicas.sh

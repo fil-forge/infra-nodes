@@ -187,6 +187,12 @@ services:
   # reaches over the node's database VPN: scripts/host/setup-vpn.sh source-NATs
   # the filone network's traffic into the tunnels. It reads packs back from
   # Ingot over the same network.
+  #
+  # With IMPORT_SERVICE_REPLICAS set in node.env, deploy-import.sh adds
+  # apps/import-replicas.yml: that many identical replicas, each terminating its
+  # own mutual TLS as this one process does, behind import-lb, with
+  # import-pgbouncer in front of the ledger. The ledger holds every import's
+  # state, so any replica answers any request.
   import-service:
     image: ${IMPORT_SERVICE_IMAGE}
     container_name: filone-import-service
@@ -208,6 +214,9 @@ services:
       # Imports that run at once (the image's default is 4). The capture boxes'
       # workers queued for those four slots, and each import reads its packs
       # back from Ingot, so four imports held the whole pass to about 0.5 GB/s.
+      # Raising it means raising IMPORT_PGBOUNCER_POOL_PER_REPLICA in
+      # scripts/host/lib.sh with it, which sizes import-pgbouncer's pool by
+      # these threads.
       IST1_IMPORT_THREADS: "16"
       PGPASSFILE: /run/import/pgpass
       # The ledger's DSN asks for verify-full, and libpq checks the database's
@@ -266,6 +275,69 @@ services:
     networks:
       filone:
         ipv4_address: ${IMPORT_SERVICE_CONTAINER_ADDRESS:-}
+
+  # The import service's load balancer, run only with IMPORT_SERVICE_REPLICAS
+  # set: apps/import-replicas.yml lifts the profile, and deploy-import.sh
+  # removes it when the setting is empty again. Defined here rather than in
+  # that file so deploy-apps.sh's --remove-orphans leaves it alone.
+  #
+  # Plain TCP: each replica terminates its own mutual TLS. It publishes the
+  # port the single process publishes otherwise and listens on 8443, the
+  # container port import-firewall.sh's table filters, so the same table
+  # guards it. config/import-lb/haproxy.cfg says how it finds and checks the
+  # replicas.
+  import-lb:
+    image: ${IMPORT_LB_IMAGE}
+    container_name: filone-import-lb
+    profiles: [import-replicas]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "0.0.0.0:${IMPORT_SERVICE_PORT}:8443"
+    volumes:
+      - ./config/import-lb/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    restart: unless-stopped
+    networks: [filone]
+
+  # PgBouncer in front of the ledger, for the replicas only, as import-lb is.
+  # Transaction pooling: the ledger client keeps no session state. The
+  # replicas reach it over the filone network with SCRAM and no TLS, and it
+  # reaches the ledger with TLS verify-full against the RDS roots, over the
+  # database VPN as the single process does. deploy-import.sh renders its
+  # pgbouncer.ini and auth file from OpenBao's ledger_dsn and ledger_password
+  # into the secrets tmpfs, owned by the image's user, since the database
+  # line names the ledger's host.
+  import-pgbouncer:
+    image: ${IMPORT_PGBOUNCER_IMAGE}
+    container_name: filone-import-pgbouncer
+    profiles: [import-replicas]
+    # The image's own user, stated so a rebuilt image cannot change it.
+    user: "998:996"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["/run/pgbouncer/pgbouncer.ini"]
+    volumes:
+      - ./config/import-service/rds-us-east-2-bundle.pem:/etc/pgbouncer/rds-us-east-2-bundle.pem:ro
+      - type: bind
+        source: /run/fil-one/secrets/import-pgbouncer
+        target: /run/pgbouncer
+        read_only: true
+        bind:
+          create_host_path: false
+    # Healthy once it listens on 6432 (0x1920), read from the kernel's socket
+    # table, so the replicas never start against a pooler that is not up yet
+    # and fail their start check.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q ':1920 00000000:0000 0A' /proc/net/tcp"]
+      start_interval: 1s
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks: [filone]
 
 networks:
   filone:

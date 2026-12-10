@@ -605,6 +605,8 @@ if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
   import_case "the apps deploy's services"
   core="$(FILONE_NODE_DIR="$CASE/node" FILONE_NODE=prod/us-east-2 apps_core_services)"
   check "leave the import service out" lacks_line import-service "$core"
+  check "leave its load balancer out" lacks_line import-lb "$core"
+  check "leave its PgBouncer out" lacks_line import-pgbouncer "$core"
   check "keep Ingot" has_line ingot "$core"
   check "keep the Piri" has_line piri-0 "$core"
 else
@@ -645,6 +647,102 @@ done
 for key in '' 0ff 00f 00fg '00 ff' 0x00ff; do
   check "is refused: '$key'" eval "! import_recovery_key_is_hex '$key'"
 done
+
+new_case "the import service's replica count"
+check "is nothing when empty, one process" test -z "$(import_service_replicas '')"
+for count in 2 16; do
+  check "is accepted: $count" test "$(import_service_replicas "$count")" = "$count"
+done
+for count in 0 1 17 02 x 2x ' 2'; do
+  check "is refused: '$count'" eval "! import_service_replicas '$count' >/dev/null"
+done
+
+# The fields PgBouncer needs from the ledger's DSN, in keyword form. Made-up
+# hosts and names only.
+new_case "the ledger DSN's fields for PgBouncer"
+dsn_fields() { ledger_dsn_fields "$1" 2>"$CASE/stderr"; }
+has_field() { # has_field <dsn> <line>
+  grep -qxF -- "$2" <<<"$(dsn_fields "$1")"
+}
+refused_naming() { # refused_naming <dsn> <text the message names>
+  ! dsn_fields "$1" >/dev/null && grep -qF -- "$2" "$CASE/stderr"
+}
+dsn='host=db.example port=5433 dbname=ledger user=import sslmode=verify-full'
+check "reads the host" has_field "$dsn" LEDGER_HOST=db.example
+check "reads the port" has_field "$dsn" LEDGER_PORT=5433
+check "reads the database" has_field "$dsn" LEDGER_DBNAME=ledger
+check "reads the user" has_field "$dsn" LEDGER_USER=import
+check "takes 5432 for a port it does not name" \
+  has_field 'host=db.example dbname=ledger user=import sslmode=verify-full' LEDGER_PORT=5432
+check "takes ten seconds for a connect timeout it does not name" \
+  has_field "$dsn" LEDGER_CONNECT_TIMEOUT=10
+check "reads a connect timeout" \
+  has_field "$dsn connect_timeout=7" LEDGER_CONNECT_TIMEOUT=7
+check "reads spaces around the equals sign as libpq does" \
+  has_field 'host = db.example dbname= ledger user =import sslmode=verify-full' LEDGER_DBNAME=ledger
+check "keeps libpq's keepalive defaults when it names none" \
+  has_field "$dsn" LEDGER_TCP_KEEPALIVE=1
+check "leaves the keepalive timings to the system when it names none" \
+  has_field "$dsn" LEDGER_TCP_KEEPIDLE=0
+keepalive_dsn="$dsn keepalives=1 keepalives_idle=60 keepalives_interval=15 keepalives_count=4"
+check "maps keepalives" has_field "$keepalive_dsn" LEDGER_TCP_KEEPALIVE=1
+check "maps keepalives_idle" has_field "$keepalive_dsn" LEDGER_TCP_KEEPIDLE=60
+check "maps keepalives_interval" has_field "$keepalive_dsn" LEDGER_TCP_KEEPINTVL=15
+check "maps keepalives_count" has_field "$keepalive_dsn" LEDGER_TCP_KEEPCNT=4
+check "has no connect query without options" has_field "$dsn" LEDGER_CONNECT_QUERY=
+check "turns options into a connect query, quoted for PgBouncer" \
+  has_field "$dsn options=-cstatement_timeout=15s" \
+  "LEDGER_CONNECT_QUERY=connect_query='SET statement_timeout = ''15s'''"
+check "reads the --name=value form of options too" \
+  has_field "$dsn options=--lock-timeout=5s" \
+  "LEDGER_CONNECT_QUERY=connect_query='SET lock_timeout = ''5s'''"
+check "keeps the application name" \
+  has_field "$dsn application_name=import" LEDGER_APPLICATION_NAME=import
+check "accepts a root certificate path, which PgBouncer replaces with its own" \
+  has_field "$dsn sslrootcert=/etc/roots.pem" LEDGER_HOST=db.example
+check "refuses sslmode require, which PgBouncer would tighten unasked" \
+  refused_naming 'host=db.example dbname=ledger user=import sslmode=require' verify-full
+check "refuses a DSN without sslmode" \
+  refused_naming 'host=db.example dbname=ledger user=import' verify-full
+check "refuses a keyword it does not map, naming it" \
+  refused_naming "$dsn target_session_attrs=read-write" target_session_attrs
+check "refuses a password keyword" refused_naming "$dsn password=x" password
+check "refuses a URI" refused_naming 'postgresql://import@db.example/ledger' 'keyword form'
+check "refuses a DSN without a user" \
+  refused_naming 'host=db.example dbname=ledger sslmode=verify-full' user
+check "refuses a DSN without a database" \
+  refused_naming 'host=db.example user=import sslmode=verify-full' dbname
+check "refuses several hosts" \
+  refused_naming 'host=a.example,b.example dbname=ledger user=import sslmode=verify-full' host
+check "refuses a port that is no number" refused_naming "$dsn port=x" port
+check "refuses a connect timeout below one second" \
+  refused_naming "$dsn connect_timeout=0" connect_timeout
+check "refuses options it cannot turn into one SET" \
+  refused_naming "$dsn options=-c" options
+check "refuses a backslash, which libpq reads as an escape" \
+  refused_naming 'host=db\.example dbname=ledger user=import sslmode=verify-full' backslash
+
+new_case "the ledger DSN's fields, exported for the PgBouncer template"
+check "exports each field" test "$(
+  import_ledger_fields_export filone/import-service#ledger_dsn \
+    'host=db.example dbname=ledger user=import sslmode=verify-full'
+  echo "$LEDGER_HOST $LEDGER_DBNAME $LEDGER_USER $LEDGER_PORT [$LEDGER_CONNECT_QUERY]"
+)" = 'db.example ledger import 5432 []'
+check "stops on a refused DSN, naming the field" eval "! (import_ledger_fields_export \
+  filone/import-service#ledger_dsn 'host=db.example' 2>'$CASE/stderr') &&
+  grep -q 'filone/import-service#ledger_dsn' '$CASE/stderr'"
+
+new_case "PgBouncer's pool"
+check "is 45 server connections a replica, and twice that in clients" test "$(
+  import_pgbouncer_pool_export 2
+  echo "$IMPORT_PGBOUNCER_POOL $IMPORT_PGBOUNCER_CLIENTS"
+)" = '90 180'
+
+new_case "PgBouncer's auth file line"
+check "quotes the user and password" \
+  test "$(import_pgbouncer_auth_line import 'p w')" = '"import" "p w"'
+check "doubles a double quote" \
+  test "$(import_pgbouncer_auth_line 'a"b' 'c"d')" = '"a""b" "c""d"'
 
 # The site secret file: the base64 OpenBao holds, which the service decodes
 # itself, with the service's own refusals of anything that is not strict base64
@@ -841,6 +939,42 @@ remove_service
 check "fails" test "$status" -ne 0
 check "removes nothing" not_called '^docker rm'
 check "says why" grep -q 'could not ask Docker' "$CASE/stderr"
+
+# The replicas, found by their compose labels: $STUB_STATE/replicas lists the
+# ids `docker ps` answers with.
+remove_replicas() {
+  status=0
+  (docker() {
+    echo "docker $*" >>"$STUB_STATE/calls"
+    [ ! -e "$STUB_STATE/docker-down" ] || return 1
+    case "$1" in
+      ps) cat "$STUB_STATE/replicas" 2>/dev/null || true ;;
+      rm) return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+  import_service_remove_replicas) >"$CASE/stdout" 2>"$CASE/stderr" || status=$?
+}
+
+new_case "settings back to a placeholder, with two replicas running"
+printf '%s\n' id-1 id-2 >"$STUB_STATE/replicas"
+remove_replicas
+check "succeeds" test "$status" -eq 0
+check "finds them by the service's compose labels" \
+  called '^docker ps -aq --filter label=com.docker.compose.project=filone-apps --filter label=com.docker.compose.service=import-service$'
+check "removes the first" called '^docker rm -f id-1$'
+check "removes the second" called '^docker rm -f id-2$'
+
+new_case "settings back to a placeholder, with no replica"
+remove_replicas
+check "succeeds" test "$status" -eq 0
+check "removes nothing" not_called '^docker rm'
+
+new_case "settings back to a placeholder, replicas with the Docker daemon not answering"
+touch "$STUB_STATE/docker-down"
+remove_replicas
+check "fails" test "$status" -ne 0
+check "says why" grep -q 'could not list' "$CASE/stderr"
 
 # container_exists tells a missing container from a daemon that did not answer.
 exists_status() { # exists_status: container_exists's status under the stub above

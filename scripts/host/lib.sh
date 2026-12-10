@@ -774,23 +774,31 @@ piri_services() {
 }
 
 # The apps project's services other than Bucket Intelligence's two and the
-# import service, one per line. deploy-rag.sh and deploy-import.sh deploy and
-# wait for those on their own, so a deploy that waits on these is never failed
-# by them. Read without interpolation, as piri_services does.
+# import service's three (the service, import-lb and import-pgbouncer), one per
+# line. deploy-rag.sh and deploy-import.sh deploy and wait for those on their
+# own, so a deploy that waits on these is never failed by them. Read without
+# interpolation, as piri_services does. `config --services` lists a service
+# its profile leaves out too, and naming one to `up` would start it.
 apps_core_services() {
   local services
   services="$(docker compose --project-directory "$FILONE_NODE_DIR/apps" -p filone-apps \
     config --no-interpolate --services)" ||
     die "could not read the services in nodes/$FILONE_NODE/apps/compose.yml"
-  grep -vxE 'rag-embed|rag-engine|import-service' <<<"$services" || true
+  grep -vxE 'rag-embed|rag-engine|import-service|import-lb|import-pgbouncer' <<<"$services" || true
 }
 
 # --- The import service ----------------------------------------------------
 
+# The image the node's apps versions.env pins under <name>, or nothing. Read
+# from the file, which filone_init does not load.
+apps_pin() { # apps_pin <name>
+  sed -n "s/^$1=//p" "$FILONE_NODE_DIR/apps/versions.env" | tail -n 1
+}
+
 # The image the node's apps versions.env pins for the import service, or
-# nothing. Read from the file, which filone_init does not load.
+# nothing.
 import_service_image() {
-  sed -n 's/^IMPORT_SERVICE_IMAGE=//p' "$FILONE_NODE_DIR/apps/versions.env" | tail -n 1
+  apps_pin IMPORT_SERVICE_IMAGE
 }
 
 # The import service's settings still empty or PLACEHOLDER, one name per line,
@@ -821,6 +829,21 @@ import_service_remove() { # import_service_remove <container>
   esac
   echo "  removing $1, left from the earlier settings"
   docker rm -f "$1" >/dev/null || die "could not remove $1"
+}
+
+# Remove every container of the import service's compose service: the
+# replicas apps/import-replicas.yml runs, filone-apps-import-service-<n>, and
+# the single process. By compose label, as stopped_services finds containers,
+# since compose_apps needs an apps.env that may not be rendered.
+import_service_remove_replicas() {
+  local ids id
+  ids="$(docker ps -aq --filter label=com.docker.compose.project=filone-apps \
+    --filter label=com.docker.compose.service=import-service)" ||
+    die "could not list the import service's containers"
+  for id in $ids; do
+    echo "  removing the import service's container $id, left from the earlier settings"
+    docker rm -f "$id" >/dev/null || die "could not remove $id"
+  done
 }
 
 # The address deploy-import.sh gives the service on the filone network: the
@@ -905,6 +928,156 @@ sys.stdout.buffer.write(text + b"\n")
 # stops the service at start. The key's length is the service's to check.
 import_recovery_key_is_hex() { # import_recovery_key_is_hex <key>
   [[ "$1" =~ ^([0-9a-fA-F]{2})+$ ]]
+}
+
+# The import service's replica count, from IMPORT_SERVICE_REPLICAS in
+# node.env. Empty prints nothing: one process with today's fixed address and
+# published port. A number from 2 to 16 prints itself: that many replicas
+# behind import-lb, whose config has 16 server slots. Anything else fails.
+import_service_replicas() { # import_service_replicas <value>
+  [ -n "$1" ] || return 0
+  [[ "$1" =~ ^[1-9][0-9]?$ ]] && [ "$1" -ge 2 ] && [ "$1" -le 16 ] || return 1
+  echo "$1"
+}
+
+# What PgBouncer needs from the ledger's DSN, which OpenBao holds in libpq's
+# keyword form, one NAME=value line each: LEDGER_HOST, LEDGER_PORT (5432 when
+# unnamed), LEDGER_DBNAME, LEDGER_USER, LEDGER_CONNECT_TIMEOUT (10 when
+# unnamed, as the ledger client's own default), LEDGER_APPLICATION_NAME, and
+# LEDGER_CONNECT_QUERY, the database line's connect_query for an `options`
+# value, or nothing. LEDGER_TCP_KEEPALIVE, LEDGER_TCP_KEEPIDLE,
+# LEDGER_TCP_KEEPINTVL and LEDGER_TCP_KEEPCNT carry the DSN's keepalives*,
+# since PgBouncer now owns the hop across the VPN, with libpq's defaults when
+# unnamed (on, and the system's timings).
+#
+# Every keyword maps somewhere or stops the deploy, so no setting is silently
+# lost: sslmode must be verify-full, which PgBouncer's server_tls_sslmode is,
+# and sslrootcert is dropped for the RDS roots PgBouncer reads. A URI, several
+# hosts, a backslash (libpq's escape) or an options value that is not a single
+# -cname=value or --name=value fail, with a message on stderr naming the
+# keyword and never the DSN. Quotes never reach here: deploy-import.sh refuses
+# a DSN holding one.
+ledger_dsn_fields() { # ledger_dsn_fields <dsn>
+  python3 -c '
+import re, sys
+
+dsn = sys.argv[1]
+
+def refuse(message):
+    sys.exit("the ledger DSN " + message)
+
+if "://" in dsn:
+    refuse("is a URI; store it in keyword form, host=... dbname=... user=... sslmode=verify-full")
+if "\\" in dsn:
+    refuse("holds a backslash, which libpq reads as an escape; store it without one")
+
+fields, rest = {}, dsn
+while True:
+    rest = rest.lstrip()
+    if not rest:
+        break
+    match = re.match(r"([A-Za-z_]+)\s*=\s*(\S*)", rest)
+    if not match:
+        refuse("is not in keyword form")
+    fields[match.group(1)] = match.group(2)
+    rest = rest[match.end():]
+
+known = {"host", "port", "dbname", "user", "sslmode", "sslrootcert", "connect_timeout",
+         "application_name", "options", "keepalives", "keepalives_idle",
+         "keepalives_interval", "keepalives_count"}
+for name in fields:
+    if name not in known:
+        refuse("sets %s, which PgBouncer would not carry; take it out or map it in lib.sh" % name)
+
+if fields.get("sslmode") != "verify-full":
+    refuse("must set sslmode=verify-full, the mode PgBouncer checks the ledger with")
+for name in ("host", "dbname", "user"):
+    if not fields.get(name):
+        refuse("names no %s" % name)
+if "," in fields["host"]:
+    refuse("names several hosts in host; PgBouncer takes one")
+
+def number(name, default, low):
+    value = fields.get(name, default)
+    if not re.fullmatch(r"[0-9]+", value) or int(value) < low:
+        refuse("sets %s to %r, not a whole number from %d" % (name, value, low))
+    return value
+
+port = number("port", "5432", 1)
+if int(port) > 65535:
+    refuse("sets port to %s, not a port" % port)
+
+query = ""
+if "options" in fields:
+    match = re.fullmatch(r"(?:-c|--)([A-Za-z_][A-Za-z0-9_.-]*)=(.+)", fields["options"])
+    if not match:
+        refuse("sets options to something other than one -cname=value")
+    name = match.group(1).replace("-", "_")
+    value = match.group(2).replace("\x27", "\x27\x27")
+    query = "SET %s = \x27%s\x27" % (name, value)
+    query = "connect_query=\x27%s\x27" % query.replace("\x27", "\x27\x27")
+
+for line in (
+    "LEDGER_HOST=" + fields["host"],
+    "LEDGER_PORT=" + port,
+    "LEDGER_DBNAME=" + fields["dbname"],
+    "LEDGER_USER=" + fields["user"],
+    "LEDGER_CONNECT_TIMEOUT=" + number("connect_timeout", "10", 1),
+    "LEDGER_APPLICATION_NAME=" + fields.get("application_name", ""),
+    "LEDGER_CONNECT_QUERY=" + query,
+    "LEDGER_TCP_KEEPALIVE=" + number("keepalives", "1", 0),
+    "LEDGER_TCP_KEEPIDLE=" + number("keepalives_idle", "0", 0),
+    "LEDGER_TCP_KEEPINTVL=" + number("keepalives_interval", "0", 0),
+    "LEDGER_TCP_KEEPCNT=" + number("keepalives_count", "0", 0),
+):
+    print(line)
+' "$1"
+}
+
+# Export ledger_dsn_fields's LEDGER_* fields of <dsn>, which the PgBouncer
+# template reads, or stop naming <label>, the DSN's OpenBao field, after the
+# reason ledger_dsn_fields gives.
+import_ledger_fields_export() { # import_ledger_fields_export <label> <dsn>
+  local fields line
+  fields="$(ledger_dsn_fields "$2")" ||
+    die "OpenBao's $1 cannot be carried to PgBouncer, as the line above says."
+  while IFS= read -r line; do
+    case "${line%%=*}" in
+      LEDGER_*) export "${line%%=*}=${line#*=}" ;;
+      *) die "ledger_dsn_fields printed '${line%%=*}', which is not a LEDGER_ field" ;;
+    esac
+  done <<<"$fields"
+}
+
+# Server connections each import service replica may hold, so none of its
+# threads ever waits for one: 16 import threads (IST1_IMPORT_THREADS in the
+# apps compose.yml), a serving lease keeper for each, the 10 threads of its
+# request pool, its import lease heartbeat, and 2 spare. A heartbeat kept
+# waiting would let running imports' leases lapse.
+IMPORT_PGBOUNCER_POOL_PER_REPLICA=45
+
+# Export PgBouncer's pool sizes for <replicas> replicas, which its template
+# reads: IMPORT_PGBOUNCER_POOL server connections, and twice that in
+# IMPORT_PGBOUNCER_CLIENTS.
+import_pgbouncer_pool_export() { # import_pgbouncer_pool_export <replicas>
+  export IMPORT_PGBOUNCER_POOL=$((IMPORT_PGBOUNCER_POOL_PER_REPLICA * $1))
+  export IMPORT_PGBOUNCER_CLIENTS=$((2 * IMPORT_PGBOUNCER_POOL))
+}
+
+# The line of PgBouncer's auth file for <user> and <password>: both in double
+# quotes, a double quote inside doubled, as the file's format asks.
+import_pgbouncer_auth_line() { # import_pgbouncer_auth_line <user> <password>
+  printf '"%s" "%s"\n' "${1//\"/\"\"}" "${2//\"/\"\"}"
+}
+
+# Whether the import service image at <reference> keeps its state in the
+# ledger, so several replicas may run it: its label
+# io.fil-one.import-service.stateless names schema version 5. An older image
+# keeps imports in process memory and must never run as replicas. Read from
+# the pulled image, with nothing run.
+import_image_is_stateless() { # import_image_is_stateless <reference>
+  [ "$(docker image inspect \
+    -f '{{index .Config.Labels "io.fil-one.import-service.stateless"}}' "$1" 2>/dev/null)" = 5 ]
 }
 
 # Whether a ledger DSN carries a password, as a password keyword or parameter

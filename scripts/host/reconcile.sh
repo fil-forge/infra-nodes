@@ -268,11 +268,13 @@ fi
 # table before it starts the service again. The service is stopped before the
 # marker is written, so a marker that cannot be written still leaves the port
 # closed. A node set back to placeholders has no container, since
-# deploy-import.sh removes it, and there is nothing to stop. The container is
-# named in nodes/<node>/apps/compose.yml.
+# deploy-import.sh removes it, and there is nothing to stop. With
+# IMPORT_SERVICE_REPLICAS set, the port is the load balancer's, filone-import-lb,
+# and the replicas publish nothing. Both names are in
+# nodes/<node>/apps/compose.yml.
 import_deployed=0
 if [ -e "$FILONE_STATE_DIR/apps-import-service.sha256" ] ||
-  container_exists filone-import-service; then
+  container_exists filone-import-service || container_exists filone-import-lb; then
   import_deployed=1
 fi
 if [ "$import_deployed" -eq 1 ] && ! "$FILONE_CHECKOUT/scripts/host/import-firewall.sh"; then
@@ -280,16 +282,20 @@ if [ "$import_deployed" -eq 1 ] && ! "$FILONE_CHECKOUT/scripts/host/import-firew
     echo "WARNING: the import service's firewall table could not be applied; the loaded table stays in force as it is. import-firewall.sh status says what it admits. See above." >&2
   else
     echo "WARNING: the import service's firewall table is gone and could not be loaded; stopping the import service so its port is not open to every address. See above." >&2
-    import_status=0
-    container_exists filone-import-service || import_status=$?
-    case "$import_status" in
-      0)
-        docker stop filone-import-service >/dev/null ||
-          die "could not stop filone-import-service, whose port is open to every address"
-        ;;
-      1) echo "  filone-import-service does not exist; nothing to stop" ;;
-      *) die "could not ask Docker whether filone-import-service exists, whose port may be open to every address" ;;
-    esac
+    # Whichever publishes the port: the single process, or the load balancer
+    # when replicas run. Only one of the two exists outside a deploy.
+    for import_container in filone-import-service filone-import-lb; do
+      import_status=0
+      container_exists "$import_container" || import_status=$?
+      case "$import_status" in
+        0)
+          docker stop "$import_container" >/dev/null ||
+            die "could not stop $import_container, whose port is open to every address"
+          ;;
+        1) echo "  $import_container does not exist; nothing to stop" ;;
+        *) die "could not ask Docker whether $import_container exists, whose port may be open to every address" ;;
+      esac
+    done
     touch "$FILONE_STATE_DIR/import-retry" ||
       die "could not write $FILONE_STATE_DIR/import-retry, which has the next pass load the firewall table"
   fi
