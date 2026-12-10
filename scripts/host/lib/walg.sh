@@ -112,12 +112,20 @@ warn_unless_walg_installed() {
     "so Postgres cannot archive WAL. Run scripts/host/install-tools.sh."
 }
 
+# docker, killed after FILONE_POSTGRES_WAL_DOCKER_WAIT seconds, for the short
+# reads of Postgres below. Reconcile makes them under the deploy lock, some
+# before it fetches, so a Docker daemon that has stopped answering must not
+# hold them, and the lock, until the unit's start timeout.
+postgres_docker() {
+  timeout -s KILL "$FILONE_POSTGRES_WAL_DOCKER_WAIT" docker "$@"
+}
+
 # The ID of the platform project's running Postgres container, found by its
 # Compose labels as stamp_postgres_wal finds it. Empty when none runs; a
-# failure when Docker cannot be asked.
+# failure when Docker cannot be asked or does not answer in time.
 postgres_container() {
   local ids nl=$'\n'
-  ids="$(docker ps -q --filter label=com.docker.compose.project=filone-platform \
+  ids="$(postgres_docker ps -q --filter label=com.docker.compose.project=filone-platform \
     --filter label=com.docker.compose.service=postgres)" || return 1
   printf '%s\n' "${ids%%"$nl"*}"
 }
@@ -129,7 +137,7 @@ postgres_container() {
 # as archive_command's wrapper reads it.
 postgres_system_identifier() {
   local sysid
-  sysid="$(docker exec -e LC_ALL=C "$1" sh -c 'pg_controldata -D "$PGDATA"' 2>/dev/null |
+  sysid="$(postgres_docker exec -e LC_ALL=C "$1" sh -c 'pg_controldata -D "$PGDATA"' 2>/dev/null |
     sed -n 's/^Database system identifier: *//p')" || return 1
   [[ "$sysid" =~ ^[1-9][0-9]*$ ]] || return 1
   printf '%s\n' "$sysid"
@@ -308,7 +316,7 @@ refresh_walg_config() {
 # archive_mode and whether the cluster is a standby, from the running server,
 # as "<archive_mode> <t|f>"; a failure when it cannot be asked.
 postgres_archive_state() {
-  docker exec -e PGOPTIONS='-c statement_timeout=8s' "$1" timeout 10 \
+  postgres_docker exec -e PGOPTIONS='-c statement_timeout=8s' "$1" timeout 10 \
     psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F ' ' \
     -c "SELECT current_setting('archive_mode'), pg_is_in_recovery()" 2>/dev/null
 }
@@ -518,12 +526,17 @@ stamp_postgres_archive() {
     forget_postgres_base_backup
     return 0
   fi
-  if ! container="$(postgres_container)" || [ -z "$container" ]; then
+  if ! container="$(postgres_container)"; then
+    echo "  WARNING: could not ask Docker whether Postgres is running; the WAL archiver's state" \
+      "goes unreported this pass" >&2
+    return 0
+  fi
+  if [ -z "$container" ]; then
     echo "  WARNING: Postgres is not running; the WAL archiver's state goes unreported this pass" >&2
     return 0
   fi
 
-  row="$(docker exec -e PGOPTIONS='-c statement_timeout=8s' "$container" timeout 10 \
+  row="$(postgres_docker exec -e PGOPTIONS='-c statement_timeout=8s' "$container" timeout 10 \
     psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F ' ' -c "
     SELECT current_setting('archive_mode'), pg_is_in_recovery(),
            a.archived_count, a.failed_count,

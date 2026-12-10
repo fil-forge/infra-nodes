@@ -1615,9 +1615,10 @@ stamp_deploy_success() {
   publish_node_status
 }
 
-# How long stamp_postgres_wal waits on each Docker call, in seconds: past
-# psql's own ten, so psql's timeout ends a slow query first and the kill is
-# left for a Docker daemon that has stopped answering. A test shortens it.
+# How long each Docker call that reads Postgres waits, in seconds:
+# stamp_postgres_wal's, and lib/walg.sh's through postgres_docker. Past psql's
+# own ten, so psql's timeout ends a slow query first and the kill is left for a
+# Docker daemon that has stopped answering. A test shortens it.
 FILONE_POSTGRES_WAL_DOCKER_WAIT="${FILONE_POSTGRES_WAL_DOCKER_WAIT:-20}"
 
 # Report the node's Postgres WAL position and the size of its databases to

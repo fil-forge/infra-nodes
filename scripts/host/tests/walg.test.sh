@@ -71,6 +71,8 @@ mkdir -p "$BIN"
 cat >"$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >>"$STUB_STATE/calls"
+# A Docker daemon that has stopped answering, for one kind of call.
+[ ! -e "$STUB_STATE/docker-$1-hangs" ] || exec sleep 30
 case "$1" in
   ps) cat "$STUB_STATE/container" 2>/dev/null || true ;;
   inspect) echo sha256:postgres-image ;;
@@ -475,6 +477,44 @@ check "only warns" test "$status" -eq 0
 check "leaves the last report, whose age goes on growing" grep -qx stale \
   "$FILONE_METRICS_DIR/postgres-archive.prom"
 check "keeps the record of the base backup" recorded "$SYSID"
+
+# Reconcile reads Postgres under the deploy lock, so a Docker daemon that has
+# stopped answering must not hold those reads past their deadline. Each case
+# shortens it to a second; the stub would hang for thirty.
+quick() { [ $((SECONDS - started)) -lt 15 ]; }
+
+setup "Docker not listing containers in time" v3.0.10 on
+echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
+touch "$STUB_STATE/timer-enabled" "$STUB_STATE/docker-ps-hangs"
+FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+started=$SECONDS
+run stamp_postgres_archive
+check "the archiver's state only warns" test "$status" -eq 0
+check "and says why" said "could not ask Docker whether Postgres is running"
+check "and leaves the last report" grep -qx stale "$FILONE_METRICS_DIR/postgres-archive.prom"
+run refresh_walg_config
+check "a config refresh only warns" said "could not render WAL-G's config"
+run request_postgres_backup
+check "a backup request gives up" test "$status" -eq 0
+check "and starts none" not_called "^systemctl start"
+check "each at the deadline" quick
+FILONE_POSTGRES_WAL_DOCKER_WAIT=20
+
+setup "Docker not answering an exec in time" v3.0.10 on
+echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
+touch "$STUB_STATE/timer-enabled" "$STUB_STATE/docker-exec-hangs"
+FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+started=$SECONDS
+run stamp_postgres_archive
+check "the archiver's state only warns" test "$status" -eq 0
+check "and says why" said "could not read the WAL archiver's state"
+check "and leaves the last report" grep -qx stale "$FILONE_METRICS_DIR/postgres-archive.prom"
+run refresh_walg_config
+check "a config refresh only warns" said "could not render WAL-G's config"
+run request_postgres_backup
+check "a backup request starts none" not_called "^systemctl start"
+check "each at the deadline" quick
+FILONE_POSTGRES_WAL_DOCKER_WAIT=20
 
 # reconcile.sh writes the report before it fetches, so a report it cannot
 # write must not end the pass.
