@@ -591,7 +591,7 @@ check "reports on the pass before" reported
 echo 124 >"$STUB_STATE/psql-status"
 run_reconcile
 check "exits zero" succeeded
-check "warns that it timed out" said "no WAL position (status 124): no answer within ten seconds"
+check "warns that it timed out" said "no WAL position (status 124): no answer in time (psql has 10s, Docker 20s)"
 check "removes the last report" not_reported
 show_output_on_failure "$before"
 
@@ -604,7 +604,7 @@ check "reports on the pass before" reported
 echo 143 >"$STUB_STATE/psql-status"
 run_reconcile
 check "exits zero" succeeded
-check "warns that it timed out" said "no WAL position (status 143): no answer within ten seconds"
+check "warns that it timed out" said "no WAL position (status 143): no answer in time (psql has 10s, Docker 20s)"
 check "removes the last report" not_reported
 show_output_on_failure "$before"
 
@@ -657,7 +657,7 @@ run_reconcile
 unset FILONE_POSTGRES_WAL_DOCKER_WAIT
 check "exits zero" succeeded
 check "goes on at the deadline" quick
-check "warns" said "no WAL position (status 137): Docker gave no answer within 1s"
+check "warns" said "no answer in time (psql has 10s, Docker 1s)"
 check "removes the last report" not_reported
 check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"

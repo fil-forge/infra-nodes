@@ -1353,13 +1353,13 @@ FILONE_POSTGRES_WAL_DOCKER_WAIT="${FILONE_POSTGRES_WAL_DOCKER_WAIT:-20}"
 # found by its Compose labels, as ensure_app_database finds it.
 stamp_postgres_wal() {
   local container values tmp status=0 nl=$'\n' deadline="$FILONE_POSTGRES_WAL_DOCKER_WAIT"
-  # Killed rather than asked to stop, so a Docker call past its deadline exits
-  # 137, which psql's own timeout never gives (below). Only the client dies;
-  # inside the container, psql's timeout still ends the query.
+  # Killed, so a client that is stuck cannot outlive its deadline. GNU's timeout
+  # then exits 137 and uutils' 124. Only the client dies; inside the container,
+  # psql's timeout still ends the query.
   container="$(timeout -s KILL "$deadline" docker ps -q \
     --filter label=com.docker.compose.project=filone-platform \
     --filter label=com.docker.compose.service=postgres)" || status=$?
-  if [ "$status" -eq 137 ]; then
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
     postgres_wal_unreported "Docker did not list the Postgres container within ${deadline}s"
     return 0
   elif [ "$status" -ne 0 ]; then
@@ -1378,11 +1378,11 @@ stamp_postgres_wal() {
     "$container" timeout 10 psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F ' ' -c \
     "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0'),
             (SELECT sum(pg_database_size(oid)) FROM pg_database)" 2>&1)" || status=$?
-  # timeout stops psql silently, with 124 from GNU's (Debian) and 143 from
-  # BusyBox's (Alpine).
+  # Either timeout stops its command silently: psql's with 124 from GNU's
+  # (Debian) or 143 from BusyBox's (Alpine), the host's with 137 or 124. The
+  # status cannot tell them apart, so the warning names both limits.
   case "$status" in
-    124 | 143) values="no answer within ten seconds" ;;
-    137) values="Docker gave no answer within ${deadline}s" ;;
+    124 | 137 | 143) values="no answer in time (psql has 10s, Docker ${deadline}s)" ;;
   esac
   if [ "$status" -ne 0 ] || [[ ! "$values" =~ ^[0-9]+\ [0-9]+$ ]]; then
     postgres_wal_unreported "Postgres gave no WAL position (status $status): $(printf '%s' "$values" | tr '\n' ' ')"
