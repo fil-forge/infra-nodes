@@ -123,6 +123,18 @@ discovery.relabel "containers" {
 		replacement   = sys.env("FILONE_NODE") + "/$1"
 		target_label  = "instance"
 	}
+
+	// The import service's replicas, run with IMPORT_SERVICE_REPLICAS set, are
+	// one Compose service whose containers Compose names
+	// filone-apps-import-service-<n>. They already share service_name
+	// ...-import-service, and take instance <node>/import-service-<n>. The
+	// single process, filone-import-service, matches neither rule.
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/filone-apps-(import-service-[0-9]+)"
+		replacement   = sys.env("FILONE_NODE") + "/$1"
+		target_label  = "instance"
+	}
 }
 
 loki.source.docker "containers" {
@@ -325,6 +337,16 @@ prometheus.relabel "containers" {
 		replacement   = sys.env("FILONE_NODE") + "/$1"
 		target_label  = "instance"
 	}
+
+	// And each import service replica, which takes <node>/import-service-<n>
+	// from its container name, as its logs do, so the container alerts tell
+	// one replica down from the others running.
+	rule {
+		source_labels = ["name"]
+		regex         = "filone-apps-(import-service-[0-9]+)"
+		replacement   = sys.env("FILONE_NODE") + "/$1"
+		target_label  = "instance"
+	}
 }
 
 // Caddy's own metrics: request counts, durations and sizes per site, handler,
@@ -443,15 +465,18 @@ prometheus.relabel "apps" {
 	}
 
 	// Every sender is named by the node, as every other series from this node
-	// is, except Piri. A node runs several Piris, and each sets
-	// service.instance.id to <node>/piri-<n>, so its instance is kept: set aside
-	// before the overwrite and put back after it.
+	// is, except the replicated ones. A node runs several Piris, each with
+	// service.instance.id <node>/piri-<n>, and the import service can run as
+	// several replicas, each with <node>/import-service/<host name>. Each
+	// replica sends its own cumulative counters, so its instance is kept: set
+	// aside before the overwrite and put back after it. The import service as
+	// one process sets no service.instance.id and is named by the node.
 	rule {
 		source_labels = ["job", "instance"]
 		separator     = ";"
-		regex         = "forge/piri;(.+)"
+		regex         = "forge/(?:piri|import-service);(.+)"
 		replacement   = "$1"
-		target_label  = "__tmp_piri_instance"
+		target_label  = "__tmp_replica_instance"
 	}
 
 	rule {
@@ -460,13 +485,13 @@ prometheus.relabel "apps" {
 	}
 
 	rule {
-		source_labels = ["__tmp_piri_instance"]
+		source_labels = ["__tmp_replica_instance"]
 		regex         = "(.+)"
 		target_label  = "instance"
 	}
 
 	rule {
 		action = "labeldrop"
-		regex  = "__tmp_piri_instance"
+		regex  = "__tmp_replica_instance"
 	}
 }
