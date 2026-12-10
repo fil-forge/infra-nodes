@@ -173,7 +173,10 @@ process, and a number from 2 to 16 runs that many, with two more containers from
   renders its `pgbouncer.ini` and auth file into `/run/fil-one/secrets/import-pgbouncer/` from
   `ledger_dsn` and `ledger_password`, and gives the replicas a DSN that names PgBouncer. The
   DSN's `connect_timeout` becomes PgBouncer's connect and queue timeouts, its `keepalives*`
-  PgBouncer's, and an `options=-cname=value` a `SET` on each server connection. A DSN in URI form,
+  PgBouncer's, and an `options=-cname=value` a `SET` on each server connection. Its
+  `tcp_user_timeout` of 30 seconds drops a server connection whose sent data goes unacknowledged
+  that long, so a query on a dead VPN path fails instead of hanging; that is well inside the
+  90-second import lease, with room for the next 30-second renewal. A DSN in URI form,
   with an `sslmode` other than `verify-full`, or with any keyword it cannot map stops the deploy,
   naming the keyword. The pool holds 45 server connections a replica, enough that no replica
   thread waits for one; raise `IMPORT_PGBOUNCER_POOL_PER_REPLICA` in `scripts/host/lib.sh` with
@@ -206,9 +209,11 @@ FROM pack_ledger.imports WHERE state = 'running';
 ```
 
 A replica whose `/healthz` stops answering leaves the load balancer's rotation within about 15
-seconds, and its imports pass to the other replicas once their leases run out. The next run of
-`deploy-import.sh`, on an apps deploy or a retry, restarts a replica Docker reports unhealthy on
-its own, leaving the others serving; no reconcile pass runs it for that alone. Changing the count recreates every replica at once, which drops connections for a few
+seconds, and its imports pass to the other replicas once their leases run out. Every
+reconcile pass restarts a replica Docker reports unhealthy on its own, leaving the others serving,
+and logs `import-service: container <id> is unhealthy; restarting it alone`; an apps deploy or a
+retry of `deploy-import.sh` does the same. A restart that fails is a warning, and the next pass
+tries again. The single process is not restarted this way: its deploy recreates it. Changing the count recreates every replica at once, which drops connections for a few
 seconds; the boxes retry a refused connection for about a minute.
 
 To go back to one process, empty `IMPORT_SERVICE_REPLICAS` and merge. The deploy removes

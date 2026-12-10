@@ -250,6 +250,23 @@ if [ "$deploy_platform" -eq 0 ] && [ "$deploy_apps" -eq 0 ] && [ "$retry_rag" -e
   echo "  nothing to deploy"
 fi
 
+# An import replica whose healthcheck fails keeps running, out of the load
+# balancer's rotation, and Docker's restart policy acts only on a process that
+# exits. Every pass that did not run deploy-import.sh, which does the same
+# itself, restarts each unhealthy replica alone, with no commit or retry marker
+# needed. Only with IMPORT_SERVICE_REPLICAS set: the single process carries the
+# same compose label and is left to its deploy, which recreates it. A failure is
+# a warning, as for the service's retry: Piri and Ingot are not involved.
+if [ "$deploy_apps" -eq 0 ] && [ "$retry_import" -eq 0 ] &&
+  [ -n "$(import_service_replicas "${IMPORT_SERVICE_REPLICAS:-}" || true)" ]; then
+  # shellcheck disable=SC2086 # one id per word
+  if ! import_ids="$(import_service_containers)" ||
+    ! import_unhealthy="$(unhealthy_containers $import_ids)" ||
+    ! restart_unhealthy import-service $import_unhealthy; then
+    echo "WARNING: could not restart the import service's unhealthy replicas. See above." >&2
+  fi
+fi
+
 # Every pass on a node where the import service has a container, or has come up
 # healthy, whose deploy records its configuration hash. Its port is open to
 # every address whenever its firewall table is gone, and deploy-import.sh loads

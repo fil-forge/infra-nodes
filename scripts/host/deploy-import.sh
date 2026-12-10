@@ -339,18 +339,14 @@ echo "[5/5] The service"
 
 # As deploy-rag.sh's: start a service whose image and definition match what
 # was recorded, and bring back a container that went unhealthy after it was.
-# One process is recreated, as always. A replica is restarted on its own, so
-# one bad replica never takes the others down; the restarted process starts
-# with a new lease holder, and the up after it restores the replica count.
+# One process is recreated, as always. A replica is restarted on its own, by
+# restart_unhealthy, which reconcile.sh also runs on every pass; the up after
+# it restores the replica count.
 start_unchanged() { # start_unchanged <service>
-  local service="$1" ids id state unhealthy=""
+  local service="$1" ids unhealthy
   ids="$(compose_import ps -aq "$service")" || die "could not list $service's containers"
-  for id in $ids; do
-    state="$(docker inspect --type container \
-      -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" ||
-      die "could not inspect $service's container $id"
-    [[ "$state" != *" unhealthy" ]] || unhealthy="$unhealthy $id"
-  done
+  # shellcheck disable=SC2086 # one id per word
+  unhealthy="$(unhealthy_containers $ids)" || die "could not inspect $service's containers"
   if [ -z "$unhealthy" ]; then
     echo "  $service: nothing changed"
   elif [ -z "$replicas" ]; then
@@ -358,10 +354,8 @@ start_unchanged() { # start_unchanged <service>
     compose_import up -d --force-recreate --no-deps "$service"
     return
   else
-    for id in $unhealthy; do
-      echo "  $service: nothing changed, but container $id is unhealthy; restarting it alone"
-      docker restart "$id" >/dev/null || die "could not restart $service's container $id"
-    done
+    # shellcheck disable=SC2086 # one id per word
+    restart_unhealthy "$service" $unhealthy || die "could not restart $service's unhealthy container"
   fi
   compose_import up -d --no-recreate --no-deps "$service"
 }

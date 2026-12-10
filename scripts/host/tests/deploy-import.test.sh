@@ -164,6 +164,11 @@ wait_healthy() {
 }
 STUB
 
+# The real health check and restart, shared with reconcile.sh, so a replica is
+# found unhealthy and restarted as on a node, against the docker stub below.
+sed -n -e '/^unhealthy_containers() {/,/^}/p' -e '/^restart_unhealthy() {/,/^}/p' \
+  "$SCRIPTS/lib.sh" >>"$HOST/lib.sh"
+
 # shellcheck disable=SC2016 # the stub's own text, expanded when it runs
 printf '#!/usr/bin/env bash\necho firewall >>"$STUB_STATE/calls"\n' >"$HOST/import-firewall.sh"
 

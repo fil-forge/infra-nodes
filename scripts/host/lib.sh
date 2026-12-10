@@ -831,18 +831,52 @@ import_service_remove() { # import_service_remove <container>
   docker rm -f "$1" >/dev/null || die "could not remove $1"
 }
 
-# Remove every container of the import service's compose service: the
+# The ids of every container of the import service's compose service: the
 # replicas apps/import-replicas.yml runs, filone-apps-import-service-<n>, and
 # the single process. By compose label, as stopped_services finds containers,
-# since compose_apps needs an apps.env that may not be rendered.
+# since compose_apps needs an apps.env that may not be rendered. Fails when
+# Docker does not answer.
+import_service_containers() {
+  docker ps -aq --filter label=com.docker.compose.project=filone-apps \
+    --filter label=com.docker.compose.service=import-service
+}
+
+# Remove every container import_service_containers lists.
 import_service_remove_replicas() {
   local ids id
-  ids="$(docker ps -aq --filter label=com.docker.compose.project=filone-apps \
-    --filter label=com.docker.compose.service=import-service)" ||
-    die "could not list the import service's containers"
+  ids="$(import_service_containers)" || die "could not list the import service's containers"
   for id in $ids; do
     echo "  removing the import service's container $id, left from the earlier settings"
     docker rm -f "$id" >/dev/null || die "could not remove $id"
+  done
+}
+
+# Those of the containers <id>... whose healthcheck reports unhealthy, one id a
+# line. Fails, saying which, when Docker cannot inspect one.
+unhealthy_containers() { # unhealthy_containers <id>...
+  local id state
+  for id in "$@"; do
+    state="$(docker inspect --type container \
+      -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" ||
+      { echo "could not inspect container $id" >&2; return 1; }
+    [[ "$state" != *" unhealthy" ]] || echo "$id"
+  done
+}
+
+# Restart each of <service>'s unhealthy containers <id>... on its own, so one
+# bad replica never takes the others down; the restarted process starts with a
+# new lease holder. Docker's restart policy acts only on a process that exits,
+# and an unhealthy one keeps running. deploy-import.sh calls it for a service
+# whose definition did not change, and reconcile.sh on every pass for the
+# import service's replicas. Fails, saying which, at the first container Docker
+# cannot restart.
+restart_unhealthy() { # restart_unhealthy <service> <id>...
+  local service="$1" id
+  shift
+  for id in "$@"; do
+    echo "  $service: container $id is unhealthy; restarting it alone"
+    docker restart "$id" >/dev/null ||
+      { echo "could not restart $service's container $id" >&2; return 1; }
   done
 }
 

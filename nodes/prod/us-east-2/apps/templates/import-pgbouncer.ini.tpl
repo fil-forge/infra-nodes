@@ -40,6 +40,14 @@ tcp_keepalive = ${LEDGER_TCP_KEEPALIVE}
 tcp_keepidle = ${LEDGER_TCP_KEEPIDLE}
 tcp_keepintvl = ${LEDGER_TCP_KEEPINTVL}
 tcp_keepcnt = ${LEDGER_TCP_KEEPCNT}
+; Keepalives probe only an idle connection. A query sent down a VPN path that
+; has died gets no acknowledgement and would hang until the kernel gives up
+; retransmitting, about 15 minutes. This drops the connection once sent data
+; has gone unacknowledged for 30 seconds, so the query fails and the next
+; transaction gets a new server connection. It is well under the import
+; lease's 90 seconds, so a heartbeat stuck on a dead path fails with time for
+; the next 30-second renewal to succeed before the lease lapses.
+tcp_user_timeout = 30000
 ; Each ledger call opens and closes its client connection, so these would log
 ; two lines a request. Errors still log.
 log_connections = 0
