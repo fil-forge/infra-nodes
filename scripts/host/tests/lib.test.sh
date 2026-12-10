@@ -530,11 +530,7 @@ check_placeholders() { # check_placeholders <node> pass|refuse [name that passes
   done <<<"$refusals"
 }
 check_placeholders staging/eu-central-3 pass
-# prod/us-east-2 holds the zero FWSS view address until Forge's mainnet FWSS
-# proxy is deployed, so the deploy refuses it until then.
-check_placeholders prod/us-east-2 refuse GRAFANA_LOGS_URL GRAFANA_METRICS_URL GRAFANA_TRACES_URL \
-  GRAFANA_LOGS_USER GRAFANA_METRICS_USER GRAFANA_TRACES_USER PDP_VERIFIER_ADDRESS LOTUS_RPC_URL \
-  OPERATOR_EMAIL
+check_placeholders prod/us-east-2 pass
 
 # No committed node.env holds a placeholder, so each line is also run with its
 # value set to the placeholder it names.
