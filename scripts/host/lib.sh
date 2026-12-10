@@ -1311,8 +1311,8 @@ start_apps() {
 
 # --- Staging's move to PostgreSQL 18 ---------------------------------------
 
-# Temporary. Remove this, its call in deploy-platform.sh and its tests once
-# staging/eu-central-3 runs on PostgreSQL 18;
+# Temporary. Remove this, its call in deploy-platform.sh and its tests when the
+# Alpine cluster is deleted, as the runbook's last step of the move says;
 # docs/decisions/2026-12-staging-postgres-18.md says why it is here.
 #
 # staging/eu-central-3's compose.yml binds Postgres to a new directory, where
