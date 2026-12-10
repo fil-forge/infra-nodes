@@ -84,6 +84,8 @@ case "$1" in
     [ ! -e "$STUB_STATE/during-run" ] || bash "$STUB_STATE/during-run"
     exit "$(cat "$STUB_STATE/run-status" 2>/dev/null || echo 0)" ;;
   exec)
+    # A Postgres that has stopped answering psql, while pg_controldata reads.
+    case "$*" in *psql*) [ ! -e "$STUB_STATE/docker-psql-hangs" ] || exec sleep 30 ;; esac
     case "$*" in
       *pg_controldata*)
         [ -e "$STUB_STATE/sysid" ] || exit 1
@@ -513,6 +515,21 @@ run refresh_walg_config
 check "a config refresh only warns" said "could not render WAL-G's config"
 run request_postgres_backup
 check "a backup request starts none" not_called "^systemctl start"
+check "each at the deadline" quick
+FILONE_POSTGRES_WAL_DOCKER_WAIT=20
+
+setup "psql not answering in time" v3.0.10 on
+echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
+touch "$STUB_STATE/timer-enabled"
+run write_walg_config
+touch "$STUB_STATE/docker-psql-hangs"
+FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+started=$SECONDS
+run stamp_postgres_archive
+check "the archiver's state only warns" test "$status" -eq 0
+check "and says why, with the status" said "could not read the WAL archiver's state from Postgres (status "
+run request_postgres_backup
+check "a backup request, past the system identifier, starts none" not_called "^systemctl start"
 check "each at the deadline" quick
 FILONE_POSTGRES_WAL_DOCKER_WAIT=20
 

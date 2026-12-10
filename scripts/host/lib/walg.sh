@@ -113,9 +113,10 @@ warn_unless_walg_installed() {
 }
 
 # docker, killed after FILONE_POSTGRES_WAL_DOCKER_WAIT seconds, for the short
-# reads of Postgres below. Reconcile makes them under the deploy lock, some
-# before it fetches, so a Docker daemon that has stopped answering must not
-# hold them, and the lock, until the unit's start timeout.
+# reads of Postgres below. Reconcile makes some of them before it fetches, so a
+# Docker daemon that has stopped answering must not hold the pass up ahead of
+# its checkout update. Elsewhere, a deploy or a base backup, a read that runs
+# out fails as any other failed read does.
 postgres_docker() {
   timeout -s KILL "$FILONE_POSTGRES_WAL_DOCKER_WAIT" docker "$@"
 }
@@ -137,6 +138,8 @@ postgres_container() {
 # as archive_command's wrapper reads it.
 postgres_system_identifier() {
   local sysid
+  # $PGDATA is the container's, expanded by its shell.
+  # shellcheck disable=SC2016
   sysid="$(postgres_docker exec -e LC_ALL=C "$1" sh -c 'pg_controldata -D "$PGDATA"' 2>/dev/null |
     sed -n 's/^Database system identifier: *//p')" || return 1
   [[ "$sysid" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -546,7 +549,7 @@ stamp_postgres_archive() {
     FROM pg_stat_archiver a,
          (SELECT count(*) AS pending, min(modification) AS oldest
           FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready') r" 2>/dev/null)" || {
-    echo "  WARNING: could not read the WAL archiver's state from Postgres" >&2
+    echo "  WARNING: could not read the WAL archiver's state from Postgres (status $?)" >&2
     return 0
   }
   read -r on recovery archived failed last_archived last_failed pending oldest <<<"$row"
