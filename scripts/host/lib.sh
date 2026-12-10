@@ -1325,7 +1325,8 @@ stamp_deploy_success() {
 }
 
 # How long stamp_postgres_wal waits on each Docker call, in seconds: past
-# psql's own ten, so a slow psql still reports as itself. A test shortens it.
+# psql's own ten, so psql's timeout ends a slow query first and the kill is
+# left for a Docker daemon that has stopped answering. A test shortens it.
 FILONE_POSTGRES_WAL_DOCKER_WAIT="${FILONE_POSTGRES_WAL_DOCKER_WAIT:-20}"
 
 # Report the node's Postgres WAL position and the size of its databases to
@@ -1344,7 +1345,8 @@ FILONE_POSTGRES_WAL_DOCKER_WAIT="${FILONE_POSTGRES_WAL_DOCKER_WAIT:-20}"
 # holds up the pass: psql gets ten seconds, its query eight, so a wedged
 # Postgres is not left a backend per pass, and each Docker call gets
 # FILONE_POSTGRES_WAL_DOCKER_WAIT, so a Docker daemon that has stopped
-# answering does not keep the deploy lock either. Every failure is a warning.
+# answering does not hold the pass up ahead of its checkout update. Every
+# failure is a warning.
 # When Postgres is not running or gives no answer, it removes postgres.prom, so
 # the series stop rather than stay at a value that no longer moves.
 #
