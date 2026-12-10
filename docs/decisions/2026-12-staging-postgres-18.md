@@ -2,12 +2,12 @@
 
 `staging/eu-central-3` ran `postgres:16-alpine`. It moves to the Postgres `prod/us-east-2` runs:
 `postgres:18-bookworm` at the digest prod pins, with a cluster initialised with the builtin
-`C.UTF-8` locale provider. Staging keeps its own sizing. Nothing is migrated: the apps are reset and
+`C.UTF-8` locale. Staging keeps its own sizing. Nothing is migrated: the apps are reset and
 onboarded again on an empty cluster, by the runbook's "Move staging's Postgres to PostgreSQL 18".
 
 This replaces [#293](https://github.com/fil-forge/infra-nodes/pull/293) and
-[#294](https://github.com/fil-forge/infra-nodes/pull/294), which moved dev and staging to
-`postgres:16-bookworm` with glibc's `C.UTF-8` by a dump and restore.
+[#294](https://github.com/fil-forge/infra-nodes/pull/294), which would have moved dev and staging
+to `postgres:16-bookworm` with glibc's `C.UTF-8` by a dump and restore.
 
 ## Why production's Postgres
 
@@ -53,4 +53,5 @@ reconcile pass failing at the platform deploy until the reset (`docs/observabili
 the timer before the merge would protect only a merge that comes after it.
 
 The guard is removed in a pull request of its own when the Alpine cluster is deleted; the runbook's
-last step lists what that touches. Until then, the runbook's way back is a revert of this change.
+last step lists what that touches. Until then, the runbook's way back is a revert of this change,
+after another app reset once the apps have run on the new cluster.

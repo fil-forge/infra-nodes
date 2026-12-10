@@ -2087,7 +2087,8 @@ staging is going down, and hold these until step 7 passes:
    `lib.test.sh` and `deploy-platform.test.sh`, the sentences about it and the Alpine cluster in the
    comment on Postgres in staging's `platform/compose.yml`, and the note on its refusal in
    `docs/observability.md`. Since step 5 it has let every platform deploy on staging through, and it
-   never runs on prod. Until this step, a plain revert of the change is the way back.
+   never runs on prod. Until this step, a revert of the change is the way back, as the next
+   paragraph says.
 
 To go back to the Alpine cluster before step 8: before step 1, a revert needs nothing else, since
 the guard has kept the Alpine cluster serving. From step 1 on, the apps must hold no state when the
