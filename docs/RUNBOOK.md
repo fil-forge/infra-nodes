@@ -243,25 +243,30 @@ FilOne rules tied to `docker0` or another Docker bridge after confirming these s
 Piri dials Chain.Love for chain RPC. Staging has its own chain.love token, in
 OpenBao at `external#chain_rpc_token`. The token is the bare API key, not
 the endpoint URL the Chain.Love dashboard shows with it. The key accepts WebSocket connections only,
-so check it with a WebSocket upgrade request. The host token goes to `docker exec` through its
+so check it with a WebSocket upgrade request against the node's `LOTUS_RPC_URL`, which works the
+same on a Calibration and a mainnet node. The host token goes to `docker exec` through its
 environment and the chain.love token through a file descriptor, so neither appears in a command
-line:
+line. Run it in `bash`:
 
 ```sh
+. /etc/fil-one/node.conf
+rpc_url="$(sed -n 's/^LOTUS_RPC_URL=//p' "$FILONE_CHECKOUT/nodes/$FILONE_NODE/node.env")"
 token="$(BAO_TOKEN="$(cat /etc/fil-one/bao-token)" docker exec -e BAO_ADDR=http://127.0.0.1:8200 \
   -e BAO_TOKEN filone-openbao bao kv get -mount=filone -field=chain_rpc_token external)"
 curl --http1.1 -sS -i --max-time 5 \
   -H @<(printf 'Authorization: Bearer %s\n' "$token") \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-  https://calibration.filecoin.chain.love/ws/rpc/v1 | head -1
+  "https://${rpc_url#wss://}" | head -1
 unset token
 ```
 
 A working key prints `HTTP/1.1 101 Switching Protocols`, followed by curl's timeout error, because
 the WebSocket stays open until `--max-time` closes it. A rejected key gets a 403. A plain JSON-RPC
 request over HTTPS proves nothing here: Chain.Love answers it with 403 for this key and with 200
-for no key at all, since it also serves anonymous, rate-limited traffic.
+for no key at all, since it also serves anonymous, rate-limited traffic. To put a new token in
+place of the stored one, follow "Replace a node's chain.love token" under [Day-to-day
+operations](#day-to-day-operations).
 
 Confirm the same network can reach the host-owned Caddy listener:
 
@@ -277,8 +282,9 @@ A host bootstrapped while staging still used its Lotus carries a third rule, for
 chain.love token. Move it over in this order, because `deploy-apps.sh` stops when the token is
 missing:
 
-1. Store the token. `external` holds nothing else on this host, so `put` replaces nothing; check
-   that first:
+1. Store the token. This is the entry's first write, and `kv patch` fails on an entry that does
+   not exist, so it uses `put`. `put` replaces the whole entry, which is safe only while it holds
+   nothing; check that first:
 
    ```sh
    bao_exec() {
@@ -1458,8 +1464,9 @@ needs to stop:
 sudo docker restart filone-platform-alloy-1
 ```
 
-**Rotate a secret.** Write the new value into OpenBao, then run `deploy-platform.sh` or
-`deploy-apps.sh`. Rendering compares by content, so only the services whose files changed restart.
+**Rotate a secret.** Write the new value into OpenBao with `bao kv patch`, then run
+`deploy-platform.sh` or `deploy-apps.sh`. `bao kv put` replaces the whole entry and deletes the
+fields stored beside the one you meant to change. Rendering compares by content, so only the services whose files changed restart.
 
 The unseal token is not in OpenBao. A new one written to `/etc/fil-one/seal-token` applies on the
 next platform deploy, which recreates OpenBao inside the proving-window gate with the apps stopped.
@@ -1491,6 +1498,65 @@ The region KEK itself is a different matter. Rotating a region's key, such as
 decrypts, so a rotation is safe and a
 `min_decryption_version` bump is not: it makes every object written before it unreadable. There is
 no rewrap campaign in this repository yet, and Ingot's token cannot run one.
+
+**Replace a node's chain.love token.** `provision-apps.sh` keeps a token that is already stored and
+never asks again, so a new token is written by hand. The token is `chain_rpc_token` in OpenBao's
+`external` entry. On a node whose Piris keep their blobs in object storage, such as prod/us-east-2,
+the same entry also holds `piri_s3_access_key_id` and `piri_s3_secret_access_key`. Write the token
+with `kv patch`, which changes one field. `kv put` would delete the object storage credentials,
+and the next apps deploy would stop because they are missing.
+
+A token for a different network than the node's `LOTUS_RPC_URL` must reach the node in the same
+deploy as the URL change, or that deploy restarts every Piri against one network with a key for the
+other. Test such a token any time, but store it only while no apps deploy can run, and merge the
+`node.env` change that sets the matching `LOTUS_RPC_URL` before the apps start again. On
+prod/us-east-2 that window is after `scripts/host/reset-apps.sh --production` has stopped the apps
+and the reconcile timer (see "Reset the apps on production" below) and before the `node.env` change
+merges. The reset leaves `external` in place.
+
+Run `bash` first: root's shell is fish, which rejects the syntax below.
+
+1. Test the new token. `rpc_url` is the node's `LOTUS_RPC_URL`. For a token meant for a network the
+   node is moving to, use the commented line instead, with the URL the `node.env` change sets:
+
+   ```sh
+   . /etc/fil-one/node.conf
+   rpc_url="$(sed -n 's/^LOTUS_RPC_URL=//p' "$FILONE_CHECKOUT/nodes/$FILONE_NODE/node.env")"
+   # rpc_url=wss://filecoin.chain.love/ws/rpc/v1   # mainnet
+   read -rsp 'chain.love token: ' token; echo
+   curl --http1.1 -sS -i --max-time 5 \
+     -H @<(printf 'Authorization: Bearer %s\n' "$token") \
+     -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+     -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+     "https://${rpc_url#wss://}" | head -1
+   ```
+
+   A working key prints `HTTP/1.1 101 Switching Protocols`, then curl's timeout error, because the
+   WebSocket stays open. A rejected key gets a 403: run `unset token`, stop, and fix the key in the
+   Chain.Love dashboard.
+
+2. For a token meant for another network, continue only inside the window above. In the shell from
+   step 1, or in a new `bash` after running its `read` line again, store the token and list the
+   entry's field names. The value goes in over stdin, and the check prints names only:
+
+   ```sh
+   bao_exec() {
+     BAO_TOKEN="$(cat /etc/fil-one/bao-token)" docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 \
+       -e BAO_TOKEN filone-openbao bao "$@"
+   }
+   bao_exec kv patch -mount=filone external chain_rpc_token=- <<<"$token"
+   unset token
+   bao_exec kv get -mount=filone -format=json external | jq -r '.data.data | keys[]'
+   ```
+
+   Expect `chain_rpc_token`, and on prod/us-east-2 also the two `piri_s3_` fields. `kv patch` fails
+   on a node that has no `external` entry yet; `provision-apps.sh` stores the first token there.
+
+Nothing restarts when the token is written. Every apps deploy reads the field and renders it into
+`apps.env`, so the next `deploy-apps.sh` recreates each Piri with the new token, one at a time. That
+deploy may be one you run by hand, or one a reconcile pass runs because it pulled a commit that
+changes the apps, `node.env` or `scripts/host/`, found an app container stopped, or has seen no
+successful apps deploy since boot.
 
 **Add the backup key to a node provisioned before it existed.** Ask central for a plain re-run of
 `make mint-appliance-credentials` for the region. The node's unseal token is live, so central skips
@@ -2030,9 +2096,10 @@ because the 5 is the transaction's value and the gas comes out of the same walle
 
 **A Piri crash-loops on the chain endpoint.** A 403 with JSON-RPC error -32156 ("Access denied")
 from Chain.Love means the chain.love token in OpenBao is wrong, expired, disabled, or not allowed
-from this host's IP; rotate it there and re-run `deploy-apps.sh`. Piri sends the token
-itself, from `PIRI_PDP_LOTUS_AUTH_TOKEN`, so check that the variable actually reached the container:
-`docker inspect filone-piri-0` shows its environment.
+from this host's IP. Fix it in the Chain.Love dashboard, or store a new one as in "Replace a
+node's chain.love token" under [Day-to-day operations](#day-to-day-operations), then re-run
+`deploy-apps.sh`. Piri sends the token itself, from `PIRI_PDP_LOTUS_AUTH_TOKEN`, so check that the
+variable actually reached the container: `docker inspect filone-piri-0` shows its environment.
 
 A Piri that stays up after the provider starts rejecting its token keeps the old token until it is
 recreated. The proving gate asks that Piri whether a restart is safe, the Piri cannot reach the
