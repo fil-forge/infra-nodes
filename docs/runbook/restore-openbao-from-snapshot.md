@@ -60,10 +60,12 @@ aws s3api list-buckets --query "Buckets[?starts_with(Name, 'forge-nodes-backups-
 
 - **Central's transit key, still decrypting version 1.** `appliance-unseal-<region>` wraps the
   snapshot's root key. Nothing in infra-central raises its `min_decryption_version`, and nobody may
-  by hand within the 35 days the bucket keeps a snapshot, because a raised minimum makes every older
-  snapshot unrestorable. To check it, run the mint below without `MINT_ARGS`, and if it asks, type
-  anything but `mint`. The read-only first round prints `Key versions: latest <n>, decrypts from 1`
-  and warns when the minimum is above 1.
+  by hand while the bucket keeps a snapshot, 35 days on prod and 7 on staging, or 35 for a staging
+  snapshot taken before
+  [fil-forge/infra-central#588](https://github.com/fil-forge/infra-central/pull/588) applied,
+  because a raised minimum makes every older snapshot unrestorable. To check it, run the mint below
+  without `MINT_ARGS`, and if it asks, type anything but `mint`. The read-only first round prints
+  `Key versions: latest <n>, decrypts from 1` and warns when the minimum is above 1.
 - **A live seal token.** The token is a central credential on the node's root disk, outside the
   snapshot. Any live token for the region unseals any snapshot of the region. It lapses 72 hours
   after its last renewal, and it is bound to the node's IP.

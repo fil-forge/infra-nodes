@@ -9,8 +9,9 @@
 # checksum.
 #
 # The writer can neither read nor delete, so the object stays. Object Lock keeps
-# it for 35 days and the bucket's lifecycle removes it a day later, as it does
-# every backup.
+# it for 35 days on prod, and on staging for 7 once fil-forge/infra-central#588
+# applies and 35 before, and the bucket's lifecycle removes it a day later, as it
+# does every backup.
 #
 # provision-backups.sh runs this after it stores the key, and on a node that
 # already holds one. Run it by hand, as root, to check the key at any time.

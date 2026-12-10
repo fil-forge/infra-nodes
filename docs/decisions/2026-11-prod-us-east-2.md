@@ -148,8 +148,8 @@ the pool.
 
 Docker must not start the containers before the pool is mounted, or Postgres would initialise a
 new, empty cluster on the OS disk. Two checks prevent that. The node's Compose files set
-`create_host_path: false` on every bind, so a container fails to start when its directory is
-missing ([#252](https://github.com/fil-forge/infra-nodes/pull/252)). That check passes when a
+`create_host_path: false` on every bind of data, under `/mnt` or `/var/lib/fil-one`, so a container
+fails to start when its directory is missing ([#252](https://github.com/fil-forge/infra-nodes/pull/252)). That check passes when a
 dataset is unmounted but its mount point still exists as an empty directory in the dataset above
 it. So a drop-in for `docker.service` also makes Docker wait for `zfs-mount.service` and refuse to
 start while the pool is missing or any dataset on it is unmounted. Once the pool is fixed,
