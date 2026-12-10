@@ -5,19 +5,21 @@
 #   scripts/host/tests/deploy-import.test.sh
 #
 # Covers the order of a replica deploy (PgBouncer, then the replicas, then the
-# load balancer, each healthy before the next starts), PgBouncer's rendered
-# pool and the replicas' DSN, an image that keeps its state in memory, a
+# load balancer, each healthy before the next starts), the load balancer's
+# bind created only after the firewall table, PgBouncer's rendered pool, files
+# and the replicas' DSN, an image that keeps its state in memory, a
 # replica count out of range, a changed PgBouncer config, one unhealthy
 # replica restarted alone, a PgBouncer that never turns healthy, the switch
 # back to one process (the load balancer and PgBouncer removed before the
-# service starts), one unhealthy process recreated as before, and settings
-# set back to a placeholder.
+# service starts, and their directories on the tmpfs with them), one unhealthy
+# process recreated as before, and settings set back to a placeholder.
 #
 # deploy-import.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for OpenBao, compose and the rendering, and a stub
 # import-firewall.sh. docker, install and chown are stubs first on PATH. Every
-# compose up and pull, health wait, hash record, render, restart and container
-# removal is appended to $STUB_STATE/calls in the order the script makes it.
+# firewall load, compose up and pull, health wait, hash record, render,
+# install, chown, restart and container removal is appended to
+# $STUB_STATE/calls in the order the script makes it.
 #
 # Plain bash, written for the bash 3.2 macOS ships as well as for a current
 # one: the stub mark sets its flag without a nameref.
@@ -107,6 +109,7 @@ import_image_is_stateless() {
 rendered() { listed "${STUB_RENDERED:-}" "$(basename "$1")"; }
 write_secret_file() {
   log "write $(basename "$1")"
+  touch "$1"
   rendered "$1"
 }
 render_template() {
@@ -115,6 +118,7 @@ render_template() {
       log "render pgbouncer.ini pool=$IMPORT_PGBOUNCER_POOL clients=$IMPORT_PGBOUNCER_CLIENTS db=$LEDGER_DBNAME" ;;
     import-service.env) log "render import-service.env dsn=$IMPORT_SERVICE_LEDGER_DSN" ;;
   esac
+  touch "$2"
   rendered "$2"
 }
 import_site_secret_file() { rendered "$3"; }
@@ -160,7 +164,8 @@ wait_healthy() {
 }
 STUB
 
-printf '#!/usr/bin/env bash\n' >"$HOST/import-firewall.sh"
+# shellcheck disable=SC2016 # the stub's own text, expanded when it runs
+printf '#!/usr/bin/env bash\necho firewall >>"$STUB_STATE/calls"\n' >"$HOST/import-firewall.sh"
 
 cat >"$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
@@ -181,8 +186,9 @@ case "$1 $2" in
 esac
 STUB
 # shellcheck disable=SC2016 # the stub's own text, expanded when it runs
-printf '#!/usr/bin/env bash\n[ "$1" != -d ] || mkdir -p "${@: -1}" 2>/dev/null || true\n' >"$BIN/install"
-printf '#!/usr/bin/env bash\n' >"$BIN/chown"
+printf '#!/usr/bin/env bash\necho "install $*" >>"$STUB_STATE/calls"\n[ "$1" != -d ] || mkdir -p "${@: -1}" 2>/dev/null || true\n' >"$BIN/install"
+# shellcheck disable=SC2016 # the stub's own text, expanded when it runs
+printf '#!/usr/bin/env bash\necho "chown $*" >>"$STUB_STATE/calls"\n' >"$BIN/chown"
 chmod +x "$HOST"/*.sh "$BIN"/*
 
 # --- Cases -------------------------------------------------------------------
@@ -196,7 +202,10 @@ deploy() {
   shift 2
   case_count=$((case_count + 1))
   STUB_STATE="$WORK/case$case_count"
-  mkdir -p "$STUB_STATE/node" "$STUB_STATE/secrets/import-service" "$STUB_STATE/state"
+  # The load balancer's and PgBouncer's directories, as a replica deploy left
+  # them, so a case can see them removed.
+  mkdir -p "$STUB_STATE/node" "$STUB_STATE/secrets/import-service" "$STUB_STATE/state" \
+    "$STUB_STATE/secrets/import-lb" "$STUB_STATE/secrets/import-pgbouncer"
   touch "$STUB_STATE/secrets/apps.env"
   for name in "$@"; do
     echo "hash-${name#apps-}" >"$STUB_STATE/state/$name.sha256"
@@ -228,6 +237,10 @@ check "asks the image whether it keeps its state in the ledger before starting a
 check "sizes PgBouncer's pool by the replica count" \
   called '^render pgbouncer.ini pool=pool-for-2 clients=clients-for-2 db=ledger$'
 check "writes PgBouncer's auth file" called '^write userlist.txt$'
+check "gives PgBouncer's config and auth file to its user" \
+  called '^chown 998:996 [^ ]*/import-pgbouncer/pgbouncer.ini [^ ]*/import-pgbouncer/userlist.txt$'
+check "creates the load balancer's bind only after loading the firewall table" \
+  before '^firewall$' '^install -d -m 0555 [^ ]*/secrets/import-lb$'
 check "points the replicas at PgBouncer, without TLS on the local hop" \
   called '^render import-service.env dsn=host=import-pgbouncer port=6432 dbname=ledger user=import sslmode=disable connect_timeout=10$'
 check "derives no fixed address" not_called '^network-inspect$'
@@ -303,6 +316,9 @@ check "removes the load balancer before starting the service" \
 check "removes PgBouncer" called '^remove filone-import-pgbouncer$'
 check "forgets the load balancer's hash" test ! -e "$STUB_STATE/state/apps-import-lb.sha256"
 check "forgets PgBouncer's hash" test ! -e "$STUB_STATE/state/apps-import-pgbouncer.sha256"
+check "removes PgBouncer's files" test ! -e "$STUB_STATE/secrets/import-pgbouncer"
+check "removes the load balancer's bind, so a reboot cannot start it" \
+  test ! -e "$STUB_STATE/secrets/import-lb"
 check "starts the service without the replica file" \
   called '^compose up -d --no-recreate --no-deps import-service$'
 check "starts no load balancer" not_called ' up .* import-lb$'
@@ -324,6 +340,8 @@ check "says which" said "IMPORT_SERVICE_LEASE_HOLDER"
 check "removes the load balancer" called '^remove filone-import-lb$'
 check "removes PgBouncer" called '^remove filone-import-pgbouncer$'
 check "removes the replicas" called '^remove replicas$'
+check "removes PgBouncer's files" test ! -e "$STUB_STATE/secrets/import-pgbouncer"
+check "removes the load balancer's bind" test ! -e "$STUB_STATE/secrets/import-lb"
 check "starts nothing" not_called ' up '
 
 echo

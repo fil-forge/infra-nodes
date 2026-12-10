@@ -33,7 +33,9 @@ How it is wired:
   service's container port, 8443, unless it comes from an address in `/etc/fil-one/import-clients`.
   An empty or missing list closes the port to everyone. `deploy-import.sh` applies the list on
   every run, before it starts the service. After a reboot the service cannot start until that
-  deploy renders its certificates. Once the service has a container, or has once come up healthy,
+  deploy renders its certificates, and with replicas the load balancer cannot start until that
+  deploy creates its empty directory on the secrets tmpfs, which it does only after loading the
+  table. Once the service has a container, or has once come up healthy,
   every reconcile pass applies the list as well, so a table flushed or deleted by hand, or a client
   set changed by hand, is back within five minutes. When a pass finds the table gone and cannot
   load it, it stops the service, which fires the container alert, and the next pass's deploy loads
@@ -224,7 +226,7 @@ docker ps -aq --filter label=com.docker.compose.service=import-service | xargs -
 rm -f /mnt/data/fil-one/control/state/import-retry /mnt/data/fil-one/control/state/apps-import-*.sha256
 nft delete table ip filone_import
 rm -rf /run/fil-one/secrets/import-service /run/fil-one/secrets/import-service.env \
-  /run/fil-one/secrets/import-pgbouncer /etc/fil-one/import-clients
+  /run/fil-one/secrets/import-pgbouncer /run/fil-one/secrets/import-lb /etc/fil-one/import-clients
 ```
 
 ## Not yet run on a host

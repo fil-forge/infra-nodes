@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Bring the import service to what the checkout says, on a node whose apps
-# compose.yml defines it. It touches that one container and nothing else: it
-# never starts, stops or recreates a Piri, Ingot or Bucket Intelligence.
+# compose.yml defines it. It touches the import service's containers (the one
+# process, or the replicas with their load balancer and PgBouncer) and nothing
+# else: it never starts, stops or recreates a Piri, Ingot or Bucket
+# Intelligence.
 #
 # deploy-apps.sh runs it last, after the Piris and Ingot are deployed and their
 # hashes recorded. reconcile.sh runs it on its own while the retry marker is
@@ -16,7 +18,8 @@
 # the apps, which runs this.
 #
 # In order: the firewall table from the host's client list, so the published
-# port is never open without it; the service's address on the filone network;
+# port is never open without it (with replicas, then the load balancer's
+# bind, which keeps it from starting until then); the service's address on the filone network;
 # its secrets from OpenBao; its image, pulled with a registry login that lives
 # only in the secrets tmpfs for the length of the pull; then the container,
 # recreated only when something it reads changed.
@@ -51,6 +54,11 @@ PGBOUNCER_CONTAINER=filone-import-pgbouncer
 PGBOUNCER_UID=998
 PGBOUNCER_GID=996
 PGBOUNCER_SECRETS="$FILONE_SECRETS_DIR/import-pgbouncer"
+# An empty directory the load balancer binds with create_host_path: false. A
+# reboot empties the tmpfs, so dockerd cannot start the load balancer at boot,
+# and with it publish the port, until this script has loaded the firewall table
+# and created the directory again.
+LB_GATE="$FILONE_SECRETS_DIR/import-lb"
 # The image's user, which compose.yml runs it as. Its files on the tmpfs are
 # owned by it, since it cannot read root's.
 SERVICE_UID=10001
@@ -82,7 +90,7 @@ if [ -n "$unset_settings" ]; then
   import_service_remove "$PGBOUNCER_CONTAINER"
   import_service_remove "$CONTAINER"
   import_service_remove_replicas
-  rm -rf "$PGBOUNCER_SECRETS"
+  rm -rf "$PGBOUNCER_SECRETS" "$LB_GATE"
   rm -f "$import_retry"
   exit 0
 fi
@@ -146,6 +154,9 @@ import_recovery_key_is_hex "$IMPORT_SERVICE_RECOVERY_PUBLIC_KEY" ||
 
 echo "[1/5] Firewall"
 "$SCRIPT_DIR/import-firewall.sh"
+if [ -n "$replicas" ]; then
+  install -d -m 0555 "$LB_GATE" || die "could not create $LB_GATE"
+fi
 
 # --- 2. Address -------------------------------------------------------------
 
@@ -383,7 +394,7 @@ else
   # The load balancer, when replicas ran before, holds the port.
   import_service_remove "$LB_CONTAINER"
   import_service_remove "$PGBOUNCER_CONTAINER"
-  rm -rf "$PGBOUNCER_SECRETS"
+  rm -rf "$PGBOUNCER_SECRETS" "$LB_GATE"
   rm -f "$FILONE_STATE_DIR/apps-$LB.sha256" "$FILONE_STATE_DIR/apps-$PGBOUNCER.sha256"
   deploy_one "$SERVICE" "$hash_name" "$rendered"
 fi

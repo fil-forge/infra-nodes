@@ -297,6 +297,16 @@ services:
       - "0.0.0.0:${IMPORT_SERVICE_PORT}:8443"
     volumes:
       - ./config/import-lb/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      # An empty directory on the secrets tmpfs, which deploy-import.sh creates
+      # only after loading the firewall table. A reboot empties both, and
+      # create_host_path: false keeps dockerd from starting this, and so from
+      # publishing the port, until that deploy has loaded the table again.
+      - type: bind
+        source: /run/fil-one/secrets/import-lb
+        target: /run/import-lb
+        read_only: true
+        bind:
+          create_host_path: false
     restart: unless-stopped
     networks: [filone]
 

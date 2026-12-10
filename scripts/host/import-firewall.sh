@@ -36,8 +36,10 @@
 # wraps and spaces them do not count as a change.
 #
 # deploy-import.sh applies the list before it starts the service, on every run.
-# A reboot empties the table, and the service cannot start until that deploy
-# has rendered its certificates into the secrets tmpfs. Once the service has a
+# A reboot empties the table, and whichever container publishes the port cannot
+# start until that deploy has run again: the single process needs the
+# certificates it renders into the secrets tmpfs, and the replicas' load
+# balancer an empty directory it creates there, both only after this. Once the service has a
 # container, or has once come up healthy, reconcile.sh applies the list on every
 # pass too, so a table flushed by hand is loaded again within five minutes. After editing the list, run this
 # as root, then `import-firewall.sh status`.
