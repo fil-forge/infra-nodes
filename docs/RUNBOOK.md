@@ -85,11 +85,10 @@ deposit, and the central signing service signs each data set and piece addition 
 It is set in the node's `node.env`. Ask whoever runs infra-central for the address; it is a
 public address, so any channel will do.
 
-While the stage's signing service pays from its own key, as staging and prod do, `PAYER_ADDRESS` is
-that key's address: the `signing-service/signing-key` entry of the stage's `wallet_addresses`
-output in infra-central. Once the payer moves off the signing key to a hardware wallet, the signing
-service holds only a session key the payer grants, and `PAYER_ADDRESS` must name the hardware
-wallet. A data set naming the session key as its payer has no funds behind it.
+The payer is a wallet of its own, not the signing service's key: on staging a Safe multisig, and on
+prod a mainnet payer wallet. The signing service holds only a session key the payer
+grants, and `PAYER_ADDRESS` must name the payer. A data set naming the session key as its payer has
+no funds behind it.
 
 `INGOT_LOCAL_BLOB_MAX_BYTES` becomes Ingot's `local_blob_max_bytes`: the byte budget for its cache,
 which holds copies of bodies Piri already holds. Bodies still being written count towards it as
@@ -611,9 +610,8 @@ starts without a saved position and re-ships the container's retained Docker log
 once under the new labels. Once the FilOne containers run, `{service_name="appliance-staging-eu-central-3-piri"}`
 in Loki shows Piri's entries.
 
-At infra-central, confirm `eu-central-3` is in `appliance_regions` and get the
-`signing-service/signing-key` entry of the staging `wallet_addresses` output for this node's
-`PAYER_ADDRESS`. Staging pays from its signing service's own key.
+At infra-central, confirm `eu-central-3` is in `appliance_regions`. This node's `PAYER_ADDRESS` is
+staging's payer Safe, which grants staging's signing service its session key.
 
 ##### Piri's metrics and traces in eu-central-3
 
@@ -2607,7 +2605,7 @@ gives up on a batch, and its blobs wait until it is freed.
      AddRoots fee is deducted from the allowance as well as from the payer's funds, so the
      allowance drains with use even when the payer holds plenty of the token. Filecoin Pay keeps
      a separate allowance for each token. A node is paid in the token at `PAYMENT_TOKEN_ADDRESS` in
-     its `node.env`: USDFC on prod, and on staging FFTT, a 6-decimal test token that stands in for
+     its `node.env`: axlUSDC on prod, and on staging FFTT, a 6-decimal test token that stands in for
      axlUSDC on calibration. Read the approval from an infra-nodes checkout on any machine with
      `cast`, setting `node` to the node's directory under `nodes/`, for example
      `staging/eu-central-3`:
@@ -2616,28 +2614,25 @@ gives up on a batch, and its blobs wait until it is freed.
      node=staging/eu-central-3
      set -a; . "nodes/${node:?}/node.env"; set +a
      token="$PAYMENT_TOKEN_ADDRESS"
+     rpc=https://api.calibration.node.glif.io/rpc/v1
+     [ "$CHAIN_ID" != 314 ] || rpc=https://api.node.glif.io/rpc/v1
      cast call "$FILECOIN_PAY_ADDRESS" \
        "operatorApprovals(address,address,address)(bool,uint256,uint256,uint256,uint256,uint256)" \
        "${token:?}" "$PAYER_ADDRESS" "$FWSS_ADDRESS" \
-       --rpc-url https://api.calibration.node.glif.io/rpc/v1
+       --rpc-url "$rpc"
      ```
 
      The third and fifth values are the lockup allowance and its usage, in the token's smallest
-     unit: USDFC has 18 decimals and FFTT 6. Under USDFC, an AddRoots that tops up a data
+     unit: USDFC has 18 decimals, axlUSDC and FFTT 6. Under USDFC, an AddRoots that tops up a data
      set's reserve adds about 0.5 USDFC of usage, so allow at least 0.5 per Piri above the
      usage, plus room for fees. Under storage terms the top-up follows the storage terms' price.
      Who raises the allowance depends on the node's payer:
 
-     - **prod/us-east-2:** the payer wallet lives in infra-central. Ask whoever runs it to raise
-       the allowance there:
-
-       ```sh
-       make fund-payer STAGE=prod FUND_ARGS="--lockup-allowance <amount>"
-       ```
-
-       The amount is in whole tokens. Its dry run must name this node's `PAYER_ADDRESS`, or
-       `STAGE` names the wrong stage. Without `--lockup-allowance` it sets the allowance to 3
-       tokens, which may be lower than the usage.
+     - **prod/us-east-2:** the payer is a mainnet wallet. Ask the payer wallet owner to call
+       `setOperatorApproval(token, operator, approved, rateAllowance, lockupAllowance,
+       maxLockupPeriod)` on `FILECOIN_PAY_ADDRESS`, with `token` and `operator` as in the call
+       above, `approved` true, the new lockup allowance in base units (axlUSDC has 6 decimals),
+       and the second and sixth values of the call above unchanged.
      - **staging/eu-central-3:** the payer is a Safe multisig, managed through
        https://safe.filecoin.io/. Ask its signers for a Safe transaction that calls
        `setOperatorApproval(token, operator, approved, rateAllowance, lockupAllowance,
