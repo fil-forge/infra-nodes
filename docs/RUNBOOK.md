@@ -1086,7 +1086,18 @@ sudo scripts/host/piri-wallets.sh
 It prints each Piri's wallet address, whether the Piri is registered, the balance and what to
 send, and sends nothing itself. A Piri that is not registered needs 6; a registered one under 1 is
 reported low, with what brings it to 2. Under "To fund" it lists the addresses that need tFIL, one
-per line: request tFIL for each at the faucet it names, then run it again to see them funded.
+per line. Claim tFIL for each from ChainSafe's Calibration faucet:
+
+1. Open <https://forest-explorer.chainsafe.dev/faucet/calibnet>.
+2. Paste one address into the box and click **Claim tFIL**. No account or wallet is needed: the
+   faucet sends to whatever address it is given. The menu beside the box picks the public node the
+   page talks to; leave it on Glif unless the page cannot load a balance.
+3. Wait for its transaction to show `(confirmed)`. **Target Balance** then shows what the pasted
+   address holds. Between claims the button counts down (`Rate-limited!`); paste the next address
+   once it reads **Claim tFIL** again.
+
+Then run `piri-wallets.sh` again. An address still listed under "To fund" needs more, so claim
+again for it. The page states how much one claim sends and how often an address may claim.
 
 It asks the chain through Glif's public endpoint. `PIRI_WALLET_RPC_URL`, `PIRI_WALLET_REGISTER`,
 `PIRI_WALLET_LOW` and `PIRI_WALLET_TOP_UP` change the endpoint and the amounts. sudo drops the
@@ -2057,14 +2068,16 @@ staging is going down, and hold these until step 7 passes:
    come up, `docker logs filone-platform-postgres-1` says why; `Permission denied` on
    `/var/lib/postgresql` is the directory's mode from step 4.
 
-6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, in
-   the checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`,
-   which creates the app databases in the new cluster and lets each Piri create its new proof set.
-   Fund each Piri's owner wallet as `sudo scripts/host/piri-wallets.sh` says, and have central run
-   the `make onboard-appliance` command that `sudo scripts/host/onboarding-request.sh` prints for
-   each Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store. Rerun
-   `provision-apps.sh` once every Piri is healthy, for its acceptance checks. Then reset FilOne's
-   tenants for `eu-central-3` and run `make smoke STAGE=staging` at central.
+6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, in the
+   checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`, which
+   creates the app databases in the new cluster and lets each Piri create its new proof set. Fund
+   each Piri's owner wallet: `sudo scripts/host/piri-wallets.sh` lists what each needs, and
+   [Onboarding, then the apps](#6-onboarding-then-the-apps) says how to request tFIL from the
+   faucet. Have central run the `make onboard-appliance` command that
+   `sudo scripts/host/onboarding-request.sh` prints for each Piri. Hilt's delegation to Ingot
+   survives both resets, so there is no proof to store. Rerun `provision-apps.sh` once every Piri is
+   healthy, for its acceptance checks. Then reset FilOne's tenants for `eu-central-3` and run
+   `make smoke STAGE=staging` at central.
 
 7. Turn reconcile back on, and test the node. The last two commands run from your machine:
 

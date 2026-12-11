@@ -1300,7 +1300,19 @@ piri_wallets_report() {
     printf '\n  To fund, one address per line:\n\n'
     printf '    %s\n' "${needy[@]}"
     if [ "$unit" = tFIL ]; then
-      printf '\n  On Calibration, tFIL comes from the faucet at\n  https://faucet.calibnet.chainsafe-fil.io/funds.html\n'
+      cat <<'FAUCET'
+
+  Claim tFIL for each address above from the Calibration faucet:
+
+    1. Open https://forest-explorer.chainsafe.dev/faucet/calibnet
+    2. Paste one address into the box and click Claim tFIL. No account
+       or wallet is needed.
+    3. Wait for its transaction to show (confirmed), and for the button
+       to read Claim tFIL again before the next address.
+
+  Then run sudo scripts/host/piri-wallets.sh again. An address still listed
+  here needs more: claim again for it.
+FAUCET
     fi
   fi
   return "$status"
