@@ -1784,12 +1784,13 @@ Two steps differ on prod:
 5. Follow steps 1 to 3 that `onboarding-request.sh` printed, then go on to step 6 here instead of
    its step 4. Its block onboards `piri-<n>` alone, which adds it to the region's storage nodes:
    central sends hilt the whole node set from its own records. Leaving the other Piris out keeps
-   their sprue weights, which every onboarding run writes again. Ask central's operator to check,
-   before typing `onboard`, that the plan's "recorded Piri DIDs" line lists the node's other Piris.
-   One missing from it would drop out of hilt's node set: name it too, as in
-   `onboarding-request.sh piri-<m> piri-<n>`. `piri-<n>`'s wallet is new, so the wallet report
-   lists it to fund. Store the Ingot delegation central sends back, as step 3 says: it is usually
-   the one OpenBao already holds.
+   their sprue weights, which every onboarding run writes again. Step 1 asks central's operator to
+   check, before typing `onboard`, that the plan's "recorded Piri DIDs" line lists the node's other
+   Piris: one missing from it would drop out of hilt's node set. If one is missing, run the request
+   again naming it too, as in `onboarding-request.sh piri-<m> piri-<n>`; that writes its sprue
+   weights again as well. `piri-<n>`'s wallet is new, so the wallet report lists it to fund. Store
+   the Ingot delegation central sends back, as step 3 says: it is usually the one OpenBao already
+   holds.
 6. Deploy. Load the new site block with the node's Caddy command from the table, then run
    `provision-apps.sh`, the only way a Piri's first start may create its proof set. It skips the
    secrets OpenBao already holds and allows only `piri-<n>` to create a proof set, since the others
@@ -1828,7 +1829,7 @@ bring the apps back:
 ```sh
 scripts/host/keygen.sh
 scripts/host/onboarding-request.sh
-# follow the steps it prints; then, once its last, provision-apps.sh, ends with
+# follow the steps it prints; then, once its last, provision-apps.sh, prints
 # "=== node provisioned ===":
 systemctl enable --now filone-reconcile.timer
 ```
@@ -2164,8 +2165,8 @@ step runs `provision-apps.sh`, and then enable the timers it lists. When only so
 identities, as when an OpenBao snapshot lacked one, name those Piris:
 `onboarding-request.sh piri-<n>`. The others keep their sprue weights, which every onboarding run
 writes again. hilt's delegation to Ingot is unchanged and central still holds it in SSM, so
-onboarding returns it in `ingot-proof.txt`. Store it with `store-hilt-proof.sh`: the rebuilt
-OpenBao has no copy of it.
+onboarding returns it in `ingot-proof.txt`. Store it with `store-hilt-proof.sh`: a rebuilt
+OpenBao has no copy of it, and a restored one may hold one central has since replaced.
 
 The Piri data directories and Ingot's data directory still hold the old identities' blobs and
 cache. Staging data is disposable; wipe it and start clean rather than carry data the new identity

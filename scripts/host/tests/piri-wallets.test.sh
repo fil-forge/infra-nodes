@@ -192,7 +192,8 @@ run_script() { # run_script <script> [env assignment...]
   local script="$1"
   shift
   status=0
-  env PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" "$@" \
+  # ${1+"$@"}: an empty "$@" is unbound under set -u in some older bash.
+  env PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" ${1+"$@"} \
     bash "$SRC/$script" >"$CASE/output" 2>&1 || status=$?
 }
 
@@ -493,6 +494,7 @@ check "the block starts by removing a leftover ingot-proof.txt" said_line_order 
 check "before the block, so it is not sent as part of it" said_line_order "Ingot DID the output shows" "^    printf "
 check "and nothing but a blank line follows the block" block_ends_at_step_2
 check "ends by starting the apps" said "    sudo scripts/host/provision-apps.sh"
+check "onboarding every Piri, asks for no check of central's record" not_said "recorded Piri DIDs"
 show_output_on_failure "$before"
 
 before=$failures
@@ -527,21 +529,25 @@ check "writes only piri-1's delegation" said_line "^    printf '%s' '[^']*' >pir
 check "and not piri-0's" not_said "piri-0-proof.txt"
 check "onboards only piri-1" said "PIRI_PROOF=piri-1-proof.txt"
 check "in one run, joined to nothing" said_line '^      ONBOARD_ARGS="--proof-out ingot-proof\.txt"$'
+check "asks central to check its record lists the other Piri" said_line_order \
+  "recorded Piri DIDs" "^  did:web:piri-0\.test-1\.example\.org\$" \
+  "^  If one is missing, stop and tell you: that Piri needs onboarding too\.\$" "^    rm -f "
+check "and not the one it onboards" not_said "  did:web:piri-1.test-1.example.org"
 check "and nothing but a blank line follows the block" block_ends_at_step_2
 check "still reports every wallet" said_line "^  piri-0 .* +ok$"
 check "and lists piri-1's to fund" said "    $WALLET1"
 run_with_args onboarding-request.sh piri-7
 check "a name that is not a Piri of the node fails" failed
-check "and names the node's Piris" said "piri-7 is not a Piri of this node; its Piris are: piri-0 piri-1"
+check "and names the node's Piris" said "'piri-7' is not a Piri of this node; its Piris are: piri-0 piri-1"
 check "and prints no commands" not_said "printf '%s'"
 run_with_args onboarding-request.sh ingot
-check "so does a service that is not a Piri" said "ingot is not a Piri of this node"
+check "so does a service that is not a Piri" said "'ingot' is not a Piri of this node"
 run_with_args onboarding-request.sh "piri-0 piri-1"
-check "so do two names in one argument" said "piri-0 piri-1 is not a Piri of this node"
+check "so do two names in one argument" said "'piri-0 piri-1' is not a Piri of this node"
 check "with nothing printed" not_said "printf '%s'"
 run_with_args onboarding-request.sh piri-0 piri-1 piri-0
 check "a name given twice fails" failed
-check "and says so" said "piri-0 is named twice"
+check "and says so" said "'piri-0' is named twice"
 check "with nothing printed" not_said "printf '%s'"
 run_with_args onboarding-request.sh piri-1 piri-0
 check "two names in reverse order succeed" succeeded
