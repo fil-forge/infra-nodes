@@ -209,8 +209,11 @@ Three outcomes need attention:
 
 - `[7/9] Generating keys and passwords` prints `identity: did:key:…` for an identity it created.
   That identity was missing from the snapshot. The script then closes with "Next:
-  onboarding-request.sh". Re-onboard that Piri as
-  [Re-onboarding after identity loss](../RUNBOOK.md#re-onboarding-after-identity-loss) describes.
+  onboarding-request.sh". Run it with that Piri's name,
+  `scripts/host/onboarding-request.sh piri-<n>`, so the other Piris keep their sprue weights, and
+  re-onboard that Piri as
+  [Re-onboarding after identity loss](../RUNBOOK.md#re-onboarding-after-identity-loss) describes
+  from its step 2.
 - `[4/9] Storing the backup key` fails with `InvalidAccessKeyId` when central has deleted the key in
   the snapshot, for example after a leak. Ask central to re-mint with
   `MINT_ARGS=--reissue-backup-key`, then run `scripts/host/provision-backups.sh --replace`.

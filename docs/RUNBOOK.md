@@ -1063,15 +1063,21 @@ On the node:
 scripts/host/onboarding-request.sh
 ```
 
-It prints, for each Piri, its DID (the did:web of its public URL), that URL and the delegation it
-signed with its own key, as one `make onboard-appliance` command per Piri. Send that to whoever runs infra-central: central
-runs the command once per Piri, and records each Piri DID under the region, so hilt offers all of
-them to sprue. The
-Ingot identity is not in it: central derives the same did:web from the stage's domain, so there is
-nothing to mistype. The script prints it anyway, because the node has to be configured with the
-matching string — `INGOT_DID` in `nodes/<node>/node.env`, which `deploy-apps.sh` renders into
-Ingot's `identity.service_id`. Central's delegation is addressed to that DID, and a mismatch shows
-up only when Ingot's first S3 call is refused.
+It prints four steps; follow them in order. Step 1 is a block for whoever runs infra-central to
+paste into a shell in their infra-central checkout: a line per Piri that writes the delegation it
+signed with its own key to `<service>-proof.txt`, then one `make onboard-appliance` run per Piri,
+with its DID (the did:web of its public URL), that URL and that file. The runs are joined by `&&`,
+so the shell has read them all before the first one prompts, and each prompt waits for its answer.
+Given Piri names, as in `onboarding-request.sh piri-2`, the block onboards only those, as "Add a
+Piri to a running node" under [Day-to-day operations](#day-to-day-operations) does. Central records
+each Piri DID under the region, so hilt offers all of them to sprue. The Ingot identity is not in
+the block: central derives the same did:web from the stage's domain, so there is nothing to
+mistype. The step asks central to check that every Ingot DID its run shows matches it
+before typing `onboard`, because the node has to be configured with the matching string —
+`INGOT_DID` in `nodes/<node>/node.env`, which `deploy-apps.sh` renders into Ingot's
+`identity.service_id`. Central's delegation is addressed to that DID, and a mismatch shows up only
+when Ingot's first S3 call is refused. Step 2 is the wallet report below, step 3 stores hilt's
+delegation to Ingot every time (below), and step 4 starts the apps.
 
 While central works on that, check each Piri's owner wallet. Every Piri has its own, because the
 provider registry allows one provider per address. A new Piri's wallet is empty: a Piri registers
@@ -1113,13 +1119,14 @@ Storage itself is paid from the Filecoin Pay deposit of `PAYER_ADDRESS`, the pay
 signing service signs for.
 
 Central sends back ingot-proof.txt, hilt's delegation to this node's Ingot and the one piece of
-onboarding only central can sign. Every `make onboard-appliance` command in the request writes the
-same file name, and that is intended: the region has one Ingot, so central issues one delegation
-and returns it byte for byte on every Piri's run. Store it once. When OpenBao already holds one,
-after an app reset or when adding a Piri, `onboarding-request.sh` says so. If the Ingot DID is
-unchanged, a central run that reports "returning the delegation issued earlier" leaves nothing to
-store. If the Ingot DID changed, the same message means a stale delegation; see "When the Ingot
-DID changes too" under [Re-onboarding after identity loss](#re-onboarding-after-identity-loss).
+onboarding only central can sign. Every `make onboard-appliance` run writes the same file name, and
+that is intended: the region has one Ingot, so central issues one delegation and returns it byte for
+byte on every Piri's run. Store it every time, as step 3 says, even when OpenBao already holds one,
+after an app reset or when adding a Piri. Central usually returns that same delegation, and storing
+it again changes nothing. But it issues a new one when hilt's key was rotated or Ingot invokes a
+command the stored one lacks, and neither side is told. If the Ingot DID changed, central has to
+retire the region before onboarding, or it returns the stale delegation; see "When the Ingot DID
+changes too" under [Re-onboarding after identity loss](#re-onboarding-after-identity-loss).
 
 The file lands on your machine, and there is no SSH on the node to copy it across, so pass it to
 `store-hilt-proof.sh` over stdin:
@@ -1141,8 +1148,10 @@ before it asks for anything if one is missing. It then asks for the chain.love t
 node, the object storage access key id and secret key, skipping any OpenBao holds already.
 `deploy-apps.sh` refuses to start the apps while OpenBao lacks one of them, and names it.
 
-A second onboarding run at central is safe. It performs only what is missing and returns the same
-delegation byte for byte, so a node that lost its copy can ask for it again.
+A second onboarding run at central performs only what is missing, apart from each named Piri's sprue
+weights, which it writes again (100 and 100 unless `ONBOARD_ARGS` gives others). It returns the
+stored delegation unless hilt's key was rotated or Ingot invokes a command the stored one lacks, so
+a node that lost its copy can ask for it again.
 
 Each Piri's first start runs `piri init`, which calls the registrar for approval. A 403 there means
 that Piri's DID is not on the delegator's allow list, which means its onboarding did not complete.
@@ -1769,12 +1778,19 @@ Two steps differ on prod:
    . /etc/fil-one/node.conf
    git -C "$FILONE_CHECKOUT" fetch origin && git -C "$FILONE_CHECKOUT" reset --hard origin/main
    scripts/host/keygen.sh
-   scripts/host/onboarding-request.sh
+   scripts/host/onboarding-request.sh piri-<n>
    ```
 
-5. Send central the one `make onboard-appliance` command for `piri-<n>`, and fund its owner wallet
-   as in [step 6](#6-onboarding-then-the-apps). Central adds it to the region's storage nodes and
-   returns the same Ingot delegation as before, so there is nothing to store.
+5. Follow steps 1 to 3 that `onboarding-request.sh` printed, then go on to step 6 here instead of
+   its step 4. Its block onboards `piri-<n>` alone, which adds it to the region's storage nodes:
+   central sends hilt the whole node set from its own records. Leaving the other Piris out keeps
+   their sprue weights, which every onboarding run writes again. Step 1 asks central's operator to
+   check, before typing `onboard`, that the plan's "recorded Piri DIDs" line lists the node's other
+   Piris: one missing from it would drop out of hilt's node set. If one is missing, run the request
+   again naming it too, as in `onboarding-request.sh piri-<m> piri-<n>`; that writes its sprue
+   weights again as well. `piri-<n>`'s wallet is new, so the wallet report lists it to fund. Store
+   the Ingot delegation central sends back, as step 3 says: it is usually the one OpenBao already
+   holds.
 6. Deploy. Load the new site block with the node's Caddy command from the table, then run
    `provision-apps.sh`, the only way a Piri's first start may create its proof set. It skips the
    secrets OpenBao already holds and allows only `piri-<n>` to create a proof set, since the others
@@ -1813,15 +1829,16 @@ bring the apps back:
 ```sh
 scripts/host/keygen.sh
 scripts/host/onboarding-request.sh
-# central runs the make onboard-appliance commands it prints
-scripts/host/provision-apps.sh
+# follow the steps it prints; then, once its last, provision-apps.sh, prints
+# "=== node provisioned ===":
 systemctl enable --now filone-reconcile.timer
 ```
 
 `keygen.sh` keeps every key and wallet; it reissues a Piri's delegation to sprue only when
 `SPRUE_DID`, the delegated commands or the issuer changed, and the onboarding request carries that
-delegation. The wallets are usually still funded: the request's wallet report lists any wallet that
-needs tFIL under "To fund", and with none listed there is nothing to send. Each Piri needs
+delegation. The wallets are usually still funded: when the request's wallet report ends
+"Every wallet holds enough: nothing to fund", there is nothing to send. It lists any wallet that
+needs tFIL under "To fund", and says so when it could not check the wallets. Each Piri needs
 onboarding again before it starts: until then the registrar refuses its `piri init`, the container
 restarts and `provision-apps.sh` stops with `deploy-apps.sh failed`. Start the apps with
 `provision-apps.sh`, not `deploy-apps.sh`: each Piri's data directory is empty, so each creates a
@@ -2023,8 +2040,7 @@ staging is going down, and hold these until step 7 passes:
 
    It disables `filone-reconcile.timer`, stops the Piris and Ingot, drops their databases and
    empties their data directories. The apps stay stopped, and no reconcile pass runs, until steps 6
-   and 7 start them. Its closing lines suggest `deploy-apps.sh`; step 6 uses `provision-apps.sh`,
-   as the app reset guide does.
+   and 7 start them.
 
 2. Reset central's staging stage, from infra-central, as step 2 of its
    [app reset guide](https://github.com/fil-forge/infra-central/blob/main/docs/reset-apps.md).
@@ -2074,15 +2090,12 @@ staging is going down, and hold these until step 7 passes:
    `/var/lib/postgresql` is the directory's mode from step 4.
 
 6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, in the
-   checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`, which
-   creates the app databases in the new cluster and lets each Piri create its new proof set. Check
-   the Piri wallets with `sudo scripts/host/piri-wallets.sh`. `keygen.sh` keeps them, so they are
-   usually still funded; fund only those it lists under "To fund", as
-   [Onboarding, then the apps](#6-onboarding-then-the-apps) describes. Have central run the
-   `make onboard-appliance` command that `sudo scripts/host/onboarding-request.sh` prints for each
-   Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store. Rerun
-   `provision-apps.sh` once every Piri is healthy, for its acceptance checks. Then reset FilOne's
-   tenants for `eu-central-3` and run `make smoke STAGE=staging` at central.
+   checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/onboarding-request.sh`,
+   and follow the steps it prints: central onboards each Piri, the wallet report lists any wallet
+   that needs tFIL (`keygen.sh` keeps the wallets, so usually none), you store the Ingot delegation
+   central sends back, and the last step runs `provision-apps.sh`, which creates the app databases
+   in the new cluster and lets each Piri create its new proof set. Then reset FilOne's tenants for
+   `eu-central-3` and run `make smoke STAGE=staging` at central.
 
 7. Turn reconcile back on, and test the node. The last two commands run from your machine:
 
@@ -2147,10 +2160,13 @@ DIDs from the delegator's allow list and to deregister or zero-weight the old pr
 hilt's provider row is keyed by the Ingot DID, which the rebuild does not change, so it stays as it
 is.
 
-**3. Onboard the new Piri DIDs.** [Step 6](#6-onboarding-then-the-apps) again, then
-`provision-apps.sh` and the timers. hilt's delegation to Ingot is unchanged and central still holds
-it in SSM, so ask for the same `ingot-proof.txt` back rather than a reissue, and store it with
-`store-hilt-proof.sh`: the rebuilt OpenBao has no copy of it.
+**3. Onboard the new Piri DIDs.** [Step 6](#6-onboarding-then-the-apps) again; the request's last
+step runs `provision-apps.sh`, and then enable the timers it lists. When only some Piris lost their
+identities, as when an OpenBao snapshot lacked one, name those Piris:
+`onboarding-request.sh piri-<n>`. The others keep their sprue weights, which every onboarding run
+writes again. hilt's delegation to Ingot is unchanged and central still holds it in SSM, so
+onboarding returns it in `ingot-proof.txt`. Store it with `store-hilt-proof.sh`: a rebuilt
+OpenBao has no copy of it, and a restored one may hold one central has since replaced.
 
 The Piri data directories and Ingot's data directory still hold the old identities' blobs and
 cache. Staging data is disposable; wipe it and start clean rather than carry data the new identity
@@ -2171,8 +2187,11 @@ before onboarding. Neither problem it fixes shows up in the onboarding dry run: 
 the *new* DID, finds nothing and reports a clean registration, so the UNIQUE conflict on the
 provider row only surfaces once `Apply` has written the allow-list and sprue entries. The stale
 delegation raises no error at central at all; it shows up as a 403 on Ingot's first S3 call.
-Onboarding's log line has to read "issued hilt's S3 delegation to the appliance" with the new Ingot
-DID as the audience. "Returning the delegation issued earlier" means the retire did not take.
+Only the provision Lambda's log shows whether onboarding issued a new delegation, so ask whoever
+runs infra-central to check it: the first run's line has to read "issued hilt's S3 delegation to the
+appliance" with the new Ingot DID as the audience. The runs after it return that delegation and log
+"returning the delegation issued earlier"; on the first run, that line means the retire did not
+take.
 
 `retire-region` leaves `unseal-token.accessor` alone, which is what the onboard phase checks before
 it will admit a region at all. It does not touch sprue's registration for the old Piri DIDs either,

@@ -192,14 +192,32 @@ run_script() { # run_script <script> [env assignment...]
   local script="$1"
   shift
   status=0
-  env PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" "$@" \
+  # ${1+"$@"}: an empty "$@" is unbound under set -u in some older bash.
+  env PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" ${1+"$@"} \
     bash "$SRC/$script" >"$CASE/output" 2>&1 || status=$?
+}
+
+run_with_args() { # run_with_args <script> [argument...]
+  local script="$1"
+  shift
+  status=0
+  env PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" \
+    bash "$SRC/$script" "$@" >"$CASE/output" 2>&1 || status=$?
 }
 
 succeeded() { [ "$status" -eq 0 ]; }
 failed() { [ "$status" -ne 0 ]; }
 said() { grep -qF -- "$1" "$CASE/output"; }
 said_line() { grep -qE -- "$1" "$CASE/output"; }
+# said_line_order <pattern>...: each pattern matches a line, in this order.
+said_line_order() {
+  local pattern line previous=0
+  for pattern in "$@"; do
+    line="$(grep -nE -- "$pattern" "$CASE/output" | head -n 1 | cut -d: -f1)"
+    [ -n "$line" ] && [ "$line" -gt "$previous" ] || return 1
+    previous="$line"
+  done
+}
 not_said() { ! grep -qF -- "$1" "$CASE/output"; }
 called() { grep -qF -- "$1" "$STUB_STATE/calls"; }
 not_called() { ! called "$1"; }
@@ -215,10 +233,67 @@ read_only() {
   local allowed
   allowed="^docker compose --project-directory [^ ]+ -p filone-apps config --no-interpolate --services\$"
   allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 filone-openbao bao status\$"
-  allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 -e BAO_TOKEN filone-openbao bao kv get -mount=filone -field=(owner_wallet_address|did|sprue_proof|hilt_proof) [a-z0-9-]+\$"
+  allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 -e BAO_TOKEN filone-openbao bao kv get -mount=filone -field=(owner_wallet_address|did|sprue_proof) [a-z0-9-]+\$"
   allowed+="|^cast call $REGISTRY (isRegisteredProvider\\(address\\)\\(bool\\)|addressToProviderId\\(address\\)\\(uint256\\)) $hex $chain\$"
   allowed+="|^cast balance --ether $hex $chain\$"
   [ "$(grep -cvE -- "$allowed" "$STUB_STATE/calls")" -eq 0 ]
+}
+
+# The proof-writing lines come first, then the make commands that read the
+# files they write.
+proofs_before_make() {
+  local first_make last_printf
+  first_make="$(grep -n '^    make onboard-appliance ' "$CASE/output" | head -n 1 | cut -d: -f1)"
+  last_printf="$(grep -n "^    printf '%s' '" "$CASE/output" | tail -n 1 | cut -d: -f1)"
+  [ "$(grep -c "^    printf '%s' '" "$CASE/output")" -eq 2 ] &&
+    [ -n "$first_make" ] && [ "$last_printf" -lt "$first_make" ]
+}
+
+# makes_joined: the make runs form one command, each joined to the next by &&,
+# so pasting them runs each with the terminal free for its prompt. Checked as a
+# paste reaches a shell: the block, then the answers, on one stdin, with a make
+# that reads its answer from it. bash reads a piped script a byte at a time, so
+# a run that started before the next was read would take that line as its
+# answer and fail.
+makes_joined() {
+  local dir="$CASE/joined" bin="$CASE/joined-bin"
+  rm -rf "$dir" "$bin" && mkdir -p "$dir" "$bin"
+  cat >"$bin/make" <<'STUB'
+#!/usr/bin/env bash
+read -r reply
+[ "$reply" = onboard ] || exit 1
+printf '%s\n' "$*" >>runs
+STUB
+  chmod +x "$bin/make"
+  sed -n '/^    make onboard-appliance /,/^$/p' "$CASE/output" | grep -v '^$' >"$CASE/block"
+  (cd "$dir" && { cat "$CASE/block" && printf 'onboard\nonboard\n'; } |
+    PATH="$bin:$PATH" bash) || return 1
+  [ "$(wc -l <"$dir/runs" | tr -d ' ')" -eq 2 ] &&
+    grep -q 'PIRI_PROOF=piri-0-proof.txt' "$dir/runs" &&
+    grep -q 'PIRI_PROOF=piri-1-proof.txt' "$dir/runs"
+}
+
+# block_ends_at_step_2: between the last make run, the one not joined by &&,
+# and "Step 2:" there are only blank lines, so nothing pasted after the block
+# reaches a prompt.
+block_ends_at_step_2() {
+  local between
+  between="$(sed -n '/ingot-proof\.txt"$/,/^Step 2: /p' "$CASE/output" | sed -e '1d' -e '$d')"
+  grep -q '^Step 2: ' "$CASE/output" && [ -z "$(tr -d '[:space:]' <<<"$between")" ]
+}
+
+# proofs_written_by <shell>: run the printed printf lines in that shell in an
+# empty directory, as an operator pasting them would, and compare each file
+# with the delegation OpenBao holds, byte for byte.
+proofs_written_by() {
+  local dir="$CASE/pasted-$1" service
+  rm -rf "$dir" && mkdir -p "$dir"
+  grep "^    printf '%s' '" "$CASE/output" >"$CASE/paste"
+  (cd "$dir" && "$1" "$CASE/paste") || return 1
+  [ "$(find "$dir" -type f | wc -l | tr -d ' ')" -eq 2 ] || return 1
+  for service in piri-0 piri-1; do
+    cmp -s "$dir/$service-proof.txt" "$STUB_STATE/bao/$service.sprue_proof" || return 1
+  done
 }
 
 show_output_on_failure() { # show_output_on_failure <failures before the case>
@@ -396,7 +471,7 @@ before=$failures
 new_case "onboarding-request.sh prints the report"
 for service in piri-0 piri-1; do
   bao_field "$service" did "did:key:z6Mk$service"
-  bao_field "$service" sprue_proof "proof-of-$service"
+  bao_field "$service" sprue_proof "EH4sIAAAAAAA/+$service/AbC_d-e=="
 done
 chain_wallet "$WALLET0" false 0 0
 chain_wallet "$WALLET1" true 13 5
@@ -405,14 +480,102 @@ check "exits zero" succeeded
 check "prints piri-0's need" said_line "^  piri-0 .* +send 6\.00 tFIL to register$"
 check "and piri-1's state" said_line "^  piri-1 .* +provider 13 .* +ok$"
 check "goes on to the hilt delegation" said "scripts/host/store-hilt-proof.sh -"
+check "and asks central to send it back" said "send back the ingot-proof.txt"
 check "reads nothing but addresses and proofs, and sends nothing" read_only
+check "prints its steps in order" said_line_order "^Step 1: " "^Step 2: " "^Step 3: " "^Step 4: "
+check "prints the commands that write the proofs before the make commands" proofs_before_make
+check "and pasted into bash, they write each proof exactly" proofs_written_by bash
+check "and into a POSIX sh" proofs_written_by sh
+check "joins the make runs so each prompt waits for its answer" makes_joined
+check "asks central to check the Ingot DID" said_line_order \
+  "^  did:web:ingot\.test-1\.example\.org\$" "^  If one is not, stop and tell you: nodes/$NODE/node\.env's\$"
+check "the block starts by removing a leftover ingot-proof.txt" said_line_order \
+  "^    rm -f ingot-proof\.txt\$" "^    printf "
+check "before the block, so it is not sent as part of it" said_line_order "Ingot DID the output shows" "^    printf "
+check "and nothing but a blank line follows the block" block_ends_at_step_2
+check "ends by starting the apps" said "    sudo scripts/host/provision-apps.sh"
+check "onboarding every Piri, asks for no check of central's record" not_said "recorded Piri DIDs"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh when OpenBao already holds the hilt delegation"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "EH4sIAAAAAAA/+$service/AbC_d-e=="
+done
+bao_field ingot hilt_proof "EH4sIAAAAAAA/+ingot/AbC=="
+chain_wallet "$WALLET0" true 12 5
+chain_wallet "$WALLET1" true 13 5
+run_script onboarding-request.sh
+check "exits zero" succeeded
+check "still asks central to send it back" said "send back the ingot-proof.txt"
+check "and to store it, since central may have issued a new one" said "    sudo scripts/host/store-hilt-proof.sh -"
+check "never says there is nothing to store" not_said "nothing to store"
+check "says the wallets need nothing" said "Every wallet holds enough: nothing to fund."
+check "still ends by starting the apps" said "    sudo scripts/host/provision-apps.sh"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh for one Piri"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "EH4sIAAAAAAA/+$service/AbC_d-e=="
+done
+chain_wallet "$WALLET0" true 12 5
+chain_wallet "$WALLET1" false 0 0
+run_with_args onboarding-request.sh piri-1
+check "exits zero" succeeded
+check "writes only piri-1's delegation" said_line "^    printf '%s' '[^']*' >piri-1-proof\.txt$"
+check "and not piri-0's" not_said "piri-0-proof.txt"
+check "onboards only piri-1" said "PIRI_PROOF=piri-1-proof.txt"
+check "in one run, joined to nothing" said_line '^      ONBOARD_ARGS="--proof-out ingot-proof\.txt"$'
+check "asks central to check its record lists the other Piri" said_line_order \
+  "recorded Piri DIDs" "^  did:web:piri-0\.test-1\.example\.org\$" \
+  "^  If one is missing, stop and tell you: that Piri needs onboarding too\.\$" "^    rm -f "
+check "and not the one it onboards" not_said "  did:web:piri-1.test-1.example.org"
+check "and nothing but a blank line follows the block" block_ends_at_step_2
+check "still reports every wallet" said_line "^  piri-0 .* +ok$"
+check "and lists piri-1's to fund" said "    $WALLET1"
+run_with_args onboarding-request.sh piri-7
+check "a name that is not a Piri of the node fails" failed
+check "and names the node's Piris" said "'piri-7' is not a Piri of this node; its Piris are: piri-0 piri-1"
+check "and prints no commands" not_said "printf '%s'"
+run_with_args onboarding-request.sh ingot
+check "so does a service that is not a Piri" said "'ingot' is not a Piri of this node"
+run_with_args onboarding-request.sh "piri-0 piri-1"
+check "so do two names in one argument" said "'piri-0 piri-1' is not a Piri of this node"
+check "with nothing printed" not_said "printf '%s'"
+run_with_args onboarding-request.sh piri-0 piri-1 piri-0
+check "a name given twice fails" failed
+check "and says so" said "'piri-0' is named twice"
+check "with nothing printed" not_said "printf '%s'"
+run_with_args onboarding-request.sh piri-1 piri-0
+check "two names in reverse order succeed" succeeded
+check "and their runs are joined so each prompt waits for its answer" makes_joined
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh with a delegation that is not base64"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "EH4sIAAAAAAA/+$service/AbC_d-e=="
+done
+bao_field piri-1 sprue_proof "EH4s'; touch pwned; echo '"
+run_script onboarding-request.sh
+check "exits non-zero" failed
+check "says which delegation and what to do" \
+  said "the piri-1 delegation in OpenBao is not base64; run keygen.sh"
+check "prints no commands" not_said "printf '%s'"
+bao_field piri-1 sprue_proof "EH4s\\x"
+run_script onboarding-request.sh
+check "refuses a backslash too" said "the piri-1 delegation in OpenBao is not base64; run keygen.sh"
 show_output_on_failure "$before"
 
 before=$failures
 new_case "onboarding-request.sh when the chain cannot be read"
 for service in piri-0 piri-1; do
   bao_field "$service" did "did:key:z6Mk$service"
-  bao_field "$service" sprue_proof "proof-of-$service"
+  bao_field "$service" sprue_proof "EH4sIAAAAAAA/+$service/AbC_d-e=="
 done
 touch "$STUB_STATE/cast-fails"
 run_script onboarding-request.sh
