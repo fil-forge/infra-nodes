@@ -19,8 +19,8 @@
 # stay stopped here until then, with filone-reconcile.timer disabled so no pass
 # starts them. To bring them back, the operator runs keygen.sh, which reissues
 # a Piri's delegation to sprue if SPRUE_DID changed, and onboarding-request.sh,
-# which prints a make onboard-appliance command for each Piri. Once central has
-# run those, provision-apps.sh starts the apps; it is the only script that lets
+# which prints the steps that onboard each Piri at central. Once central has
+# run them, provision-apps.sh starts the apps; it is the only script that lets
 # a Piri create a proof set, so a plain deploy-apps.sh leaves every Piri
 # refusing to start. Last, the operator enables the timer. infra-central's
 # docs/reset-apps.md covers central's side of the reset.
@@ -242,8 +242,7 @@ echo "=== apps reset; they stay stopped ==="
 echo "filone-reconcile.timer is disabled, so nothing starts them early."
 echo "Next: reset central (make reset-apps in infra-central), then:"
 echo "  1. scripts/host/keygen.sh"
-echo "  2. scripts/host/onboarding-request.sh, and run the make onboard-appliance"
-echo "     commands it prints in infra-central"
-echo "  3. scripts/host/provision-apps.sh"
-echo "     (not deploy-apps.sh: only provision-apps.sh lets a Piri create a proof set)"
-echo "  4. systemctl enable --now filone-reconcile.timer"
+echo "  2. scripts/host/onboarding-request.sh, and follow the steps it prints. The"
+echo "     last runs provision-apps.sh (not deploy-apps.sh: only provision-apps.sh"
+echo "     lets a Piri create a proof set)."
+echo "  3. systemctl enable --now filone-reconcile.timer"

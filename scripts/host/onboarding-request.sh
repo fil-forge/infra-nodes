@@ -8,11 +8,17 @@
 # it prints and returns hilt's delegation to this node's Ingot, which
 # store-hilt-proof.sh installs.
 #
+# The output is the operator's steps, in order, kept short: the reasons live
+# here and in docs/RUNBOOK.md. The block it has the operator send central holds
+# each Piri's delegation to sprue. A delegation is not a secret: it names its
+# audience, and using one means holding that Piri's key.
+#
 # The Ingot identity is not sent, only shown. Central derives the same did:web
 # from the stage's domain, so there is nothing to mistype, and the DID document
 # this node serves publishes whichever key it currently holds. It is printed
-# below because it is the one string both sides have to agree on, and a
-# mismatch is invisible until Ingot's first S3 call is refused.
+# because it is the one string both sides have to agree on, and a mismatch is
+# otherwise invisible until Ingot's first S3 call is refused. Central's run
+# names it in what it writes to hilt.
 # infra-central's docs/appliance-onboarding.md is where that is decided.
 #
 # Runs after keygen.sh, which creates the identities printed here, and before
@@ -47,108 +53,76 @@ for service in "${piris[@]}"; do
   piri_did "$service" >/dev/null
 done
 
-cat <<INFO
-=== onboarding request ($FILONE_NODE) ===
+if bao_has ingot hilt_proof; then
+  has_hilt_proof=true
+else
+  has_hilt_proof=false
+fi
 
-Send this to Forge Central. Whoever runs infra-central pastes the two blocks
-below into a shell in their infra-central checkout, in order. The first writes
-each Piri's delegation to <service>-proof.txt:
-
-INFO
+echo "=== onboarding request ($FILONE_NODE) ==="
+echo
+echo "Step 1: send the indented block below to whoever runs infra-central. They"
+echo "paste it into a shell in their infra-central checkout and type onboard at"
+if [ "$has_hilt_proof" = true ]; then
+  echo "each prompt."
+else
+  echo "each prompt. Ask them to send back the ingot-proof.txt it writes."
+fi
+echo
 
 # printf '%s' writes the delegation exactly, with no trailing newline, which is
 # what onboard-appliance.sh reads. The same line works in bash, zsh and fish.
 for service in "${piris[@]}"; do
-  echo "  printf '%s' '$(bao_get "$service" sprue_proof)' >$service-proof.txt"
+  echo "    printf '%s' '$(bao_get "$service" sprue_proof)' >$service-proof.txt"
 done
-
-cat <<INFO
-
-The second onboards each Piri with its file, one run per Piri:
-
-INFO
-
+# The runs are one command joined by &&, so the shell has read all of it before
+# the first run prompts. A prompt would otherwise take the next pasted line as
+# its answer. It also stops at the first run that fails or is not confirmed.
+last="${piris[${#piris[@]} - 1]}"
 for service in "${piris[@]}"; do
+  join=" &&"
+  [ "$service" != "$last" ] || join=""
   cat <<INFO
-  make onboard-appliance STAGE=$STAGE REGION=$REGION_LABEL \\
-    PIRI_DID=$(piri_did "$service") \\
-    PIRI_URL=$(piri_public_url "$service") \\
-    PIRI_PROOF=$service-proof.txt \\
-    ONBOARD_ARGS="--proof-out ingot-proof.txt"
-
+    make onboard-appliance STAGE=$STAGE REGION=$REGION_LABEL \\
+      PIRI_DID=$(piri_did "$service") \\
+      PIRI_URL=$(piri_public_url "$service") \\
+      PIRI_PROOF=$service-proof.txt \\
+      ONBOARD_ARGS="--proof-out ingot-proof.txt"$join
 INFO
 done
 
 cat <<INFO
-A delegation is not a secret: it names its audience, and using one means
-holding that Piri's key.
 
-Central derives this node's Ingot identity rather than taking it as an argument.
-It should come out as the DID this node is configured with:
+  Where their output names the Ingot, it must be $INGOT_DID.
+  If it names another DID, stop: nodes/$FILONE_NODE/node.env's INGOT_DID is wrong.
 
-  $INGOT_DID
-
-INFO
-
-cat <<INFO
-While central works on that, check each Piri's owner wallet:
+Step 2: while central works, check the Piri wallets.
 
 INFO
 # Not fatal: the addresses are printed even when the chain cannot be read, and
 # the rest of the request does not depend on it.
 piri_wallets_report "${piris[@]}" || true
+echo
 
-cat <<INFO
-
-Fund only the wallets the report lists under "To fund", as it says; when it
-lists none, there is nothing to send. keygen.sh keeps a Piri's wallet through a
-reset, so a reset usually needs none. A new Piri's wallet is empty: each Piri
-registers itself in the provider registry on its first start, and that
-transaction sends 5 FIL from its wallet, so the report asks for 6 to cover the
-gas too. An unfunded wallet makes its Piri crash-loop on "wallet balance is too
-low".
-
-Keep each owner wallet funded after registration. Piri sends every PDP
-transaction from it, from creating the proof set (a 0.1 FIL fee) to the proofs,
-and pays their gas and proof fees from its balance. Nothing pages when a wallet
-runs low; scripts/host/piri-wallets.sh prints the balances again. Storage itself
-is paid from the Filecoin Pay deposit of PAYER_ADDRESS, the payer that central's
-signing service signs for.
-
-Every run above writes the same ingot-proof.txt, and that is intended. The file
-holds hilt's delegation to this region's Ingot, addressed to the DID above, and
-the region has one Ingot whichever Piri is being onboarded. Central issues it
-once and returns it byte for byte on every later run, so each run overwrites the
-file with the same content. The node needs it stored once.
-
-INFO
-
-# Only presence is checked: the stored delegation cannot be compared with one
-# central has not returned yet.
-if bao_has ingot hilt_proof; then
+if [ "$has_hilt_proof" = true ]; then
   cat <<INFO
-OpenBao already holds a hilt delegation, which is the usual case after an app
-reset or when adding a Piri. If the Ingot DID above has not changed since it was
-stored and central's run says "returning the delegation issued earlier", there
-is nothing to store; start the apps:
+Step 3: nothing to store. OpenBao already holds the Ingot delegation, and
+central returns the same one. If you changed INGOT_DID for this onboarding,
+follow "When the Ingot DID changes too" in docs/RUNBOOK.md instead.
+INFO
+else
+  cat <<INFO
+Step 3: store the ingot-proof.txt central sends back. Run this, paste the
+file's content, press Enter, then Ctrl-D:
 
-  scripts/host/provision-apps.sh
-
-If the Ingot DID changed, that same message means central returned the old
-DID's delegation and Ingot's S3 calls will get 403s. Ask central to run
-make retire-region and onboard again, as "When the Ingot DID changes too" in
-docs/RUNBOOK.md describes. If central issued a new delegation, store it as
-below.
-
+    sudo scripts/host/store-hilt-proof.sh -
 INFO
 fi
 
 cat <<INFO
-ingot-proof.txt lands on your own machine, so paste the delegation into
-store-hilt-proof.sh over stdin, then start the apps:
 
-  scripts/host/store-hilt-proof.sh -
-  scripts/host/provision-apps.sh
+Step 4: once central has onboarded every Piri and no wallet needs funding,
+start the apps:
 
-infra-central's docs/appliance-onboarding.md covers central's side of this.
+    sudo scripts/host/provision-apps.sh
 INFO
