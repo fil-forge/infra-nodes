@@ -1295,6 +1295,8 @@ piri_wallets_report() {
 
   if [ -n "$reason" ]; then
     printf '\n  Could not check the wallets: %s.\n' "$reason"
+  elif [ "$status" -eq 0 ] && [ "${#needy[@]}" -eq 0 ]; then
+    printf '\n  Every wallet holds enough: nothing to fund.\n'
   fi
   if [ "${#needy[@]}" -gt 0 ]; then
     printf '\n  To fund, one address per line:\n\n'
