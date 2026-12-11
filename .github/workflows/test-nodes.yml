@@ -4,7 +4,8 @@
 # For each node: wait until it has deployed the pushed commit, run the smoke
 # test (scripts/ci/smoke-test.sh), then, on a staging node, the end-to-end
 # test (scripts/ci/e2e-test.sh), which creates a tenant through Hilt and a
-# bucket on the node's Ingot, uploads two objects, reads them back and deletes
+# bucket on the node's Ingot, uploads two objects, reads them back, checks that a
+# bucket set to encryption "none" stores an object as received, and deletes
 # everything. A prod node gets the smoke test alone until FIL-1491;
 # E2E_STAGES in scripts/ci/test-nodes/select.sh says which stages get both.
 # One message to filone-alerts covers every node that failed, because one cause

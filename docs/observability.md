@@ -448,6 +448,16 @@ sum(count_over_time({aws_log_group="/forge-central/staging/hilt"} |= "published 
 sum(count_over_time({service_name="appliance-staging-eu-central-3-ingot"} |= "revocation: record processed" [15m]))
 ```
 
+Both stages set Ingot's `encryption.allow_none`, which lets a bucket's default encryption be
+`none`, so its objects are stored as received. Ingot ships no metric for that mode. The signal is
+the end-to-end test (`scripts/ci/e2e-test.sh`), which sets a bucket to `none`, reads the setting
+back, and checks that an object there reports no `x-amz-server-side-encryption` while an object in
+an ordinary bucket reports AES256, and that it reads back unchanged. A failure posts to
+`filone-alerts` like any other end-to-end failure, so it needs no alert of its own in
+fil-forge/infra-central. The test runs on staging only, so on prod check by hand as the runbook's
+"Run the end-to-end test by hand" describes: `aws s3api get-bucket-encryption` answers `none`, and
+`aws s3api head-object` on an object written since shows no `ServerSideEncryption`.
+
 ### Bucket Intelligence
 
 On staging, `rag-engine` and `rag-embed` (the embedding model it calls) ship container logs and
@@ -861,6 +871,9 @@ go.
   needs it.
 - **Host-side signals**, such as a timer that has to keep running, can follow the deploy stamp: a
   textfile-collector gauge written by `scripts/host/lib.sh`.
+- **Behaviour the write path must keep**, such as a bucket mode with no log or metric of its own,
+  can be a step in `scripts/ci/e2e-test.sh`, whose failures already post to `filone-alerts`. The
+  `none` bucket check under Ingot above is one.
 - **This page.** Add each new log or metric here, with an example query.
 - **Alerts and dashboard panels** live in fil-forge/infra-central, under `terraform/envs/grafana/`:
   the Forge Regions rule groups and the `forge-regions` dashboard. Open a companion PR there, or
