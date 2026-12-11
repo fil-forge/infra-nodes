@@ -1192,6 +1192,135 @@ piri_did() {
   printf 'did:web:%s' "$host"
 }
 
+# What each Piri's owner wallet holds and needs, one line per Piri: its address,
+# its provider ID or that it is not registered, its balance, and how much to
+# send it. Read-only: it reads each address from OpenBao, never the wallet's
+# key, and asks the chain with `cast call` and `cast balance`. It sends nothing.
+#
+# A Piri that is not registered needs PIRI_WALLET_REGISTER (6 FIL): its first
+# start registers it with a transaction that sends 5, which is not refunded,
+# and pays the gas from the same wallet. A registered Piri pays every PDP
+# transaction from the wallet, from creating its proof set (a 0.1 FIL fee) to
+# the proofs, so one under PIRI_WALLET_LOW (1) is reported low, with what
+# brings it to PIRI_WALLET_TOP_UP (2). The two thresholds are judgment calls
+# rather than measurements; change them as the wallets' spending shows.
+#
+# The chain is read through PIRI_WALLET_RPC_URL, or else through Glif's public
+# endpoint for CHAIN_ID. LOTUS_RPC_URL is not used: Chain.Love wants the token
+# that only the Piris are given.
+#
+# Never dies, so a caller that prints more after it carries on. Returns 1 when
+# it could not read some wallet, having still printed every address it has.
+piri_wallets_report() {
+  local rpc="${PIRI_WALLET_RPC_URL:-}" unit register="${PIRI_WALLET_REGISTER:-6}"
+  local low="${PIRI_WALLET_LOW:-1}" top_up="${PIRI_WALLET_TOP_UP:-2}"
+  local service address registered id balance state status=0 needy=()
+
+  case "${CHAIN_ID:-}" in
+  314159)
+    unit=tFIL
+    rpc="${rpc:-https://api.calibration.node.glif.io/rpc/v1}"
+    ;;
+  314)
+    unit=FIL
+    rpc="${rpc:-https://api.node.glif.io/rpc/v1}"
+    ;;
+  *) unit=FIL ;;
+  esac
+
+  local amount
+  for amount in "$register" "$low" "$top_up"; do
+    [[ "$amount" =~ ^[0-9]+(\.[0-9]+)?$ ]] || {
+      echo "  PIRI_WALLET_REGISTER, PIRI_WALLET_LOW and PIRI_WALLET_TOP_UP must be amounts in FIL; got '$amount'"
+      return 1
+    }
+  done
+  [ -z "$(piri_wallet_shortfall "$top_up" "$low" "$low")" ] || {
+    echo "  PIRI_WALLET_TOP_UP ($top_up) is under PIRI_WALLET_LOW ($low)"
+    return 1
+  }
+
+  local reason=""
+  if [ -z "$rpc" ]; then
+    reason="no JSON-RPC endpoint is known for chain ${CHAIN_ID:-<unset>}; set PIRI_WALLET_RPC_URL"
+  elif [ -z "${SERVICE_PROVIDER_REGISTRY_ADDRESS:-}" ]; then
+    reason="nodes/$FILONE_NODE/node.env has no SERVICE_PROVIDER_REGISTRY_ADDRESS"
+  elif ! command -v cast >/dev/null; then
+    reason="cast is not on PATH; run scripts/host/install-tools.sh"
+  fi
+
+  for service in "$@"; do
+    address="$(bao_get "$service" owner_wallet_address 2>/dev/null)" || address=""
+    if [ -z "$address" ]; then
+      printf '  %-8s no owner wallet address in OpenBao; run keygen.sh\n' "$service"
+      status=1
+      continue
+    fi
+    if [ -n "$reason" ]; then
+      printf '  %-8s %s\n' "$service" "$address"
+      status=1
+      continue
+    fi
+
+    registered="$(cast call "$SERVICE_PROVIDER_REGISTRY_ADDRESS" \
+      'isRegisteredProvider(address)(bool)' "$address" --rpc-url "$rpc" 2>/dev/null)" ||
+      registered=""
+    balance="$(cast balance --ether "$address" --rpc-url "$rpc" 2>/dev/null)" || balance=""
+    id=""
+    if [ "$registered" = true ]; then
+      id="$(cast call "$SERVICE_PROVIDER_REGISTRY_ADDRESS" \
+        'addressToProviderId(address)(uint256)' "$address" --rpc-url "$rpc" 2>/dev/null)" || id=""
+      id="${id%% *}"
+    fi
+    if [[ ! "$registered" =~ ^(true|false)$ ]] || [[ ! "$balance" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+      printf '  %-8s %s  could not read its registration or balance\n' "$service" "$address"
+      status=1
+      continue
+    fi
+
+    # awk for the decimals, which bash's arithmetic does not do. The amount to
+    # send is rounded up to the cent, and empty when the wallet holds enough.
+    if [ "$registered" = true ]; then
+      amount="$(piri_wallet_shortfall "$balance" "$low" "$top_up")"
+      state="${amount:+low: send $amount $unit}"
+      state="${state:-ok}"
+      registered="provider ${id:-?}"
+    else
+      amount="$(piri_wallet_shortfall "$balance" "$register" "$register")"
+      state="${amount:+send $amount $unit to register}"
+      state="${state:-ok to register}"
+      registered="not registered"
+    fi
+    [ -z "$amount" ] || needy+=("$address")
+    balance="$(awk -v b="$balance" 'BEGIN { printf "%.4f", b }')"
+    printf '  %-8s %s  %-14s %10s %s  %s\n' "$service" "$address" "$registered" "$balance" "$unit" "$state"
+  done
+
+  if [ -n "$reason" ]; then
+    printf '\n  Could not read the chain: %s.\n' "$reason"
+  elif [ "$status" -ne 0 ]; then
+    printf '\n  Some wallets could not be read through %s; run scripts/host/piri-wallets.sh again.\n' "$rpc"
+  fi
+  if [ "${#needy[@]}" -gt 0 ]; then
+    printf '\n  To fund, one address per line:\n\n'
+    printf '    %s\n' "${needy[@]}"
+    if [ "$unit" = tFIL ]; then
+      printf '\n  On Calibration, tFIL comes from the faucet at\n  https://faucet.calibnet.chainsafe-fil.io/funds.html\n'
+    fi
+  fi
+  return "$status"
+}
+
+# piri_wallet_shortfall <balance> <threshold> <target>: nothing when the balance
+# is at least the threshold, else what brings it to the target, rounded up to
+# the cent. All three in FIL, as decimals.
+piri_wallet_shortfall() {
+  awk -v b="$1" -v min="$2" -v to="$3" 'BEGIN {
+    if (b + 0 >= min + 0) exit
+    x = (to - b) * 100; n = int(x); if (n < x) n++
+    printf "%.2f", n / 100 }'
+}
+
 # The host directory a Piri service mounts at /data/piri, read from compose.yml
 # because it differs per node: a directory on the shared data disk on staging,
 # one on the piri dataset on prod.
