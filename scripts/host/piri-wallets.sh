@@ -4,7 +4,8 @@
 #
 # Read-only. It reads each address from OpenBao, never a wallet's key, asks the
 # chain, and sends nothing. The addresses that need funds are listed last, one
-# per line: on Calibration, request tFIL for each from the faucet it names.
+# per line, and on Calibration it says how to claim tFIL for each from the
+# faucet.
 #
 # Run it before onboarding, which onboarding-request.sh does, and whenever a
 # Piri stops adding pieces or proving: every PDP transaction a Piri sends is
