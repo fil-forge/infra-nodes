@@ -266,7 +266,9 @@ check "piri-1 is low, topped up to 2 and rounded up to the cent" \
   said_line "^  piri-1 +$WALLET1 +provider 13 +0\.4123 tFIL +low: send 1\.59 tFIL$"
 check "lists only the low wallet to fund" said "    $WALLET1"
 check "and not the funded one" not_said "    $WALLET0"
-check "points at the Calibration faucet" said "faucet.calibnet.chainsafe-fil.io"
+check "points at the Calibration faucet" said "https://forest-explorer.chainsafe.dev/faucet/calibnet"
+check "says how to use it" said "Paste one address into the box and click Claim tFIL"
+check "and to check again afterwards" said "run sudo scripts/host/piri-wallets.sh again"
 check "reads Calibration through Glif's public endpoint" \
   called "--rpc-url https://api.calibration.node.glif.io/rpc/v1"
 check "asks the stage's registry" called "cast call $REGISTRY "
