@@ -204,15 +204,21 @@ not_said() { ! grep -qF -- "$1" "$CASE/output"; }
 called() { grep -qF -- "$1" "$STUB_STATE/calls"; }
 not_called() { ! called "$1"; }
 
-# OpenBao is asked for the owner wallets' addresses and nothing else, and the
-# chain only through the two views and balance: no key is read, and nothing is
-# sent.
+# Every call the scripts made is one of these: the apps project's services,
+# `bao status`, a `kv get` of one field that holds no key (onboarding-request.sh
+# also reads the DIDs and delegations), the registry's two views and a balance.
+# Any other call fails the check, so another way of reading OpenBao, a wallet's
+# key or a send would be caught, even where the stub refused it and the script
+# carried on.
 read_only() {
-  ! grep -E '^docker .* kv get' "$STUB_STATE/calls" | grep -v -- '-field=owner_wallet_address ' |
-    grep -v -- '-field=did ' | grep -v -- '-field=sprue_proof ' | grep -v -- '-field=hilt_proof ' |
-    grep -q . &&
-    ! grep -E '^cast ' "$STUB_STATE/calls" | grep -vE '^cast (call|balance) ' | grep -q . &&
-    ! grep -qE 'owner_wallet_key|private|cast send|wallet ' "$STUB_STATE/calls"
+  local hex='0x[0-9a-fA-F]{40}' chain='--rpc-url [^ ]+ --rpc-timeout 15'
+  local allowed
+  allowed="^docker compose --project-directory [^ ]+ -p filone-apps config --no-interpolate --services\$"
+  allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 filone-openbao bao status\$"
+  allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 -e BAO_TOKEN filone-openbao bao kv get -mount=filone -field=(owner_wallet_address|did|sprue_proof|hilt_proof) [a-z0-9-]+\$"
+  allowed+="|^cast call $REGISTRY (isRegisteredProvider\\(address\\)\\(bool\\)|addressToProviderId\\(address\\)\\(uint256\\)) $hex $chain\$"
+  allowed+="|^cast balance --ether $hex $chain\$"
+  [ "$(grep -cvE -- "$allowed" "$STUB_STATE/calls")" -eq 0 ]
 }
 
 show_output_on_failure() { # show_output_on_failure <failures before the case>
@@ -240,7 +246,22 @@ check "points at the Calibration faucet" said "faucet.calibnet.chainsafe-fil.io"
 check "reads Calibration through Glif's public endpoint" \
   called "--rpc-url https://api.calibration.node.glif.io/rpc/v1"
 check "asks the stage's registry" called "cast call $REGISTRY "
+check "gives each read a timeout" called "--rpc-timeout 15"
 check "reads nothing but addresses and sends nothing" read_only
+show_output_on_failure "$before"
+
+before=$failures
+new_case "amounts at the edges"
+chain_wallet "$WALLET0" true 12345 0.900000000000000000
+chain_wallet "$WALLET1" true 13 0.999960000000000000
+printf '12345 [1.234e4]\n' >"$STUB_STATE/chain/$WALLET0.id"
+run_script piri-wallets.sh
+check "exits zero" succeeded
+check "drops cast's scientific form from a large provider ID" \
+  said_line "^  piri-0 +$WALLET0 +provider 12345 "
+check "sends 1.10 to 0.9, not a cent more" said_line "^  piri-0 .* +0\.9000 tFIL +low: send 1\.10 tFIL$"
+check "shows a balance just under 1 cut, not rounded up to 1" \
+  said_line "^  piri-1 .* +0\.9999 tFIL +low: send 1\.01 tFIL$"
 show_output_on_failure "$before"
 
 before=$failures
@@ -270,7 +291,8 @@ check "an unregistered one is filled to the registration amount" \
   said_line "^  piri-1 .* +send 5\.50 tFIL to register$"
 run_script piri-wallets.sh PIRI_WALLET_LOW=lots
 check "a threshold that is not an amount fails" failed
-check "and says so" said "must be amounts in FIL; got 'lots'"
+check "and says so" said "Could not check the wallets: PIRI_WALLET_REGISTER, PIRI_WALLET_LOW and PIRI_WALLET_TOP_UP must be amounts in FIL; got 'lots'."
+check "but still prints the addresses" said_line "^  piri-1 +$WALLET1$"
 run_script piri-wallets.sh PIRI_WALLET_LOW=3 PIRI_WALLET_TOP_UP=2
 check "a target under the low mark fails" failed
 check "and says so" said "PIRI_WALLET_TOP_UP (2) is under PIRI_WALLET_LOW (3)"
@@ -306,8 +328,10 @@ touch "$STUB_STATE/cast-fails"
 run_script piri-wallets.sh
 check "exits non-zero" failed
 check "still prints piri-0's address" said_line "^  piri-0 +$WALLET0 +could not read"
-check "and piri-1's" said_line "^  piri-1 +$WALLET1 +could not read"
-check "says to run it again" said "run scripts/host/piri-wallets.sh again"
+check "and piri-1's" said_line "^  piri-1 +$WALLET1$"
+check "stops asking the chain after the first failure" not_called "$WALLET1 --rpc-url"
+check "names the endpoint and says to run it again" \
+  said "Could not check the wallets: https://api.calibration.node.glif.io/rpc/v1 did not answer as expected; run scripts/host/piri-wallets.sh again."
 show_output_on_failure "$before"
 
 before=$failures
@@ -330,6 +354,27 @@ check "exits non-zero" failed
 check "reports piri-0 as usual" said_line "^  piri-0 .* +ok$"
 check "says to run keygen.sh for piri-1" \
   said "piri-1   no owner wallet address in OpenBao; run keygen.sh"
+check "and does not blame the chain" not_said "Could not check the wallets"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "no cast"
+rm "$BIN/cast"
+run_script piri-wallets.sh PATH="$BIN:/usr/bin:/bin"
+check "exits non-zero" failed
+check "prints the addresses" said_line "^  piri-0 +$WALLET0$"
+check "says to install it" said "cast is not on PATH; run scripts/host/install-tools.sh"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "no registry address"
+sed -e '/^SERVICE_PROVIDER_REGISTRY_ADDRESS=/d' "$CHECKOUT/nodes/$NODE/node.env" >"$CASE/node.env"
+mv "$CASE/node.env" "$CHECKOUT/nodes/$NODE/node.env"
+run_script piri-wallets.sh
+check "exits non-zero" failed
+check "prints the addresses" said_line "^  piri-1 +$WALLET1$"
+check "names the missing setting" said "nodes/$NODE/node.env has no SERVICE_PROVIDER_REGISTRY_ADDRESS"
+check "asks the chain nothing" not_called "cast "
 show_output_on_failure "$before"
 
 before=$failures
