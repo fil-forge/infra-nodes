@@ -4,11 +4,11 @@
 #   scripts/host/tests/reconcile.test.sh
 #
 # Covers what a pass deploys: the platform and the apps, the Bucket
-# Intelligence and import service retries, and the import service's firewall,
-# and that a failed apps deploy or an unreachable OpenBao fails the pass. Also
-# the Postgres WAL report every pass writes, which no failure of its own fails
-# the pass with, and which a failed fetch, token renewal or deploy does not
-# skip.
+# Intelligence and import service retries, the import service's firewall, an
+# unhealthy import replica restarted alone, and that a failed apps deploy or an
+# unreachable OpenBao fails the pass. Also the Postgres WAL report every pass
+# writes, which no failure of its own fails the pass with, and which a failed
+# fetch, token renewal or deploy does not skip.
 #
 # reconcile.sh and lib.sh run as root against /etc/fil-one, /run/fil-one and
 # /mnt/fil-one. Each case copies them into a temporary directory with those
@@ -61,7 +61,8 @@ echo "docker $*" >>"$STUB_STATE/calls"
 [ "$1" != stop ] || [ ! -e "$STUB_STATE/docker-stop-fails" ] || exit 1
 # A file docker-no-container makes Docker say no container exists, and
 # docker-not-answering makes it fail as a daemon it cannot reach does. The
-# import service's container exists only with a file import-container.
+# import service's container exists only with a file import-container, and its
+# load balancer's only with a file import-lb-container.
 if [ "$1" = inspect ]; then
   [ ! -e "$STUB_STATE/docker-no-container" ] || { echo "Error: No such container: ${*: -1}" >&2; exit 1; }
   [ ! -e "$STUB_STATE/docker-not-answering" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
@@ -69,7 +70,27 @@ if [ "$1" = inspect ]; then
     echo "Error: No such container: filone-import-service" >&2
     exit 1
   fi
+  if [ "${*: -1}" = filone-import-lb ] && [ ! -e "$STUB_STATE/import-lb-container" ]; then
+    echo "Error: No such container: filone-import-lb" >&2
+    exit 1
+  fi
 fi
+# The import service's containers, listed by compose label, are the ids in a
+# file import-replicas, and those also in a file unhealthy report unhealthy.
+# A file docker-restart-fails makes `docker restart` fail.
+if [ "$1" = ps ] && [[ " $* " == *" label=com.docker.compose.service=import-service "* ]]; then
+  cat "$STUB_STATE/import-replicas" 2>/dev/null || true
+  exit 0
+fi
+if [ "$1" = inspect ] && [[ " $* " == *"{{.State.Health.Status}}"* ]]; then
+  if grep -qx -- "${*: -1}" "$STUB_STATE/unhealthy" 2>/dev/null; then
+    echo "running unhealthy"
+  else
+    echo "running healthy"
+  fi
+  exit 0
+fi
+[ "$1" != restart ] || [ ! -e "$STUB_STATE/docker-restart-fails" ] || exit 1
 # Every container that exists is running, OpenBao's included, so a pass renews
 # its tokens. The projects define no service and `docker ps` lists nothing, so
 # no service counts as stopped.
@@ -230,6 +251,7 @@ FILONE_NODE=$NODE
 STAGE=test
 REGION_LABEL=test-1
 FILONE_TAKES_BACKUPS=false
+IMPORT_SERVICE_REPLICAS=${CASE_REPLICAS:-}
 ENV
   echo "services: {}" >"$ORIGIN_WORK/nodes/$NODE/apps/compose.yml"
   echo "services: {}" >"$ORIGIN_WORK/nodes/$NODE/platform/compose.yml"
@@ -296,6 +318,8 @@ no_deploys() { [ ! -s "$STUB_STATE/deploys" ]; }
 only_deployed() { [ "$(cat "$STUB_STATE/deploys")" = "$1" ]; }
 stamped() { [ -f "$ROOT/mnt/fil-one/control/state/deploys/$1" ]; }
 stopped() { grep -qx "docker stop $1" "$STUB_STATE/calls"; }
+restarted() { grep -qx "docker restart $1" "$STUB_STATE/calls"; }
+restarted_none() { ! grep -q '^docker restart' "$STUB_STATE/calls"; }
 not_stopped() { ! grep -q '^docker stop' "$STUB_STATE/calls"; }
 
 show_output_on_failure() {
@@ -441,6 +465,39 @@ check "stops the service" stopped filone-import-service
 check "leaves a retry for the next pass" test -e "$ROOT/mnt/fil-one/control/state/import-retry"
 show_output_on_failure "$before"
 
+# With IMPORT_SERVICE_REPLICAS set, the load balancer publishes the port, and
+# the replicas, which Compose names itself, publish nothing.
+new_case "deployed with replicas, the import service's firewall fails with no table"
+deployed_at_head
+touch "$ROOT/mnt/fil-one/control/state/apps-import-service.sha256" "$STUB_STATE/fail-import-firewall.sh"
+touch "$STUB_STATE/import-lb-container"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "stops the load balancer" stopped filone-import-lb
+check "says there is no single process to stop" said "filone-import-service does not exist"
+check "leaves a retry for the next pass" test -e "$ROOT/mnt/fil-one/control/state/import-retry"
+show_output_on_failure "$before"
+
+new_case "deployed with replicas, a load balancer left without the recorded hash"
+deployed_at_head
+touch "$STUB_STATE/import-lb-container"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "applies the import service's firewall" deployed import-firewall.sh
+check "and deploys nothing" only_deployed import-firewall.sh
+show_output_on_failure "$before"
+
+current="deployed with replicas, a load balancer left without the recorded hash, its firewall fails with no table"
+touch "$STUB_STATE/fail-import-firewall.sh"
+: >"$STUB_STATE/calls"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "stops the load balancer" stopped filone-import-lb
+show_output_on_failure "$before"
+
 new_case "deployed, no import service container, no recorded hash and Docker does not answer"
 deployed_at_head
 touch "$STUB_STATE/docker-not-answering"
@@ -501,6 +558,55 @@ check "stops the service first" stopped filone-import-service
 check "exits non-zero" failed
 check "says why" said "could not write $ROOT/mnt/fil-one/control/state/import-retry"
 check "does not stamp the reconcile pass" eval '! stamped reconcile'
+show_output_on_failure "$before"
+
+# A replica whose healthcheck fails keeps running, and Docker's restart policy
+# acts only on one that exits, so each pass restarts it, alone.
+CASE_REPLICAS=2
+new_case "deployed with replicas, one replica unhealthy"
+deployed_at_head
+printf 'id-1\nid-2\n' >"$STUB_STATE/import-replicas"
+echo id-2 >"$STUB_STATE/unhealthy"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "restarts the unhealthy replica" restarted id-2
+check "leaves the healthy one" eval '! restarted id-1'
+check "says so" said "import-service: container id-2 is unhealthy; restarting it alone"
+check "deploys nothing" no_deploys
+show_output_on_failure "$before"
+
+current="deployed with replicas, one replica unhealthy, the restart fails"
+touch "$STUB_STATE/docker-restart-fails"
+: >"$STUB_STATE/calls"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "warns" said "WARNING: could not restart the import service's unhealthy replicas"
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "deployed with replicas, every replica healthy"
+deployed_at_head
+printf 'id-1\nid-2\n' >"$STUB_STATE/import-replicas"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "restarts nothing" restarted_none
+show_output_on_failure "$before"
+CASE_REPLICAS=
+
+# One process carries the same compose label. Its deploy recreates it when it
+# is unhealthy; a pass leaves it alone.
+new_case "deployed as one process, unhealthy"
+deployed_at_head
+echo id-1 >"$STUB_STATE/import-replicas"
+echo id-1 >"$STUB_STATE/unhealthy"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "restarts nothing" restarted_none
+check "deploys nothing" no_deploys
 show_output_on_failure "$before"
 
 new_case "deployed, both retries"

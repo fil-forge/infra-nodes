@@ -33,7 +33,9 @@ How it is wired:
   service's container port, 8443, unless it comes from an address in `/etc/fil-one/import-clients`.
   An empty or missing list closes the port to everyone. `deploy-import.sh` applies the list on
   every run, before it starts the service. After a reboot the service cannot start until that
-  deploy renders its certificates. Once the service has a container, or has once come up healthy,
+  deploy renders its certificates, and with replicas the load balancer cannot start until that
+  deploy creates its empty directory on the secrets tmpfs, which it does only after loading the
+  table. Once the service has a container, or has once come up healthy,
   every reconcile pass applies the list as well, so a table flushed or deleted by hand, or a client
   set changed by hand, is back within five minutes. When a pass finds the table gone and cannot
   load it, it stops the service, which fires the container alert, and the next pass's deploy loads
@@ -147,26 +149,102 @@ refusal is the healthy answer. A client with a certificate the CA signed, whose 
 `IMPORT_SERVICE_ALLOWED_CLIENTS` and whose address is on the list, then reaches it at
 `https://<host's public address>:<IMPORT_SERVICE_PORT>`.
 
+## Running replicas
+
+The service can run as several identical replicas instead of one process. The ledger holds every
+import's state, so any replica answers any request: a box's poll may land on another replica than
+the one running its import, and a replica that stops or crashes hands its imports to the others
+once their leases run out, within 90 seconds. Each replica terminates its own mutual TLS, as the
+single process does. `IMPORT_SERVICE_REPLICAS` in `node.env` sets the count: empty is the one
+process, and a number from 2 to 16 runs that many, with two more containers from
+`apps/import-replicas.yml`:
+
+- **`filone-import-lb`**, HAProxy in plain TCP mode. It publishes `IMPORT_SERVICE_PORT` in place of
+  the service, listens on 8443 in its container, so `import-firewall.sh`'s table guards it
+  unchanged, and passes each connection to the replica with the fewest, with no stickiness. It
+  finds the replicas through Docker's DNS and sends a replica traffic once its plain-HTTP
+  `/healthz` on port 8081 has answered twice, a new replica included, and stops after three
+  missed checks, about 15 seconds. A connection a replica refuses goes, on its last retry, to
+  another replica. `/healthz` calls no ledger, so a ledger outage leaves every replica up and the
+  boxes get 503s, which they retry. `config/import-lb/haproxy.cfg` holds its settings.
+- **`filone-import-pgbouncer`**, PgBouncer in transaction mode, between the replicas and the
+  ledger. The replicas reach it over the filone network with SCRAM and no TLS; it reaches the
+  ledger with TLS verify-full against the RDS roots, over the database VPN. `deploy-import.sh`
+  renders its `pgbouncer.ini` and auth file into `/run/fil-one/secrets/import-pgbouncer/` from
+  `ledger_dsn` and `ledger_password`, and gives the replicas a DSN that names PgBouncer. The
+  DSN's `connect_timeout` becomes PgBouncer's connect and queue timeouts, its `keepalives*`
+  PgBouncer's, and an `options=-cname=value` a `SET` on each server connection. Its
+  `tcp_user_timeout` of 30 seconds drops a server connection whose sent data goes unacknowledged
+  that long, so a query on a dead VPN path fails instead of hanging; that is well inside the
+  90-second import lease, with room for the next 30-second renewal. A DSN in URI form,
+  with an `sslmode` other than `verify-full`, or with any keyword it cannot map stops the deploy,
+  naming the keyword. The pool holds 45 server connections a replica, enough that no replica
+  thread waits for one; raise `IMPORT_PGBOUNCER_POOL_PER_REPLICA` in `scripts/host/lib.sh` with
+  `IST1_IMPORT_THREADS` in `compose.yml`.
+
+To turn replicas on:
+
+1. Apply the ledger's schema version 5 and its runtime grants to the ledger, as the import service's
+   release notes say. An image that keeps its state in the ledger refuses to start without them,
+   one process included, so this comes before the pin of such an image too: with the schema
+   missing, `deploy-import.sh` leaves the retry marker and the old container gone.
+2. Pin an image that keeps its state in the ledger. Such an image carries the label
+   `io.fil-one.import-service.stateless=5`; `deploy-import.sh` refuses replicas of an image without
+   it before it starts anything, since an older image keeps its imports in process memory.
+3. Set `IMPORT_SERVICE_REPLICAS` in `node.env` and merge.
+
+The deploy brings up PgBouncer, then the replicas, then the load balancer, each healthy before the
+next, so the load balancer takes the port only once the single process has given it up. Check it:
+
+```sh
+docker compose -p filone-apps ps import-service import-lb import-pgbouncer   # every one running
+docker logs filone-import-lb 2>&1 | grep -i 'replicas/'                      # backend up and down
+```
+
+and, on the ledger, which replica holds each running import and whether its lease is live:
+
+```sql
+SELECT account_id, holder, lease_expires > now() AS live
+FROM pack_ledger.imports WHERE state = 'running';
+```
+
+A replica whose `/healthz` stops answering leaves the load balancer's rotation within about 15
+seconds, and its imports pass to the other replicas once their leases run out. Every
+reconcile pass restarts a replica Docker reports unhealthy on its own, leaving the others serving,
+and logs `import-service: container <id> is unhealthy; restarting it alone`; an apps deploy or a
+retry of `deploy-import.sh` does the same. A restart that fails is a warning, and the next pass
+tries again. The single process is not restarted this way: its deploy recreates it. Changing the count recreates every replica at once, which drops connections for a few
+seconds; the boxes retry a refused connection for about a minute.
+
+To go back to one process, empty `IMPORT_SERVICE_REPLICAS` and merge. The deploy removes
+`filone-import-lb` and `filone-import-pgbouncer` and its rendered files, then recreates the single
+container with its fixed address and published port. The ledger's tables stay.
+
 ## Take it off the node
 
 To take the service off the node, remove it from `compose.yml` and its settings from `node.env` and
 `versions.env`, and once that is deployed:
 
 ```sh
-docker rm -f filone-import-service
+docker rm -f filone-import-service filone-import-lb filone-import-pgbouncer
+docker ps -aq --filter label=com.docker.compose.service=import-service | xargs -r docker rm -f
 # First, so no reconcile pass loads the table again.
-rm -f /mnt/data/fil-one/control/state/import-retry /mnt/data/fil-one/control/state/apps-import-service.sha256
+rm -f /mnt/data/fil-one/control/state/import-retry /mnt/data/fil-one/control/state/apps-import-*.sha256
 nft delete table ip filone_import
-rm -rf /run/fil-one/secrets/import-service /run/fil-one/secrets/import-service.env /etc/fil-one/import-clients
+rm -rf /run/fil-one/secrets/import-service /run/fil-one/secrets/import-service.env \
+  /run/fil-one/secrets/import-pgbouncer /run/fil-one/secrets/import-lb /etc/fil-one/import-clients
 ```
 
 ## Not yet run on a host
 
 The scripts are tested only against stubs
-(`scripts/host/tests/import-firewall.test.sh`, and the import service's cases in `lib.test.sh` and
-`reconcile.test.sh`). Not yet exercised: `deploy-import.sh` itself on a host, the `filone_import`
+(`scripts/host/tests/import-firewall.test.sh` and `deploy-import.test.sh`, and the import service's
+cases in `lib.test.sh` and `reconcile.test.sh`); CI also checks the load balancer's config with
+its pinned HAProxy and starts the pinned PgBouncer on a rendered config. Not yet exercised: `deploy-import.sh` itself on a host, the `filone_import`
 table as `nft` parses it, the drop on real translated traffic, the fixed address on the filone
 network, the image and its healthcheck under this compose file, the ledger over the VPN, reads from
 Ingot over the filone network, the password file, certificate files and site secret file as the
 service reads them, and the registry login and pull. No image has been released, so the service
-has never started on this node.
+has never started on this node. Replicas have never run anywhere: the load balancer's DNS
+discovery and health checks, PgBouncer's connection to the ledger over the VPN, the switch from
+one process and back, and a replica stopped mid-import with its import taken over by another.

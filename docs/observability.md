@@ -189,7 +189,9 @@ and prod,
 Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
 `openbao_snapshot_last_success_timestamp`, `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
-labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own and container series), and
+labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own and container series,
+`<node>/import-service-<n>` on the container series of the import service's replicas, and
+`<node>/import-service/<host name>` on their OTLP series), and
 `job`, which is `integrations/unix` for the host, `cadvisor` for containers, `caddy` for Caddy and
 `forge/piri` for Piri.
 
@@ -523,10 +525,41 @@ imports.
 [Set up the import service](runbook/set-up-import-service.md) covers its settings, deploy and
 checks.
 
+With `IMPORT_SERVICE_REPLICAS` set, the service runs as that many replicas,
+`filone-apps-import-service-<n>`, behind `filone-import-lb` with `filone-import-pgbouncer` in front
+of the ledger. The replicas share `service_name="appliance-prod-us-east-2-import-service"` and are
+told apart by `instance`, `<node>/import-service-<n>`, on their logs and container series, as the
+Piris are. The load balancer and PgBouncer ship under their own `service_name`s,
+`appliance-prod-us-east-2-import-lb` and `appliance-prod-us-east-2-import-pgbouncer`, and the
+container alert covers all three. A replica that `deploy-import.sh` found unhealthy and restarted,
+on an apps deploy or a retry, shows in the reconcile journal:
+
+```logql
+{node="prod/us-east-2", unit="filone-reconcile.service"} |= "is unhealthy; restarting it alone"
+```
+
+The load balancer logs every replica it takes out of service or back, after three missed or two
+answered health checks:
+
+```logql
+{service_name="appliance-prod-us-east-2-import-lb"} |~ "Server replicas/replica[0-9]+ is (DOWN|UP)"
+```
+
+PgBouncer logs errors only, such as a refused login or a ledger it cannot reach:
+
+```logql
+{service_name="appliance-prod-us-east-2-import-pgbouncer"} |~ "ERROR|WARNING"
+```
+
 The service also pushes its own metrics over OTLP to the node's Alloy, every minute, at the
 `OTEL_EXPORTER_OTLP_ENDPOINT` prod/us-east-2's `apps/compose.yml` sets. Compose names it
 `import-service` in the `forge` namespace, so the series arrive under `job="forge/import-service"`
 and `service_name="appliance-prod-us-east-2-import-service"`, the same `service_name` as its logs.
+With replicas, each pushes its own series, told apart by `service.instance.id`,
+`<node>/import-service/<host name>`, which arrives as `instance`, so a query of the service's
+totals sums over it, as the ones below do. A recreated replica starts new series under a new host
+name; `increase()` and `rate()` read across the change. As one process, the service's series carry
+the node name as `instance`.
 They are the stage timings the capture clients send with their imports, the service's own imports
 and read-backs, and the read guard's per-node summaries. No account id is ever a label. In
 Prometheus the dots become underscores and the converter adds the unit and `_total` suffixes:
@@ -861,10 +894,11 @@ go.
 
   Replicas are the exception. Staging's `piri-0` to `piri-2` share one `service.name` (`piri`) and
   are told apart by `service.instance.id`, and prod's `config.alloy` keeps replicas apart only for
-  Piri:
-  its `prometheus.relabel "apps"` keeps `instance` for `job="forge/piri"` alone, and its container
-  log rules map only `piri-<n>` to the shared `service_name`. A new replicated service needs those
-  rules extended to it. Staging sets `instance` to the node for every series and names logs per
+  Piri and the import service:
+  its `prometheus.relabel "apps"` keeps `instance` for `job="forge/piri"` and
+  `job="forge/import-service"` alone, and its container log and cAdvisor rules set a per-replica
+  `instance` only for `piri-<n>` and `filone-apps-import-service-<n>`. A new replicated service
+  needs those rules extended to it. Staging sets `instance` to the node for every series and names logs per
   Compose service, so replicas there would need rules of their own too.
 - **Metrics scraped on prod.** Add a scrape to `nodes/prod/us-east-2/platform/config/alloy/config.alloy`,
   routed through a `prometheus.relabel` that sets `service_name` (built as

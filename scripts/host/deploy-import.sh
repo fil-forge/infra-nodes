@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Bring the import service to what the checkout says, on a node whose apps
-# compose.yml defines it. It touches that one container and nothing else: it
-# never starts, stops or recreates a Piri, Ingot or Bucket Intelligence.
+# compose.yml defines it. It touches the import service's containers (the one
+# process, or the replicas with their load balancer and PgBouncer) and nothing
+# else: it never starts, stops or recreates a Piri, Ingot or Bucket
+# Intelligence.
 #
 # deploy-apps.sh runs it last, after the Piris and Ingot are deployed and their
 # hashes recorded. reconcile.sh runs it on its own while the retry marker is
@@ -16,10 +18,21 @@
 # the apps, which runs this.
 #
 # In order: the firewall table from the host's client list, so the published
-# port is never open without it; the service's address on the filone network;
+# port is never open without it (with replicas, then the load balancer's
+# bind, which keeps it from starting until then); the service's address on the filone network;
 # its secrets from OpenBao; its image, pulled with a registry login that lives
 # only in the secrets tmpfs for the length of the pull; then the container,
 # recreated only when something it reads changed.
+#
+# IMPORT_SERVICE_REPLICAS in node.env picks how it runs. Empty, the service is
+# one process with a fixed address that publishes the port, and no import-lb
+# or import-pgbouncer container is left. Set, the service runs as that many
+# replicas (apps/import-replicas.yml), each terminating its own mutual TLS,
+# behind import-lb, which publishes the port, with import-pgbouncer in front of
+# the ledger. That needs an image that keeps its state in the ledger, which
+# this checks before it starts anything. PgBouncer is deployed and healthy
+# first, then the replicas, then the load balancer, which takes the port the
+# single process gives up.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -32,6 +45,20 @@ take_deploy_lock
 
 SERVICE=import-service
 CONTAINER=filone-import-service
+LB=import-lb
+LB_CONTAINER=filone-import-lb
+PGBOUNCER=import-pgbouncer
+PGBOUNCER_CONTAINER=filone-import-pgbouncer
+# PgBouncer's image user and group, which compose.yml runs it as. It reads its
+# config and auth file from the tmpfs, so they are its own.
+PGBOUNCER_UID=998
+PGBOUNCER_GID=996
+PGBOUNCER_SECRETS="$FILONE_SECRETS_DIR/import-pgbouncer"
+# An empty directory the load balancer binds with create_host_path: false. A
+# reboot empties the tmpfs, so dockerd cannot start the load balancer at boot,
+# and with it publish the port, until this script has loaded the firewall table
+# and created the directory again.
+LB_GATE="$FILONE_SECRETS_DIR/import-lb"
 # The image's user, which compose.yml runs it as. Its files on the tmpfs are
 # owned by it, since it cannot read root's.
 SERVICE_UID=10001
@@ -59,10 +86,30 @@ if [ -n "$unset_settings" ]; then
   echo "  not configured, so not started. Still a placeholder:"
   while read -r name; do echo "    $name"; done <<<"$unset_settings"
   echo "  docs/runbook/set-up-import-service.md says where each comes from."
+  import_service_remove "$LB_CONTAINER"
+  import_service_remove "$PGBOUNCER_CONTAINER"
   import_service_remove "$CONTAINER"
+  import_service_remove_replicas
+  rm -rf "$PGBOUNCER_SECRETS" "$LB_GATE"
   rm -f "$import_retry"
   exit 0
 fi
+
+replicas="$(import_service_replicas "${IMPORT_SERVICE_REPLICAS:-}")" ||
+  die "IMPORT_SERVICE_REPLICAS in nodes/$FILONE_NODE/node.env is '${IMPORT_SERVICE_REPLICAS:-}'; leave
+       it empty for one process, or set a number from 2 to 16."
+
+# The service with the file that turns it into replicas, when there are any.
+# Every compose call below goes through this, so the hash, the image check and
+# the health wait see the definition that runs.
+compose_import() {
+  if [ -n "$replicas" ]; then
+    compose_apps -f "$FILONE_NODE_DIR/apps/compose.yml" \
+      -f "$FILONE_NODE_DIR/apps/import-replicas.yml" "$@"
+  else
+    compose_apps "$@"
+  fi
+}
 
 # Written first and removed only once the service passes its health wait, so
 # any failure on the way, a die included, leaves it for the next pass.
@@ -85,10 +132,18 @@ bao_is_unsealed || die "OpenBao is sealed; run deploy-platform.sh first"
 [ -f "$FILONE_SECRETS_DIR/apps.env" ] ||
   die "$FILONE_SECRETS_DIR/apps.env is missing; run deploy-apps.sh"
 
+pinned() { [[ "$1" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; }
 IMPORT_SERVICE_IMAGE="$(import_service_image)"
-[[ "$IMPORT_SERVICE_IMAGE" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] ||
+pinned "$IMPORT_SERVICE_IMAGE" ||
   die "IMPORT_SERVICE_IMAGE in nodes/$FILONE_NODE/apps/versions.env is not pinned as
        <image>:<tag>@sha256:<digest>."
+if [ -n "$replicas" ]; then
+  for pin in IMPORT_LB_IMAGE IMPORT_PGBOUNCER_IMAGE; do
+    pinned "$(apps_pin "$pin")" ||
+      die "$pin in nodes/$FILONE_NODE/apps/versions.env is not pinned as
+       <image>:<tag>@sha256:<digest>."
+  done
+fi
 [[ "$IMPORT_SERVICE_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$IMPORT_SERVICE_PORT" -le 65535 ] ||
   die "IMPORT_SERVICE_PORT in nodes/$FILONE_NODE/node.env is '$IMPORT_SERVICE_PORT', not a port."
 import_recovery_key_is_hex "$IMPORT_SERVICE_RECOVERY_PUBLIC_KEY" ||
@@ -99,6 +154,9 @@ import_recovery_key_is_hex "$IMPORT_SERVICE_RECOVERY_PUBLIC_KEY" ||
 
 echo "[1/5] Firewall"
 "$SCRIPT_DIR/import-firewall.sh"
+if [ -n "$replicas" ]; then
+  install -d -m 0555 "$LB_GATE" || die "could not create $LB_GATE"
+fi
 
 # --- 2. Address -------------------------------------------------------------
 
@@ -107,20 +165,25 @@ echo "[1/5] Firewall"
 # Derived here rather than committed. A container that already holds it stops
 # the deploy rather than sharing it.
 echo "[2/5] Address on the filone network"
-subnet="$(docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' filone)" ||
-  die "could not read the subnet of the filone network"
-IMPORT_SERVICE_CONTAINER_ADDRESS="$(import_service_address "$subnet")" ||
-  die "could not derive the service's address from the filone network's $subnet"
-holders="$(docker network inspect \
-  -f '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}' filone)" ||
-  die "could not list the containers on the filone network"
-holder="$(awk -v address="$IMPORT_SERVICE_CONTAINER_ADDRESS" -v self="$CONTAINER" \
-  '{ split($2, a, "/") } a[1] == address && $1 != self { print $1 }' <<<"$holders")"
-[ -z "$holder" ] ||
-  die "$holder holds $IMPORT_SERVICE_CONTAINER_ADDRESS on the filone network, the address the
+if [ -n "$replicas" ]; then
+  # Each replica listens on the address its own host name resolves to.
+  echo "  none fixed: $replicas replicas"
+else
+  subnet="$(docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' filone)" ||
+    die "could not read the subnet of the filone network"
+  IMPORT_SERVICE_CONTAINER_ADDRESS="$(import_service_address "$subnet")" ||
+    die "could not derive the service's address from the filone network's $subnet"
+  holders="$(docker network inspect \
+    -f '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}' filone)" ||
+    die "could not list the containers on the filone network"
+  holder="$(awk -v address="$IMPORT_SERVICE_CONTAINER_ADDRESS" -v self="$CONTAINER" \
+    '{ split($2, a, "/") } a[1] == address && $1 != self { print $1 }' <<<"$holders")"
+  [ -z "$holder" ] ||
+    die "$holder holds $IMPORT_SERVICE_CONTAINER_ADDRESS on the filone network, the address the
        import service listens on. Recreate $holder so Docker gives it another."
-export IMPORT_SERVICE_CONTAINER_ADDRESS
-echo "  $IMPORT_SERVICE_CONTAINER_ADDRESS"
+  export IMPORT_SERVICE_CONTAINER_ADDRESS
+  echo "  $IMPORT_SERVICE_CONTAINER_ADDRESS"
+fi
 
 # --- 3. Render --------------------------------------------------------------
 
@@ -193,6 +256,36 @@ if ledger_dsn_has_password "$IMPORT_SERVICE_LEDGER_DSN"; then
   die "OpenBao's $FILONE_BAO_MOUNT/$BAO_PATH#ledger_dsn carries a password. Store the DSN
        without it; the password goes in #ledger_password."
 fi
+
+# With replicas, PgBouncer holds the connection to the ledger: its database
+# line, timeouts and keepalives come from the DSN, its pool from the replica
+# count, and its auth file from the same password the replicas' password file
+# carries, which they send it over SCRAM. The replicas get a DSN that names
+# PgBouncer instead. Each changed file forgets PgBouncer's recorded hash, as
+# the service's do.
+pgbouncer_rendered=0
+if [ -n "$replicas" ]; then
+  import_ledger_fields_export "$FILONE_BAO_MOUNT/$BAO_PATH#ledger_dsn" "$IMPORT_SERVICE_LEDGER_DSN"
+  import_pgbouncer_pool_export "$replicas"
+  install -d -m 0500 -o "$PGBOUNCER_UID" -g "$PGBOUNCER_GID" "$PGBOUNCER_SECRETS"
+  render_pgbouncer() { mark pgbouncer_rendered forget_hash_on_change "apps-$PGBOUNCER" "$@"; }
+  render_pgbouncer render_template \
+    "$FILONE_NODE_DIR/apps/templates/import-pgbouncer.ini.tpl" "$PGBOUNCER_SECRETS/pgbouncer.ini"
+  ledger_password="$(bao_get "$BAO_PATH" ledger_password)"
+  auth_line="$(import_pgbouncer_auth_line "$LEDGER_USER" "$ledger_password")"
+  render_pgbouncer write_secret_file "$PGBOUNCER_SECRETS/userlist.txt" "$auth_line
+"
+  unset ledger_password auth_line
+  chown "$PGBOUNCER_UID:$PGBOUNCER_GID" "$PGBOUNCER_SECRETS"/* ||
+    die "could not give $PGBOUNCER_SECRETS to PgBouncer's user"
+  IMPORT_SERVICE_LEDGER_DSN="host=$PGBOUNCER port=6432 dbname=$LEDGER_DBNAME user=$LEDGER_USER"
+  IMPORT_SERVICE_LEDGER_DSN+=" sslmode=disable connect_timeout=$LEDGER_CONNECT_TIMEOUT"
+  IMPORT_SERVICE_LEDGER_DSN+="${LEDGER_APPLICATION_NAME:+ application_name=$LEDGER_APPLICATION_NAME}"
+  unset IMPORT_PGBOUNCER_POOL IMPORT_PGBOUNCER_CLIENTS LEDGER_HOST LEDGER_PORT \
+    LEDGER_DBNAME LEDGER_USER LEDGER_CONNECT_TIMEOUT LEDGER_APPLICATION_NAME \
+    LEDGER_CONNECT_QUERY LEDGER_TCP_KEEPALIVE LEDGER_TCP_KEEPIDLE LEDGER_TCP_KEEPINTVL \
+    LEDGER_TCP_KEEPCNT
+fi
 export IMPORT_SERVICE_LEDGER_DSN IMPORT_SERVICE_S3_ACCESS_KEY_ID
 render render_template \
   "$FILONE_NODE_DIR/apps/templates/import-service.env.tpl" \
@@ -225,6 +318,19 @@ else
   echo "  pulled"
 fi
 
+if [ -n "$replicas" ]; then
+  # An image from before the ledger held the imports keeps them in process
+  # memory, so replicas of it would answer for each other wrongly. Read from
+  # the image's label, with nothing run.
+  import_image_is_stateless "$IMPORT_SERVICE_IMAGE" ||
+    die "IMPORT_SERVICE_REPLICAS is set in nodes/$FILONE_NODE/node.env, but $IMPORT_SERVICE_IMAGE
+       keeps its imports in process memory: it has no io.fil-one.import-service.stateless=5
+       label. Pin an image that has, or leave IMPORT_SERVICE_REPLICAS empty."
+  # Both are public images.
+  compose_import pull --quiet --policy missing "$PGBOUNCER" "$LB"
+  echo "  the load balancer's and PgBouncer's images are present"
+fi
+
 # --- 5. Deploy --------------------------------------------------------------
 
 # Same change detection as deploy-rag.sh's: --no-recreate alone would never
@@ -232,35 +338,60 @@ fi
 echo "[5/5] The service"
 
 # As deploy-rag.sh's: start a service whose image and definition match what
-# was recorded, and recreate one that went unhealthy after it was.
-start_unchanged() {
-  local id state=""
-  id="$(compose_apps ps -aq "$SERVICE")" || die "could not list $SERVICE's container"
-  if [ -n "$id" ]; then
-    state="$(docker inspect --type container \
-      -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" ||
-      die "could not inspect $SERVICE's container"
-  fi
-  if [[ "$state" == *" unhealthy" ]]; then
-    echo "  nothing changed, but it is ${state% unhealthy} and unhealthy; recreating it"
-    compose_apps up -d --force-recreate --no-deps "$SERVICE"
+# was recorded, and bring back a container that went unhealthy after it was.
+# One process is recreated, as always. A replica is restarted on its own, by
+# restart_unhealthy, which reconcile.sh also runs on every pass; the up after
+# it restores the replica count.
+start_unchanged() { # start_unchanged <service>
+  local service="$1" ids unhealthy
+  ids="$(compose_import ps -aq "$service")" || die "could not list $service's containers"
+  # shellcheck disable=SC2086 # one id per word
+  unhealthy="$(unhealthy_containers $ids)" || die "could not inspect $service's containers"
+  if [ -z "$unhealthy" ]; then
+    echo "  $service: nothing changed"
+  elif [ -z "$replicas" ]; then
+    echo "  $service: nothing changed, but it is unhealthy; recreating it"
+    compose_import up -d --force-recreate --no-deps "$service"
+    return
   else
-    echo "  nothing changed"
-    compose_apps up -d --no-recreate --no-deps "$SERVICE"
+    # shellcheck disable=SC2086 # one id per word
+    restart_unhealthy "$service" $unhealthy || die "could not restart $service's unhealthy container"
   fi
+  compose_import up -d --no-recreate --no-deps "$service"
 }
 
-changed="$rendered"
-mark changed image_differs compose_apps "$SERVICE"
-config_hash="$(compose_config_hash compose_apps "$SERVICE")"
-mark changed config_changed "$hash_name" "$config_hash"
-if [ "$changed" -eq 1 ]; then
-  compose_apps up -d --force-recreate --no-deps "$SERVICE"
+# Deploy one service, recreated when <changed> is 1 or its image or
+# definition differs from what was recorded under <hash name>, and wait for it.
+deploy_one() { # deploy_one <service> <hash name> <changed>
+  local service="$1" name="$2" changed="$3" hash
+  mark changed image_differs compose_import "$service"
+  hash="$(compose_config_hash compose_import "$service")"
+  mark changed config_changed "$name" "$hash"
+  if [ "$changed" -eq 1 ]; then
+    compose_import up -d --force-recreate --no-deps "$service"
+  else
+    start_unchanged "$service"
+  fi
+  wait_healthy compose_import 180 "$service"
+  config_hash_record "$name" "$hash"
+}
+
+if [ -n "$replicas" ]; then
+  # One at a time, each healthy before the next: replicas that start before
+  # PgBouncer listens fail their start check, and the load balancer can only
+  # take the port once the single process, recreated as replicas, gives it up.
+  echo "  $replicas replicas behind $LB, with $PGBOUNCER in front of the ledger"
+  deploy_one "$PGBOUNCER" "apps-$PGBOUNCER" "$pgbouncer_rendered"
+  deploy_one "$SERVICE" "$hash_name" "$rendered"
+  deploy_one "$LB" "apps-$LB" 0
 else
-  start_unchanged
+  # The load balancer, when replicas ran before, holds the port.
+  import_service_remove "$LB_CONTAINER"
+  import_service_remove "$PGBOUNCER_CONTAINER"
+  rm -rf "$PGBOUNCER_SECRETS" "$LB_GATE"
+  rm -f "$FILONE_STATE_DIR/apps-$LB.sha256" "$FILONE_STATE_DIR/apps-$PGBOUNCER.sha256"
+  deploy_one "$SERVICE" "$hash_name" "$rendered"
 fi
-wait_healthy compose_apps 180 "$SERVICE"
-config_hash_record "$hash_name" "$config_hash"
 
 rm -f "$import_retry"
 echo "=== import service deploy complete ==="
