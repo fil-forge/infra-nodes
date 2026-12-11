@@ -91,9 +91,10 @@ piri_wallets_report "${piris[@]}" || true
 cat <<INFO
 
 Each Piri registers itself in the provider registry on its first start, and that
-transaction sends 5 FIL from its wallet. Send at least 6 to each, so the 5 and
-the gas both fit; an unfunded wallet makes its Piri crash-loop on "wallet
-balance is too low". On Calibration these are tFIL from a faucet.
+transaction sends 5 FIL from its wallet. Send at least 6 to each Piri that is
+not registered yet, so the 5 and the gas both fit; an unfunded wallet makes its
+Piri crash-loop on "wallet balance is too low". On Calibration these are tFIL
+from a faucet.
 
 Keep each owner wallet funded after registration. Piri sends every PDP
 transaction from it, from creating the proof set (a 0.1 FIL fee) to the proofs,

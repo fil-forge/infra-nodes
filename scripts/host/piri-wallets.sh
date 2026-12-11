@@ -3,15 +3,16 @@
 # is registered in the provider registry, its balance, and how much to send it.
 #
 # Read-only. It reads each address from OpenBao, never a wallet's key, asks the
-# chain, and sends nothing. Funding a wallet is a transfer from a wallet of your
-# own, or on Calibration from a faucet; the addresses that need it are listed
-# last, one per line.
+# chain, and sends nothing. The addresses that need funds are listed last, one
+# per line: on Calibration, request tFIL for each from the faucet it names.
 #
 # Run it before onboarding, which onboarding-request.sh does, and whenever a
 # Piri stops adding pieces or proving: every PDP transaction a Piri sends is
 # paid from its owner wallet, and nothing pages when one runs low.
 #
-# Env (lib.sh's piri_wallets_report says what each is for):
+# Env (lib.sh's piri_wallets_report says what each is for). sudo drops the
+# caller's environment, so pass them after it:
+# `sudo PIRI_WALLET_LOW=3 scripts/host/piri-wallets.sh`.
 #   PIRI_WALLET_RPC_URL   JSON-RPC endpoint; default Glif's public one for CHAIN_ID
 #   PIRI_WALLET_REGISTER  FIL an unregistered Piri needs (default 6)
 #   PIRI_WALLET_LOW       FIL under which a registered Piri's wallet is low (default 1)
