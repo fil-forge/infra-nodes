@@ -218,7 +218,11 @@ services:
       # uses. Without the right one, cAdvisor reports only the root cgroup and
       # no container_* series carries a service_name.
       - /var/lib/docker:/var/lib/docker:ro
-      - /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro
+      # The directory, so the socket is looked up by name on every dial. A
+      # mount of the socket file pins the file that existed when Alloy
+      # started; containerd makes a new one when it restarts, and every
+      # container created after that goes unreported until Alloy restarts.
+      - /run/containerd:/run/containerd:ro
     # The host's cgroup namespace, so /sys/fs/cgroup holds every container's
     # cgroup. In Docker's default private namespace it holds Alloy's alone.
     cgroup: host
