@@ -1087,8 +1087,8 @@ sudo scripts/host/piri-wallets.sh
 It prints each Piri's wallet address, whether the Piri is registered, the balance and what to
 send, and sends nothing itself. A Piri that is not registered needs 6; a registered one under 1 is
 reported low, with what brings it to 2. Under "To fund" it lists the addresses that need tFIL, one
-per line; when there is no "To fund", every wallet holds enough and there is nothing to do.
-Otherwise claim tFIL for each from ChainSafe's Calibration faucet:
+per line. When it says "Every wallet holds enough: nothing to fund", there is nothing to do.
+Otherwise claim tFIL for each address from ChainSafe's Calibration faucet:
 
 1. Open <https://forest-explorer.chainsafe.dev/faucet/calibnet>.
 2. Paste one address into the box and click **Claim tFIL**. No account or wallet is needed: the
