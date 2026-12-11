@@ -268,10 +268,15 @@ cAdvisor needs three things from `compose.yml` that the rest of Alloy does not:
 
 - **`cgroup: host`** gives the container the host's cgroup namespace. In Docker's default private
   namespace, `/sys/fs/cgroup` holds Alloy's own cgroup alone, and cAdvisor sees no other container.
-- **`/var/lib/docker` and `/run/containerd/containerd.sock`**, read-only, let cAdvisor find each
+- **`/var/lib/docker` and `/run/containerd`**, read-only, let cAdvisor find each
   container's writable layer, which it does before it reports a container at all. Docker's overlay2
-  driver keeps that under `/var/lib/docker`; the containerd image store answers over the socket.
-  With neither, the only `container_*` series left is the root cgroup, which the relabel drops.
+  driver keeps that under `/var/lib/docker`; the containerd image store answers over
+  `/run/containerd/containerd.sock`. With neither, the only `container_*` series left is the root
+  cgroup, which the relabel drops. The mount is the directory because containerd creates a new
+  socket file each time it restarts. A mount of the file keeps the old one, cAdvisor's dials are
+  refused, and it stops recognising new containers while it goes on reporting the ones it already
+  knew. The next deploy then fires "Appliance container is not running" for a container that is
+  running, and Alloy logs `unable to create containerd client` once a minute.
 - **`/dev/kmsg` and `CAP_SYSLOG`** let cAdvisor read OOM kills from the kernel log. Ubuntu sets
   `kernel.dmesg_restrict`, so the device alone is not enough. Without them Alloy logs
   `Could not configure a source for OOM detection` and `container_oom_events_total` stays at 0.
