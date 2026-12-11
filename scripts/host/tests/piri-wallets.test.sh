@@ -196,6 +196,14 @@ run_script() { # run_script <script> [env assignment...]
     bash "$SRC/$script" >"$CASE/output" 2>&1 || status=$?
 }
 
+run_with_args() { # run_with_args <script> [argument...]
+  local script="$1"
+  shift
+  status=0
+  env PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" \
+    bash "$SRC/$script" "$@" >"$CASE/output" 2>&1 || status=$?
+}
+
 succeeded() { [ "$status" -eq 0 ]; }
 failed() { [ "$status" -ne 0 ]; }
 said() { grep -qF -- "$1" "$CASE/output"; }
@@ -224,7 +232,7 @@ read_only() {
   local allowed
   allowed="^docker compose --project-directory [^ ]+ -p filone-apps config --no-interpolate --services\$"
   allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 filone-openbao bao status\$"
-  allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 -e BAO_TOKEN filone-openbao bao kv get -mount=filone -field=(owner_wallet_address|did|sprue_proof|hilt_proof) [a-z0-9-]+\$"
+  allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 -e BAO_TOKEN filone-openbao bao kv get -mount=filone -field=(owner_wallet_address|did|sprue_proof) [a-z0-9-]+\$"
   allowed+="|^cast call $REGISTRY (isRegisteredProvider\\(address\\)\\(bool\\)|addressToProviderId\\(address\\)\\(uint256\\)) $hex $chain\$"
   allowed+="|^cast balance --ether $hex $chain\$"
   [ "$(grep -cvE -- "$allowed" "$STUB_STATE/calls")" -eq 0 ]
@@ -478,7 +486,10 @@ check "prints the commands that write the proofs before the make commands" proof
 check "and pasted into bash, they write each proof exactly" proofs_written_by bash
 check "and into a POSIX sh" proofs_written_by sh
 check "joins the make runs so each prompt waits for its answer" makes_joined
-check "asks central to check the Ingot DID" said "  did:web:ingot.test-1.example.org; if one is not, stop: nodes/$NODE/node.env's INGOT_DID is wrong;"
+check "asks central to check the Ingot DID" said_line_order \
+  "^  did:web:ingot\.test-1\.example\.org\$" "^  If one is not, stop and tell you: nodes/$NODE/node\.env's\$"
+check "the block starts by removing a leftover ingot-proof.txt" said_line_order \
+  "^    rm -f ingot-proof\.txt\$" "^    printf "
 check "before the block, so it is not sent as part of it" said_line_order "Ingot DID the output shows" "^    printf "
 check "and nothing but a blank line follows the block" block_ends_at_step_2
 check "ends by starting the apps" said "    sudo scripts/host/provision-apps.sh"
@@ -500,6 +511,31 @@ check "and to store it, since central may have issued a new one" said "    sudo 
 check "never says there is nothing to store" not_said "nothing to store"
 check "says the wallets need nothing" said "Every wallet holds enough: nothing to fund."
 check "still ends by starting the apps" said "    sudo scripts/host/provision-apps.sh"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh for one Piri"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "EH4sIAAAAAAA/+$service/AbC_d-e=="
+done
+chain_wallet "$WALLET0" true 12 5
+chain_wallet "$WALLET1" false 0 0
+run_with_args onboarding-request.sh piri-1
+check "exits zero" succeeded
+check "writes only piri-1's delegation" said_line "^    printf '%s' '[^']*' >piri-1-proof\.txt$"
+check "and not piri-0's" not_said "piri-0-proof.txt"
+check "onboards only piri-1" said "PIRI_PROOF=piri-1-proof.txt"
+check "in one run, joined to nothing" said_line '^      ONBOARD_ARGS="--proof-out ingot-proof\.txt"$'
+check "and nothing but a blank line follows the block" block_ends_at_step_2
+check "still reports every wallet" said_line "^  piri-0 .* +ok$"
+check "and lists piri-1's to fund" said "    $WALLET1"
+run_with_args onboarding-request.sh piri-7
+check "a name that is not a Piri of the node fails" failed
+check "and names the node's Piris" said "piri-7 is not a Piri of this node; its Piris are: piri-0 piri-1"
+check "and prints no commands" not_said "printf '%s'"
+run_with_args onboarding-request.sh ingot
+check "so does a service that is not a Piri" said "ingot is not a Piri of this node"
 show_output_on_failure "$before"
 
 before=$failures

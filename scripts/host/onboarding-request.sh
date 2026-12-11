@@ -30,6 +30,15 @@
 # Runs after keygen.sh, which creates the identities printed here, and before
 # provision-apps.sh: each Piri's first `piri init` asks the delegator for
 # approval and gets a 403 for a DID that is not on its allow list.
+#
+# Usage:
+#   scripts/host/onboarding-request.sh [piri-<n>...]
+#
+# With Piri names, the block onboards only those, as when adding a Piri to a
+# running node. Central's run rewrites the sprue weights of the Piri it names,
+# so rerunning one already onboarded would undo any weights tuned since; and
+# central sends hilt the region's whole node set from its own records, so the
+# new Piri's run alone adds it.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -42,6 +51,13 @@ bao_is_unsealed || die "OpenBao is sealed; run provision-platform.sh first"
 piri_services="$(piri_services)"
 # shellcheck disable=SC2206 # one service name per word
 piris=($piri_services)
+
+onboard=("$@")
+for service in "${onboard[@]}"; do
+  [[ " ${piris[*]} " == *" $service "* ]] ||
+    die "$service is not a Piri of this node; its Piris are: ${piris[*]}"
+done
+[ "${#onboard[@]}" -gt 0 ] || onboard=("${piris[@]}")
 
 # Checked here rather than left to the bao_get calls below, which sit inside the
 # command substitutions of a heredoc: a die in there kills only that subshell
@@ -62,27 +78,30 @@ done
 echo "=== onboarding request ($FILONE_NODE) ==="
 echo
 cat <<INFO
-Step 1: send the indented block below to whoever runs infra-central. Ask them
-to paste it into a shell in their infra-central checkout, then:
+Step 1: send the indented block below to whoever runs infra-central. If you
+changed INGOT_DID, first ask them to run make retire-region, as "When the
+Ingot DID changes too" in docs/RUNBOOK.md says. Ask them to paste the block
+into a shell in their infra-central checkout, then:
 - before typing onboard, check that every Ingot DID the output shows is
-  $INGOT_DID; if one is not, stop: nodes/$FILONE_NODE/node.env's INGOT_DID is wrong;
+  $INGOT_DID
+  If one is not, stop and tell you: nodes/$FILONE_NODE/node.env's
+  INGOT_DID is wrong.
 - type onboard at each prompt;
 - send back the ingot-proof.txt it writes.
-If you changed INGOT_DID, they run make retire-region first, as "When the
-Ingot DID changes too" in docs/RUNBOOK.md says.
 
 INFO
 
 # printf '%s' writes the delegation exactly, with no trailing newline, which is
 # what onboard-appliance.sh reads. The same line works in bash, zsh and fish.
-for service in "${piris[@]}"; do
+echo "    rm -f ingot-proof.txt"
+for service in "${onboard[@]}"; do
   echo "    printf '%s' '$(bao_get "$service" sprue_proof)' >$service-proof.txt"
 done
 # The runs are one command joined by &&, so the shell has read all of it before
 # the first run prompts. A prompt would otherwise take the next pasted line as
 # its answer. It also stops at the first run that fails or is not confirmed.
-last="${piris[${#piris[@]} - 1]}"
-for service in "${piris[@]}"; do
+last="${onboard[${#onboard[@]} - 1]}"
+for service in "${onboard[@]}"; do
   join=" &&"
   [ "$service" != "$last" ] || join=""
   cat <<INFO
