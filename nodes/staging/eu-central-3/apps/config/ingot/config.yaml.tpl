@@ -49,3 +49,9 @@ regionkey:
     key: "${FILONE_REGIONKEY_NAME}"
 tenantkey:
   plc_directory_url: "${PLC_DIRECTORY_URL}"
+# Lets a tenant whose data arrives already encrypted set a bucket's default
+# encryption to "none", so Ingot stores its objects as received, with no
+# envelope. Ingot consults it only when PutBucketEncryption asks for "none";
+# a bucket keeps the setting it was given.
+encryption:
+  allow_none: true
