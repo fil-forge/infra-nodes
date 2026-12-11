@@ -36,7 +36,7 @@ check-tofu:
 .PHONY: check-shell
 check-shell:
 	shellcheck -x -P SCRIPTDIR scripts/host/*.sh $(SCRIPT_TESTS)
-	find nodes -name entrypoint.sh -exec shellcheck {} +
+	find nodes -name '*.sh' -exec shellcheck {} +
 	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh
 
 # Every *.test.sh in the repository, at any depth, committed or new. Listed

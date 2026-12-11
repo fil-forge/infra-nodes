@@ -11,7 +11,9 @@
 # versions and locks each one in compliance mode, so a put to a key that already
 # exists adds a version and leaves the earlier one in place. Central sets how
 # long a snapshot is kept, as appliance_backups.retention_days in the stage's
-# platform config: 35 days on staging, after which the bucket expires it.
+# platform config: 35 days on prod and 7 on staging, as
+# fil-forge/infra-central#588 sets it, after which the bucket expires it. A
+# staging snapshot taken before that change applied keeps its 35-day lock.
 #
 # Runs from filone-openbao-snapshot.timer once a day, and from
 # request_openbao_snapshot after anything writes to OpenBao. Run it by hand, as
