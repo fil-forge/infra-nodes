@@ -1207,14 +1207,17 @@ piri_did() {
 #
 # The chain is read through PIRI_WALLET_RPC_URL, or else through Glif's public
 # endpoint for CHAIN_ID. LOTUS_RPC_URL is not used: Chain.Love wants the token
-# that only the Piris are given.
+# that only the Piris are given. Each read waits at most 15 seconds, and once
+# one fails the rest are skipped, so an endpoint that does not answer holds up
+# onboarding-request.sh for seconds rather than minutes.
 #
-# Never dies, so a caller that prints more after it carries on. Returns 1 when
-# it could not read some wallet, having still printed every address it has.
+# Never dies, so a caller that prints more after it carries on, and prints
+# every address it has whatever else fails. Returns 1 when it could not report
+# on some wallet.
 piri_wallets_report() {
   local rpc="${PIRI_WALLET_RPC_URL:-}" unit register="${PIRI_WALLET_REGISTER:-6}"
   local low="${PIRI_WALLET_LOW:-1}" top_up="${PIRI_WALLET_TOP_UP:-2}"
-  local service address registered id balance state status=0 needy=()
+  local service address registered id balance amount state reason="" status=0 needy=()
 
   case "${CHAIN_ID:-}" in
   314159)
@@ -1228,26 +1231,21 @@ piri_wallets_report() {
   *) unit=FIL ;;
   esac
 
-  local amount
   for amount in "$register" "$low" "$top_up"; do
-    [[ "$amount" =~ ^[0-9]+(\.[0-9]+)?$ ]] || {
-      echo "  PIRI_WALLET_REGISTER, PIRI_WALLET_LOW and PIRI_WALLET_TOP_UP must be amounts in FIL; got '$amount'"
-      return 1
-    }
+    [[ "$amount" =~ ^[0-9]+(\.[0-9]+)?$ ]] && continue
+    reason="PIRI_WALLET_REGISTER, PIRI_WALLET_LOW and PIRI_WALLET_TOP_UP must be amounts in FIL;"
+    reason+=" got '$amount'"
   done
-  [ -z "$(piri_wallet_shortfall "$top_up" "$low" "$low")" ] || {
-    echo "  PIRI_WALLET_TOP_UP ($top_up) is under PIRI_WALLET_LOW ($low)"
-    return 1
-  }
-
-  local reason=""
-  if [ -z "$rpc" ]; then
+  if [ -z "$reason" ] && [ -n "$(piri_wallet_shortfall "$top_up" "$low" "$low")" ]; then
+    reason="PIRI_WALLET_TOP_UP ($top_up) is under PIRI_WALLET_LOW ($low)"
+  elif [ -z "$reason" ] && [ -z "$rpc" ]; then
     reason="no JSON-RPC endpoint is known for chain ${CHAIN_ID:-<unset>}; set PIRI_WALLET_RPC_URL"
-  elif [ -z "${SERVICE_PROVIDER_REGISTRY_ADDRESS:-}" ]; then
+  elif [ -z "$reason" ] && [ -z "${SERVICE_PROVIDER_REGISTRY_ADDRESS:-}" ]; then
     reason="nodes/$FILONE_NODE/node.env has no SERVICE_PROVIDER_REGISTRY_ADDRESS"
-  elif ! command -v cast >/dev/null; then
+  elif [ -z "$reason" ] && ! command -v cast >/dev/null; then
     reason="cast is not on PATH; run scripts/host/install-tools.sh"
   fi
+  local chain=(--rpc-url "$rpc" --rpc-timeout 15)
 
   for service in "$@"; do
     address="$(bao_get "$service" owner_wallet_address 2>/dev/null)" || address=""
@@ -1262,25 +1260,24 @@ piri_wallets_report() {
       continue
     fi
 
-    registered="$(cast call "$SERVICE_PROVIDER_REGISTRY_ADDRESS" \
-      'isRegisteredProvider(address)(bool)' "$address" --rpc-url "$rpc" 2>/dev/null)" ||
-      registered=""
-    balance="$(cast balance --ether "$address" --rpc-url "$rpc" 2>/dev/null)" || balance=""
-    id=""
-    if [ "$registered" = true ]; then
-      id="$(cast call "$SERVICE_PROVIDER_REGISTRY_ADDRESS" \
-        'addressToProviderId(address)(uint256)' "$address" --rpc-url "$rpc" 2>/dev/null)" || id=""
-      id="${id%% *}"
-    fi
-    if [[ ! "$registered" =~ ^(true|false)$ ]] || [[ ! "$balance" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    if ! registered="$(cast call "$SERVICE_PROVIDER_REGISTRY_ADDRESS" \
+      'isRegisteredProvider(address)(bool)' "$address" "${chain[@]}" 2>/dev/null)" ||
+      [[ ! "$registered" =~ ^(true|false)$ ]] ||
+      ! balance="$(cast balance --ether "$address" "${chain[@]}" 2>/dev/null)" ||
+      [[ ! "$balance" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
       printf '  %-8s %s  could not read its registration or balance\n' "$service" "$address"
+      reason="$rpc did not answer as expected; run scripts/host/piri-wallets.sh again"
       status=1
       continue
     fi
 
-    # awk for the decimals, which bash's arithmetic does not do. The amount to
-    # send is rounded up to the cent, and empty when the wallet holds enough.
+    # The amount to send is rounded up to the cent, and empty when the wallet
+    # holds enough.
     if [ "$registered" = true ]; then
+      id="$(cast call "$SERVICE_PROVIDER_REGISTRY_ADDRESS" \
+        'addressToProviderId(address)(uint256)' "$address" "${chain[@]}" 2>/dev/null)" || id=""
+      # cast follows a large number with its scientific form: `12345 [1.234e4]`.
+      id="${id%% *}"
       amount="$(piri_wallet_shortfall "$balance" "$low" "$top_up")"
       state="${amount:+low: send $amount $unit}"
       state="${state:-ok}"
@@ -1292,14 +1289,12 @@ piri_wallets_report() {
       registered="not registered"
     fi
     [ -z "$amount" ] || needy+=("$address")
-    balance="$(awk -v b="$balance" 'BEGIN { printf "%.4f", b }')"
-    printf '  %-8s %s  %-14s %10s %s  %s\n' "$service" "$address" "$registered" "$balance" "$unit" "$state"
+    printf '  %-8s %s  %-14s %10s %s  %s\n' "$service" "$address" "$registered" \
+      "$(piri_wallet_balance "$balance")" "$unit" "$state"
   done
 
   if [ -n "$reason" ]; then
-    printf '\n  Could not read the chain: %s.\n' "$reason"
-  elif [ "$status" -ne 0 ]; then
-    printf '\n  Some wallets could not be read through %s; run scripts/host/piri-wallets.sh again.\n' "$rpc"
+    printf '\n  Could not check the wallets: %s.\n' "$reason"
   fi
   if [ "${#needy[@]}" -gt 0 ]; then
     printf '\n  To fund, one address per line:\n\n'
@@ -1313,12 +1308,23 @@ piri_wallets_report() {
 
 # piri_wallet_shortfall <balance> <threshold> <target>: nothing when the balance
 # is at least the threshold, else what brings it to the target, rounded up to
-# the cent. All three in FIL, as decimals.
+# the cent. All three in FIL, as decimals. awk, because bash's arithmetic has no
+# decimals; the tolerance keeps a float's error from adding a cent, as
+# (2 - 0.9) * 100 = 110.00000000000001 would.
 piri_wallet_shortfall() {
   awk -v b="$1" -v min="$2" -v to="$3" 'BEGIN {
     if (b + 0 >= min + 0) exit
-    x = (to - b) * 100; n = int(x); if (n < x) n++
+    x = (to - b) * 100; n = int(x); if (x - n > 1e-6) n++
     printf "%.2f", n / 100 }'
+}
+
+# piri_wallet_balance <balance>: the balance cast prints, cut to four decimals
+# rather than rounded, so a wallet just under a threshold never shows as on it.
+piri_wallet_balance() {
+  local whole="${1%%.*}" fraction=""
+  case "$1" in *.*) fraction="${1#*.}" ;; esac
+  fraction="${fraction}0000"
+  printf '%s.%s' "$whole" "${fraction:0:4}"
 }
 
 # The host directory a Piri service mounts at /data/piri, read from compose.yml

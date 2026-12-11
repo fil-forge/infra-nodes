@@ -1083,11 +1083,14 @@ and so does this, at any time:
 sudo scripts/host/piri-wallets.sh
 ```
 
-It reads each Piri's address from OpenBao and asks the chain, through Glif's public endpoint, for
-the Piri's registration and its wallet's balance. A Piri that is not registered needs 6; a
-registered one under 1 is reported low, with what brings it to 2. It lists the addresses to fund
-last, one per line, and sends nothing. `PIRI_WALLET_RPC_URL`, `PIRI_WALLET_REGISTER`,
-`PIRI_WALLET_LOW` and `PIRI_WALLET_TOP_UP` change the endpoint and the amounts.
+It prints each Piri's wallet address, whether the Piri is registered, the balance and what to
+send, and sends nothing itself. A Piri that is not registered needs 6; a registered one under 1 is
+reported low, with what brings it to 2. Under "To fund" it lists the addresses that need tFIL, one
+per line: request tFIL for each at the faucet it names, then run it again to see them funded.
+
+It asks the chain through Glif's public endpoint. `PIRI_WALLET_RPC_URL`, `PIRI_WALLET_REGISTER`,
+`PIRI_WALLET_LOW` and `PIRI_WALLET_TOP_UP` change the endpoint and the amounts. sudo drops the
+caller's environment, so put them after it: `sudo PIRI_WALLET_LOW=3 scripts/host/piri-wallets.sh`.
 
 Keep each owner wallet funded after registration. Piri sends every PDP transaction from it:
 creating the proof set, which carries a 0.1 FIL fee, adding pieces, scheduling proving periods,
