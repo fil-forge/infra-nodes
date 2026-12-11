@@ -18,8 +18,14 @@
 # this node serves publishes whichever key it currently holds. It is printed
 # because it is the one string both sides have to agree on, and a mismatch is
 # otherwise invisible until Ingot's first S3 call is refused. Central's run
-# names it in what it writes to hilt.
+# names it in the writes to hilt it plans, before its prompt, so central's
+# operator is the one asked to check it.
 # infra-central's docs/appliance-onboarding.md is where that is decided.
+#
+# hilt's delegation is stored every time, even when OpenBao already holds one.
+# Central usually returns the stored one, but it issues a new one when hilt's key
+# was rotated or Ingot invokes a command the stored one lacks, and nothing on
+# either side says so. Storing the same delegation again changes nothing.
 #
 # Runs after keygen.sh, which creates the identities printed here, and before
 # provision-apps.sh: each Piri's first `piri init` asks the delegator for
@@ -53,22 +59,19 @@ for service in "${piris[@]}"; do
   piri_did "$service" >/dev/null
 done
 
-if bao_has ingot hilt_proof; then
-  has_hilt_proof=true
-else
-  has_hilt_proof=false
-fi
-
 echo "=== onboarding request ($FILONE_NODE) ==="
 echo
-echo "Step 1: send the indented block below to whoever runs infra-central. They"
-echo "paste it into a shell in their infra-central checkout and type onboard at"
-if [ "$has_hilt_proof" = true ]; then
-  echo "each prompt."
-else
-  echo "each prompt. Ask them to send back the ingot-proof.txt it writes."
-fi
-echo
+cat <<INFO
+Step 1: send the indented block below to whoever runs infra-central. Ask them
+to paste it into a shell in their infra-central checkout, then:
+- before typing onboard, check that every Ingot DID the output shows is
+  $INGOT_DID; if one is not, stop: nodes/$FILONE_NODE/node.env's INGOT_DID is wrong;
+- type onboard at each prompt;
+- send back the ingot-proof.txt it writes.
+If you changed INGOT_DID, they run make retire-region first, as "When the
+Ingot DID changes too" in docs/RUNBOOK.md says.
+
+INFO
 
 # printf '%s' writes the delegation exactly, with no trailing newline, which is
 # what onboard-appliance.sh reads. The same line works in bash, zsh and fish.
@@ -93,9 +96,6 @@ done
 
 cat <<INFO
 
-  Where their output names the Ingot, it must be $INGOT_DID.
-  If it names another DID, stop: nodes/$FILONE_NODE/node.env's INGOT_DID is wrong.
-
 Step 2: while central works, check the Piri wallets.
 
 INFO
@@ -104,20 +104,13 @@ INFO
 piri_wallets_report "${piris[@]}" || true
 echo
 
-if [ "$has_hilt_proof" = true ]; then
-  cat <<INFO
-Step 3: nothing to store. OpenBao already holds the Ingot delegation, and
-central returns the same one. If you changed INGOT_DID for this onboarding,
-follow "When the Ingot DID changes too" in docs/RUNBOOK.md instead.
-INFO
-else
-  cat <<INFO
-Step 3: store the ingot-proof.txt central sends back. Run this, paste the
-file's content, press Enter, then Ctrl-D:
+cat <<INFO
+Step 3: store the ingot-proof.txt central sends back, every time: central may
+have issued a new one. Run this, paste the file's content, press Enter, then
+Ctrl-D:
 
     sudo scripts/host/store-hilt-proof.sh -
 INFO
-fi
 
 cat <<INFO
 

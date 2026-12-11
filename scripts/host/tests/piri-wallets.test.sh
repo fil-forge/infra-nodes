@@ -264,6 +264,15 @@ STUB
     grep -q 'PIRI_PROOF=piri-1-proof.txt' "$dir/runs"
 }
 
+# block_ends_at_step_2: between the last make run, the one not joined by &&,
+# and "Step 2:" there are only blank lines, so nothing pasted after the block
+# reaches a prompt.
+block_ends_at_step_2() {
+  local between
+  between="$(sed -n '/ingot-proof\.txt"$/,/^Step 2: /p' "$CASE/output" | sed -e '1d' -e '$d')"
+  grep -q '^Step 2: ' "$CASE/output" && [ -z "$(tr -d '[:space:]' <<<"$between")" ]
+}
+
 # proofs_written_by <shell>: run the printed printf lines in that shell in an
 # empty directory, as an operator pasting them would, and compare each file
 # with the delegation OpenBao holds, byte for byte.
@@ -469,7 +478,9 @@ check "prints the commands that write the proofs before the make commands" proof
 check "and pasted into bash, they write each proof exactly" proofs_written_by bash
 check "and into a POSIX sh" proofs_written_by sh
 check "joins the make runs so each prompt waits for its answer" makes_joined
-check "names the Ingot DID central should show" said "it must be did:web:ingot.test-1.example.org"
+check "asks central to check the Ingot DID" said "  did:web:ingot.test-1.example.org; if one is not, stop: nodes/$NODE/node.env's INGOT_DID is wrong;"
+check "before the block, so it is not sent as part of it" said_line_order "Ingot DID the output shows" "^    printf "
+check "and nothing but a blank line follows the block" block_ends_at_step_2
 check "ends by starting the apps" said "    sudo scripts/host/provision-apps.sh"
 show_output_on_failure "$before"
 
@@ -484,9 +495,9 @@ chain_wallet "$WALLET0" true 12 5
 chain_wallet "$WALLET1" true 13 5
 run_script onboarding-request.sh
 check "exits zero" succeeded
-check "says there is nothing to store" said "Step 3: nothing to store."
-check "and does not ask for the file back" not_said "send back the ingot-proof.txt"
-check "nor to store it" not_said "store-hilt-proof.sh"
+check "still asks central to send it back" said "send back the ingot-proof.txt"
+check "and to store it, since central may have issued a new one" said "    sudo scripts/host/store-hilt-proof.sh -"
+check "never says there is nothing to store" not_said "nothing to store"
 check "says the wallets need nothing" said "Every wallet holds enough: nothing to fund."
 check "still ends by starting the apps" said "    sudo scripts/host/provision-apps.sh"
 show_output_on_failure "$before"
