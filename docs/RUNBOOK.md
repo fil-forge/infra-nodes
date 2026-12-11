@@ -1073,11 +1073,12 @@ matching string — `INGOT_DID` in `nodes/<node>/node.env`, which `deploy-apps.s
 Ingot's `identity.service_id`. Central's delegation is addressed to that DID, and a mismatch shows
 up only when Ingot's first S3 call is refused.
 
-While central works on that, fund each Piri's owner wallet. Every Piri has its own, because the
-provider registry allows one provider per address. A Piri registers itself in the registry on its
-first start, and that transaction sends 5 FIL from its wallet, so send each one at least 6. On
-Calibration these are tFIL from a faucet. `onboarding-request.sh` prints what each wallet needs,
-and so does this, at any time:
+While central works on that, check each Piri's owner wallet. Every Piri has its own, because the
+provider registry allows one provider per address. A new Piri's wallet is empty: a Piri registers
+itself in the registry on its first start, and that transaction sends 5 FIL from its wallet, so it
+needs at least 6. `keygen.sh` keeps each wallet through a reset or a re-onboarding, so those
+usually need nothing. On Calibration the funds are tFIL from a faucet. `onboarding-request.sh`
+prints what each wallet needs, and so does this, at any time:
 
 ```sh
 sudo scripts/host/piri-wallets.sh
@@ -1086,7 +1087,8 @@ sudo scripts/host/piri-wallets.sh
 It prints each Piri's wallet address, whether the Piri is registered, the balance and what to
 send, and sends nothing itself. A Piri that is not registered needs 6; a registered one under 1 is
 reported low, with what brings it to 2. Under "To fund" it lists the addresses that need tFIL, one
-per line. Claim tFIL for each from ChainSafe's Calibration faucet:
+per line; when there is no "To fund", every wallet holds enough and there is nothing to do.
+Otherwise claim tFIL for each from ChainSafe's Calibration faucet:
 
 1. Open <https://forest-explorer.chainsafe.dev/faucet/calibnet>.
 2. Paste one address into the box and click **Claim tFIL**. No account or wallet is needed: the
@@ -1817,12 +1819,14 @@ systemctl enable --now filone-reconcile.timer
 ```
 
 `keygen.sh` keeps every key and wallet; it reissues a Piri's delegation to sprue only when
-`SPRUE_DID`, the delegated commands or the issuer changed, and the onboarding request carries
-that delegation. Each Piri needs onboarding again before it starts: until then the registrar
-refuses its `piri init`, the container restarts and `provision-apps.sh` stops with
-`deploy-apps.sh failed`. Start the apps with `provision-apps.sh`, not `deploy-apps.sh`: each Piri's
-data directory is empty, so each creates a new proof set, which only `provision-apps.sh` allows.
-It is safe to rerun and skips the secrets OpenBao already holds. infra-central's
+`SPRUE_DID`, the delegated commands or the issuer changed, and the onboarding request carries that
+delegation. The wallets are usually still funded: the request's wallet report lists any wallet that
+needs tFIL under "To fund", and with none listed there is nothing to send. Each Piri needs
+onboarding again before it starts: until then the registrar refuses its `piri init`, the container
+restarts and `provision-apps.sh` stops with `deploy-apps.sh failed`. Start the apps with
+`provision-apps.sh`, not `deploy-apps.sh`: each Piri's data directory is empty, so each creates a
+new proof set, which only `provision-apps.sh` allows. It is safe to rerun and skips the secrets
+OpenBao already holds. infra-central's
 [app reset guide](https://github.com/fil-forge/infra-central/blob/main/docs/reset-apps.md) covers
 central's side, and the on-chain cost of leaving the old proof sets behind.
 
@@ -1988,9 +1992,10 @@ stopped platform container is not started again. App image bumps still deploy. M
 It takes root on the staging host (steps 1 and 4 to 8), someone who runs infra-central against
 staging for `make reset-apps` and `make onboard-appliance` (steps 2 and 6), the signers of
 staging's payer, a Safe, if a Piri hits `InsufficientLockupAllowance` (step 6; [Piri is not adding
-aggregates on chain](#piri-is-not-adding-aggregates-on-chain) says what they sign), tFIL to fund
-each Piri's owner wallet (step 6), write access here to merge and to start Test nodes (steps 3, 7
-and 8), and FilOne's staging credentials for the tenant reset in step 6.
+aggregates on chain](#piri-is-not-adding-aggregates-on-chain) says what they sign), tFIL for any
+Piri wallet that runs short (step 6; the reset keeps the wallets, so usually none), write access
+here to merge and to start Test nodes (steps 3, 7 and 8), and FilOne's staging credentials for the
+tenant reset in step 6.
 
 Plan for two hours of downtime, from step 1 until step 7 passes, and longer while a Piri waits for
 its onboarding, a wallet top-up or the Safe's signers. Before step 1, say in `#filone-eng` that
@@ -2070,14 +2075,14 @@ staging is going down, and hold these until step 7 passes:
 
 6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, in the
    checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`, which
-   creates the app databases in the new cluster and lets each Piri create its new proof set. Fund
-   each Piri's owner wallet: `sudo scripts/host/piri-wallets.sh` lists what each needs, and
-   [Onboarding, then the apps](#6-onboarding-then-the-apps) says how to request tFIL from the
-   faucet. Have central run the `make onboard-appliance` command that
-   `sudo scripts/host/onboarding-request.sh` prints for each Piri. Hilt's delegation to Ingot
-   survives both resets, so there is no proof to store. Rerun `provision-apps.sh` once every Piri is
-   healthy, for its acceptance checks. Then reset FilOne's tenants for `eu-central-3` and run
-   `make smoke STAGE=staging` at central.
+   creates the app databases in the new cluster and lets each Piri create its new proof set. Check
+   the Piri wallets with `sudo scripts/host/piri-wallets.sh`. `keygen.sh` keeps them, so they are
+   usually still funded; fund only those it lists under "To fund", as
+   [Onboarding, then the apps](#6-onboarding-then-the-apps) describes. Have central run the
+   `make onboard-appliance` command that `sudo scripts/host/onboarding-request.sh` prints for each
+   Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store. Rerun
+   `provision-apps.sh` once every Piri is healthy, for its acceptance checks. Then reset FilOne's
+   tenants for `eu-central-3` and run `make smoke STAGE=staging` at central.
 
 7. Turn reconcile back on, and test the node. The last two commands run from your machine:
 
