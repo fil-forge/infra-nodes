@@ -64,8 +64,8 @@ if [ "$#" -gt 0 ]; then
     for service in "${piris[@]}"; do
       [ "$name" != "$service" ] || known=true
     done
-    $known || die "$name is not a Piri of this node; its Piris are: ${piris[*]}"
-    [[ "$named" != *" $name "* ]] || die "$name is named twice"
+    $known || die "'$name' is not a Piri of this node; its Piris are: ${piris[*]}"
+    [[ "$named" != *" $name "* ]] || die "'$name' is named twice"
     named+="$name "
     onboard+=("$name")
   done
@@ -89,6 +89,17 @@ for service in "${piris[@]}"; do
   piri_did "$service" >/dev/null
 done
 
+# Central sends hilt the Piris it has recorded for the region plus the one a
+# run names, and hilt replaces its node set with that. A Piri of this node
+# missing from central's record would drop out, so with names given, central's
+# operator checks that the record lists the Piris left out of the block.
+others=""
+if [ "$#" -gt 0 ]; then
+  for service in "${piris[@]}"; do
+    [[ "$named" == *" $service "* ]] || others+="  $(piri_did "$service")"$'\n'
+  done
+fi
+
 echo "=== onboarding request ($FILONE_NODE) ==="
 echo
 cat <<INFO
@@ -100,6 +111,13 @@ into a shell in their infra-central checkout, then:
   $INGOT_DID
   If one is not, stop and tell you: nodes/$FILONE_NODE/node.env's
   INGOT_DID is wrong.
+INFO
+[ -z "$others" ] || cat <<INFO
+- before typing onboard, check that the output's "recorded Piri DIDs" line
+  lists each of these:
+${others}  If one is missing, stop and tell you: that Piri needs onboarding too.
+INFO
+cat <<INFO
 - type onboard at each prompt;
 - send back the ingot-proof.txt it writes.
 
