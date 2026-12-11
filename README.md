@@ -162,8 +162,9 @@ Six steps, in [docs/RUNBOOK.md](docs/RUNBOOK.md) with the commands:
    that takes backups the backup key, and send back the wrapping tokens that claim them.
 4. Run `provision-platform.sh` on the node: initialise OpenBao, store and check the backup key, install the
    identity tooling, generate keys, start the platform.
-5. Run `onboarding-request.sh`, send what it prints to Forge Central, and install the delegation
-   they return with `store-hilt-proof.sh`. Then run `provision-apps.sh`.
+5. Run `onboarding-request.sh`, send what it prints to Forge Central, fund the Piri wallets it
+   lists, and install the delegation they return with `store-hilt-proof.sh`. Then run
+   `provision-apps.sh`.
 6. Enable `filone-reconcile.timer` and `filone-seal-token-renew.timer`.
 
 Steps 3 and 5 are a conversation with Forge Central. Each side sends the other what it cannot

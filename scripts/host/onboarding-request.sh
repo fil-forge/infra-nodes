@@ -81,25 +81,29 @@ for service in "${piris[@]}"; do
 done
 
 cat <<INFO
-While central works on that, fund each Piri's owner wallet:
+While central works on that, check each Piri's owner wallet:
 
 INFO
-for service in "${piris[@]}"; do
-  echo "  $service: $(bao_get "$service" owner_wallet_address)"
-done
+# Not fatal: the addresses are printed even when the chain cannot be read, and
+# the rest of the request does not depend on it.
+piri_wallets_report "${piris[@]}" || true
 
 cat <<INFO
 
-Each Piri registers itself in the provider registry on its first start, and that
-transaction sends 5 FIL from its wallet. Send at least 6 to each, so the 5 and
-the gas both fit; an unfunded wallet makes its Piri crash-loop on "wallet
-balance is too low". On Calibration these are tFIL from a faucet.
+Fund only the wallets the report lists under "To fund", as it says; when it
+lists none, there is nothing to send. keygen.sh keeps a Piri's wallet through a
+reset, so a reset usually needs none. A new Piri's wallet is empty: each Piri
+registers itself in the provider registry on its first start, and that
+transaction sends 5 FIL from its wallet, so the report asks for 6 to cover the
+gas too. An unfunded wallet makes its Piri crash-loop on "wallet balance is too
+low".
 
 Keep each owner wallet funded after registration. Piri sends every PDP
 transaction from it, from creating the proof set (a 0.1 FIL fee) to the proofs,
 and pays their gas and proof fees from its balance. Nothing pages when a wallet
-runs low. Storage itself is paid from the Filecoin Pay deposit of PAYER_ADDRESS,
-the payer that central's signing service signs for.
+runs low; scripts/host/piri-wallets.sh prints the balances again. Storage itself
+is paid from the Filecoin Pay deposit of PAYER_ADDRESS, the payer that central's
+signing service signs for.
 
 Every run above writes the same ingot-proof.txt, and that is intended. The file
 holds hilt's delegation to this region's Ingot, addressed to the DID above, and

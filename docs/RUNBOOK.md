@@ -1073,27 +1073,42 @@ matching string — `INGOT_DID` in `nodes/<node>/node.env`, which `deploy-apps.s
 Ingot's `identity.service_id`. Central's delegation is addressed to that DID, and a mismatch shows
 up only when Ingot's first S3 call is refused.
 
-While central works on that, fund each Piri's owner wallet. Every Piri has its own, because the
-provider registry allows one provider per address. A Piri registers itself in the registry on its
-first start, and that transaction sends 5 FIL from its wallet, so send each one at least 6. On
-Calibration these are tFIL from a faucet. The addresses are printed by `onboarding-request.sh`,
-and also readable directly, for the Piris the node's apps compose file defines:
+While central works on that, check each Piri's owner wallet. Every Piri has its own, because the
+provider registry allows one provider per address. A new Piri's wallet is empty: a Piri registers
+itself in the registry on its first start, and that transaction sends 5 FIL from its wallet, so it
+needs at least 6. `keygen.sh` keeps each wallet through a reset or a re-onboarding, so those
+usually need nothing. On Calibration the funds are tFIL from a faucet. `onboarding-request.sh`
+prints what each wallet needs, and so does this, at any time:
 
 ```sh
-. /etc/fil-one/node.conf
-for piri in $(docker compose --project-directory "$FILONE_CHECKOUT/nodes/$FILONE_NODE/apps" \
-    config --no-interpolate --services | grep -E '^piri-[0-9]+$' | sort -V); do
-  address="$(BAO_TOKEN="$(cat /etc/fil-one/bao-token)" docker exec \
-    -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN filone-openbao \
-    bao kv get -mount=filone -field=owner_wallet_address "$piri")"
-  echo "$piri $address"
-done
+sudo scripts/host/piri-wallets.sh
 ```
+
+It prints each Piri's wallet address, whether the Piri is registered, the balance and what to
+send, and sends nothing itself. A Piri that is not registered needs 6; a registered one under 1 is
+reported low, with what brings it to 2. Under "To fund" it lists the addresses that need tFIL, one
+per line. When it says "Every wallet holds enough: nothing to fund", there is nothing to do.
+Otherwise claim tFIL for each address from ChainSafe's Calibration faucet:
+
+1. Open <https://forest-explorer.chainsafe.dev/faucet/calibnet>.
+2. Paste one address into the box and click **Claim tFIL**. No account or wallet is needed: the
+   faucet sends to whatever address it is given. The menu beside the box picks the public node the
+   page talks to; leave it on Glif unless the page cannot load a balance.
+3. Wait for its transaction to show `(confirmed)`. **Target Balance** then shows what the pasted
+   address holds. Between claims the button counts down (`Rate-limited!`); paste the next address
+   once it reads **Claim tFIL** again.
+
+Then run `piri-wallets.sh` again. An address still listed under "To fund" needs more, so claim
+again for it. The page states how much one claim sends and how often an address may claim.
+
+It asks the chain through Glif's public endpoint. `PIRI_WALLET_RPC_URL`, `PIRI_WALLET_REGISTER`,
+`PIRI_WALLET_LOW` and `PIRI_WALLET_TOP_UP` change the endpoint and the amounts. sudo drops the
+caller's environment, so put them after it: `sudo PIRI_WALLET_LOW=3 scripts/host/piri-wallets.sh`.
 
 Keep each owner wallet funded after registration. Piri sends every PDP transaction from it:
 creating the proof set, which carries a 0.1 FIL fee, adding pieces, scheduling proving periods,
 proving and draining piece deletions. The wallet pays the gas of each, and the proof fee of each
-proof. Nothing pages when a wallet runs low, so check the balances on a block explorer regularly.
+proof. Nothing pages when a wallet runs low, so run `piri-wallets.sh` regularly.
 Storage itself is paid from the Filecoin Pay deposit of `PAYER_ADDRESS`, the payer that central's
 signing service signs for.
 
@@ -1804,12 +1819,14 @@ systemctl enable --now filone-reconcile.timer
 ```
 
 `keygen.sh` keeps every key and wallet; it reissues a Piri's delegation to sprue only when
-`SPRUE_DID`, the delegated commands or the issuer changed, and the onboarding request carries
-that delegation. Each Piri needs onboarding again before it starts: until then the registrar
-refuses its `piri init`, the container restarts and `provision-apps.sh` stops with
-`deploy-apps.sh failed`. Start the apps with `provision-apps.sh`, not `deploy-apps.sh`: each Piri's
-data directory is empty, so each creates a new proof set, which only `provision-apps.sh` allows.
-It is safe to rerun and skips the secrets OpenBao already holds. infra-central's
+`SPRUE_DID`, the delegated commands or the issuer changed, and the onboarding request carries that
+delegation. The wallets are usually still funded: the request's wallet report lists any wallet that
+needs tFIL under "To fund", and with none listed there is nothing to send. Each Piri needs
+onboarding again before it starts: until then the registrar refuses its `piri init`, the container
+restarts and `provision-apps.sh` stops with `deploy-apps.sh failed`. Start the apps with
+`provision-apps.sh`, not `deploy-apps.sh`: each Piri's data directory is empty, so each creates a
+new proof set, which only `provision-apps.sh` allows. It is safe to rerun and skips the secrets
+OpenBao already holds. infra-central's
 [app reset guide](https://github.com/fil-forge/infra-central/blob/main/docs/reset-apps.md) covers
 central's side, and the on-chain cost of leaving the old proof sets behind.
 
@@ -1975,9 +1992,10 @@ stopped platform container is not started again. App image bumps still deploy. M
 It takes root on the staging host (steps 1 and 4 to 8), someone who runs infra-central against
 staging for `make reset-apps` and `make onboard-appliance` (steps 2 and 6), the signers of
 staging's payer, a Safe, if a Piri hits `InsufficientLockupAllowance` (step 6; [Piri is not adding
-aggregates on chain](#piri-is-not-adding-aggregates-on-chain) says what they sign), tFIL to fund
-each Piri's owner wallet (step 6), write access here to merge and to start Test nodes (steps 3, 7
-and 8), and FilOne's staging credentials for the tenant reset in step 6.
+aggregates on chain](#piri-is-not-adding-aggregates-on-chain) says what they sign), tFIL for any
+Piri wallet that runs short (step 6; the reset keeps the wallets, so usually none), write access
+here to merge and to start Test nodes (steps 3, 7 and 8), and FilOne's staging credentials for the
+tenant reset in step 6.
 
 Plan for two hours of downtime, from step 1 until step 7 passes, and longer while a Piri waits for
 its onboarding, a wallet top-up or the Safe's signers. Before step 1, say in `#filone-eng` that
@@ -2055,14 +2073,16 @@ staging is going down, and hold these until step 7 passes:
    come up, `docker logs filone-platform-postgres-1` says why; `Permission denied` on
    `/var/lib/postgresql` is the directory's mode from step 4.
 
-6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, in
-   the checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`,
-   which creates the app databases in the new cluster and lets each Piri create its new proof set.
-   Fund each Piri's owner wallet, and have central run the `make onboard-appliance` command that
-   `sudo scripts/host/onboarding-request.sh` prints for each Piri. Hilt's delegation to Ingot
-   survives both resets, so there is no proof to store. Rerun `provision-apps.sh` once every Piri
-   is healthy, for its acceptance checks. Then reset FilOne's tenants for `eu-central-3` and run
-   `make smoke STAGE=staging` at central.
+6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, in the
+   checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`, which
+   creates the app databases in the new cluster and lets each Piri create its new proof set. Check
+   the Piri wallets with `sudo scripts/host/piri-wallets.sh`. `keygen.sh` keeps them, so they are
+   usually still funded; fund only those it lists under "To fund", as
+   [Onboarding, then the apps](#6-onboarding-then-the-apps) describes. Have central run the
+   `make onboard-appliance` command that `sudo scripts/host/onboarding-request.sh` prints for each
+   Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store. Rerun
+   `provision-apps.sh` once every Piri is healthy, for its acceptance checks. Then reset FilOne's
+   tenants for `eu-central-3` and run `make smoke STAGE=staging` at central.
 
 7. Turn reconcile back on, and test the node. The last two commands run from your machine:
 
@@ -2246,9 +2266,10 @@ the stage's payer address, the one its signing service signs for, and commit it 
 **A Piri crash-loops with a 403 from the registrar.** Its DID is not on the delegator's allow list.
 
 **A Piri crash-loops on `wallet balance is too low`.** Its owner wallet holds less than the 5 tFIL
-provider registration sends to the registry. Fund it with at least 6, as [step
-6](#6-onboarding-then-the-apps) describes, then re-run `provision-apps.sh`. Exactly 5 is not enough,
-because the 5 is the transaction's value and the gas comes out of the same wallet.
+provider registration sends to the registry. `sudo scripts/host/piri-wallets.sh` shows its balance
+and what to send. Fund it with at least 6, as [step 6](#6-onboarding-then-the-apps) describes, then
+re-run `provision-apps.sh`. Exactly 5 is not enough, because the 5 is the transaction's value and
+the gas comes out of the same wallet.
 
 **A Piri crash-loops on the chain endpoint.** A 403 with JSON-RPC error -32156 ("Access denied")
 from Chain.Love means the chain.love token in OpenBao is wrong, expired, disabled, or not allowed
@@ -2482,15 +2503,8 @@ costs that day's proving period, and nothing more: once scheduling runs again, C
    start](#before-you-start), step 4. If it answers, go on: the task engine can still be stalled
    behind a node that answers, which the logs show.
 3. Check the owner wallet. An empty one stops scheduling and AddRoots without paging. Each Piri has
-   its own; print its address on the host:
-
-   ```sh
-   BAO_TOKEN="$(cat /etc/fil-one/bao-token)" docker exec -e BAO_ADDR=http://127.0.0.1:8200 \
-     -e BAO_TOKEN filone-openbao bao kv get -mount=filone -field=owner_wallet_address "piri-${n:?}"
-   ```
-
-   Look the address up on a Calibration block explorer. If it holds little or no tFIL, fund it as
-   [step 6](#6-onboarding-then-the-apps) describes.
+   its own; on the host, `sudo scripts/host/piri-wallets.sh` prints each one's balance and what to
+   send. If it reports the wallet low, fund it as [step 6](#6-onboarding-then-the-apps) describes.
 4. On the host, read the `PDPv0_ProvPeriod` logs for whether scheduling ran, and why not. If they
    say `Proving period scheduling blocked by pending piece deletions; draining first`, follow
    [Piri's deletion drain is stuck](#piris-deletion-drain-is-stuck): its steps apply before its
