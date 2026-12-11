@@ -536,6 +536,16 @@ check "and names the node's Piris" said "piri-7 is not a Piri of this node; its 
 check "and prints no commands" not_said "printf '%s'"
 run_with_args onboarding-request.sh ingot
 check "so does a service that is not a Piri" said "ingot is not a Piri of this node"
+run_with_args onboarding-request.sh "piri-0 piri-1"
+check "so do two names in one argument" said "piri-0 piri-1 is not a Piri of this node"
+check "with nothing printed" not_said "printf '%s'"
+run_with_args onboarding-request.sh piri-0 piri-1 piri-0
+check "a name given twice fails" failed
+check "and says so" said "piri-0 is named twice"
+check "with nothing printed" not_said "printf '%s'"
+run_with_args onboarding-request.sh piri-1 piri-0
+check "two names in reverse order succeed" succeeded
+check "and their runs are joined so each prompt waits for its answer" makes_joined
 show_output_on_failure "$before"
 
 before=$failures

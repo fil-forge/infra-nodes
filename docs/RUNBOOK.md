@@ -1784,9 +1784,12 @@ Two steps differ on prod:
 5. Follow steps 1 to 3 that `onboarding-request.sh` printed, then go on to step 6 here instead of
    its step 4. Its block onboards `piri-<n>` alone, which adds it to the region's storage nodes:
    central sends hilt the whole node set from its own records. Leaving the other Piris out keeps
-   their sprue weights, which every onboarding run writes again. Its wallet is new, so the wallet
-   report lists it to fund. Store the Ingot delegation central sends back, as step 3 says: it is
-   usually the one OpenBao already holds.
+   their sprue weights, which every onboarding run writes again. Ask central's operator to check,
+   before typing `onboard`, that the plan's "recorded Piri DIDs" line lists the node's other Piris.
+   One missing from it would drop out of hilt's node set: name it too, as in
+   `onboarding-request.sh piri-<m> piri-<n>`. `piri-<n>`'s wallet is new, so the wallet report
+   lists it to fund. Store the Ingot delegation central sends back, as step 3 says: it is usually
+   the one OpenBao already holds.
 6. Deploy. Load the new site block with the node's Caddy command from the table, then run
    `provision-apps.sh`, the only way a Piri's first start may create its proof set. It skips the
    secrets OpenBao already holds and allows only `piri-<n>` to create a proof set, since the others
@@ -2156,10 +2159,13 @@ DIDs from the delegator's allow list and to deregister or zero-weight the old pr
 hilt's provider row is keyed by the Ingot DID, which the rebuild does not change, so it stays as it
 is.
 
-**3. Onboard the new Piri DIDs.** [Step 6](#6-onboarding-then-the-apps) again, then
-`provision-apps.sh` and the timers. hilt's delegation to Ingot is unchanged and central still holds
-it in SSM, so onboarding returns it in `ingot-proof.txt`. Store it with `store-hilt-proof.sh`: the
-rebuilt OpenBao has no copy of it.
+**3. Onboard the new Piri DIDs.** [Step 6](#6-onboarding-then-the-apps) again; the request's last
+step runs `provision-apps.sh`, and then enable the timers it lists. When only some Piris lost their
+identities, as when an OpenBao snapshot lacked one, name those Piris:
+`onboarding-request.sh piri-<n>`. The others keep their sprue weights, which every onboarding run
+writes again. hilt's delegation to Ingot is unchanged and central still holds it in SSM, so
+onboarding returns it in `ingot-proof.txt`. Store it with `store-hilt-proof.sh`: the rebuilt
+OpenBao has no copy of it.
 
 The Piri data directories and Ingot's data directory still hold the old identities' blobs and
 cache. Staging data is disposable; wipe it and start clean rather than carry data the new identity
@@ -2181,9 +2187,10 @@ the *new* DID, finds nothing and reports a clean registration, so the UNIQUE con
 provider row only surfaces once `Apply` has written the allow-list and sprue entries. The stale
 delegation raises no error at central at all; it shows up as a 403 on Ingot's first S3 call.
 Only the provision Lambda's log shows whether onboarding issued a new delegation, so ask whoever
-runs infra-central to check it: it has to read "issued hilt's S3 delegation to the appliance" with
-the new Ingot DID as the audience. "Returning the delegation issued earlier" means the retire did
-not take.
+runs infra-central to check it: the first run's line has to read "issued hilt's S3 delegation to the
+appliance" with the new Ingot DID as the audience. The runs after it return that delegation and log
+"returning the delegation issued earlier"; on the first run, that line means the retire did not
+take.
 
 `retire-region` leaves `unseal-token.accessor` alone, which is what the onboard phase checks before
 it will admit a region at all. It does not touch sprue's registration for the old Piri DIDs either,
