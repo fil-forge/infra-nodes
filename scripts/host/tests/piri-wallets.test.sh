@@ -221,6 +221,30 @@ read_only() {
   [ "$(grep -cvE -- "$allowed" "$STUB_STATE/calls")" -eq 0 ]
 }
 
+# The proof-writing lines come first, then the make commands that read the
+# files they write.
+proofs_before_make() {
+  local first_make last_printf
+  first_make="$(grep -n '^  make onboard-appliance ' "$CASE/output" | head -n 1 | cut -d: -f1)"
+  last_printf="$(grep -n "^  printf '%s' '" "$CASE/output" | tail -n 1 | cut -d: -f1)"
+  [ "$(grep -c "^  printf '%s' '" "$CASE/output")" -eq 2 ] &&
+    [ -n "$first_make" ] && [ "$last_printf" -lt "$first_make" ]
+}
+
+# proofs_written_by <shell>: run the printed printf lines in that shell in an
+# empty directory, as an operator pasting them would, and compare each file
+# with the delegation OpenBao holds, byte for byte.
+proofs_written_by() {
+  local dir="$CASE/pasted-$1" service
+  rm -rf "$dir" && mkdir -p "$dir"
+  grep "^  printf '%s' '" "$CASE/output" >"$CASE/paste"
+  (cd "$dir" && "$1" "$CASE/paste") || return 1
+  [ "$(find "$dir" -type f | wc -l | tr -d ' ')" -eq 2 ] || return 1
+  for service in piri-0 piri-1; do
+    cmp -s "$dir/$service-proof.txt" "$STUB_STATE/bao/$service.sprue_proof" || return 1
+  done
+}
+
 show_output_on_failure() { # show_output_on_failure <failures before the case>
   [ "$failures" -eq "$1" ] && return 0
   echo "    --- output ---"
@@ -389,7 +413,7 @@ before=$failures
 new_case "onboarding-request.sh prints the report"
 for service in piri-0 piri-1; do
   bao_field "$service" did "did:key:z6Mk$service"
-  bao_field "$service" sprue_proof "proof-of-$service"
+  bao_field "$service" sprue_proof "EH4sIAAAAAAA/+$service/AbC_d-e=="
 done
 chain_wallet "$WALLET0" false 0 0
 chain_wallet "$WALLET1" true 13 5
@@ -399,13 +423,30 @@ check "prints piri-0's need" said_line "^  piri-0 .* +send 6\.00 tFIL to registe
 check "and piri-1's state" said_line "^  piri-1 .* +provider 13 .* +ok$"
 check "goes on to the hilt delegation" said "scripts/host/store-hilt-proof.sh -"
 check "reads nothing but addresses and proofs, and sends nothing" read_only
+check "prints the commands that write the proofs before the make commands" proofs_before_make
+check "and pasted into bash, they write each proof exactly" proofs_written_by bash
+check "and into a POSIX sh" proofs_written_by sh
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh with a delegation that is not base64"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "EH4sIAAAAAAA/+$service/AbC_d-e=="
+done
+bao_field piri-1 sprue_proof "EH4s'; touch pwned; echo '"
+run_script onboarding-request.sh
+check "exits non-zero" failed
+check "says which delegation and what to do" \
+  said "the piri-1 delegation in OpenBao is not base64; run keygen.sh"
+check "prints no commands" not_said "printf '%s'"
 show_output_on_failure "$before"
 
 before=$failures
 new_case "onboarding-request.sh when the chain cannot be read"
 for service in piri-0 piri-1; do
   bao_field "$service" did "did:key:z6Mk$service"
-  bao_field "$service" sprue_proof "proof-of-$service"
+  bao_field "$service" sprue_proof "EH4sIAAAAAAA/+$service/AbC_d-e=="
 done
 touch "$STUB_STATE/cast-fails"
 run_script onboarding-request.sh

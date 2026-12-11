@@ -37,6 +37,11 @@ piris=($piri_services)
 for service in "${piris[@]}"; do
   bao_has "$service" did || die "no $service DID in OpenBao; run keygen.sh"
   bao_has "$service" sprue_proof || die "no $service delegation in OpenBao; run keygen.sh"
+  # Printed inside single quotes below, which hold any base64 but a quote or a
+  # backslash would end or escape. keygen.sh stores base64 alone, so this only
+  # fails on a value someone stored by hand.
+  [[ "$(bao_get "$service" sprue_proof)" =~ ^[A-Za-z0-9+/=_-]+$ ]] ||
+    die "the $service delegation in OpenBao is not base64; run keygen.sh"
   bao_has "$service" owner_wallet_address ||
     die "no $service owner wallet address in OpenBao; run keygen.sh"
   piri_did "$service" >/dev/null
@@ -45,8 +50,21 @@ done
 cat <<INFO
 === onboarding request ($FILONE_NODE) ===
 
-Send this to Forge Central. Whoever runs infra-central turns it into one
-onboarding run per Piri:
+Send this to Forge Central. Whoever runs infra-central pastes the two blocks
+below into a shell in their infra-central checkout, in order. The first writes
+each Piri's delegation to <service>-proof.txt:
+
+INFO
+
+# printf '%s' writes the delegation exactly, with no trailing newline, which is
+# what onboard-appliance.sh reads. The same line works in bash, zsh and fish.
+for service in "${piris[@]}"; do
+  echo "  printf '%s' '$(bao_get "$service" sprue_proof)' >$service-proof.txt"
+done
+
+cat <<INFO
+
+The second onboards each Piri with its file, one run per Piri:
 
 INFO
 
@@ -62,9 +80,8 @@ INFO
 done
 
 cat <<INFO
-Each <service>-proof.txt is that Piri's delegation below, one line, no trailing
-newline. It is not a secret: a delegation names its audience, and using one
-means holding that Piri's key.
+A delegation is not a secret: it names its audience, and using one means
+holding that Piri's key.
 
 Central derives this node's Ingot identity rather than taking it as an argument.
 It should come out as the DID this node is configured with:
@@ -72,13 +89,6 @@ It should come out as the DID this node is configured with:
   $INGOT_DID
 
 INFO
-
-for service in "${piris[@]}"; do
-  echo "$service-proof.txt:"
-  bao_get "$service" sprue_proof
-  echo
-  echo
-done
 
 cat <<INFO
 While central works on that, fund each Piri's owner wallet as this says:

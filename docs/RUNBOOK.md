@@ -1063,15 +1063,16 @@ On the node:
 scripts/host/onboarding-request.sh
 ```
 
-It prints, for each Piri, its DID (the did:web of its public URL), that URL and the delegation it
-signed with its own key, as one `make onboard-appliance` command per Piri. Send that to whoever runs infra-central: central
-runs the command once per Piri, and records each Piri DID under the region, so hilt offers all of
-them to sprue. The
-Ingot identity is not in it: central derives the same did:web from the stage's domain, so there is
-nothing to mistype. The script prints it anyway, because the node has to be configured with the
-matching string — `INGOT_DID` in `nodes/<node>/node.env`, which `deploy-apps.sh` renders into
-Ingot's `identity.service_id`. Central's delegation is addressed to that DID, and a mismatch shows
-up only when Ingot's first S3 call is refused.
+It prints two blocks for whoever runs infra-central, who pastes them, in order, into a shell in
+their infra-central checkout. The first writes each Piri's delegation, signed with the Piri's own
+key, to `<service>-proof.txt`. The second is one `make onboard-appliance` command per Piri, with
+its DID (the did:web of its public URL), that URL and that file. Central records each Piri DID
+under the region, so hilt offers all of them to sprue. The Ingot identity is not in it: central
+derives the same did:web from the stage's domain, so there is nothing to mistype. The script
+prints it anyway, because the node has to be configured with the matching string — `INGOT_DID` in
+`nodes/<node>/node.env`, which `deploy-apps.sh` renders into Ingot's `identity.service_id`.
+Central's delegation is addressed to that DID, and a mismatch shows up only when Ingot's first S3
+call is refused.
 
 While central works on that, fund each Piri's owner wallet. Every Piri has its own, because the
 provider registry allows one provider per address. A Piri registers itself in the registry on its
