@@ -1314,7 +1314,10 @@ infra-central deploy, and hourly.
 
 **Run the end-to-end test by hand.** `scripts/ci/e2e-test.sh` creates a tenant through Hilt and a
 bucket on the node's Ingot, uploads a 4 KiB object with PutObject and a 16 MiB one with a multipart
-upload, downloads both and compares them. `--cleanup` then deletes the objects and the bucket,
+upload, downloads both and compares them. It then creates a second bucket, `<bucket>-none`, sets
+its default encryption to `none`, reads that back, and uploads a 4 KiB object there. Ingot must
+report AES256 on the first bucket's object and no encryption on this one, which it stores as
+received, and must serve it back unchanged. `--cleanup` then deletes the objects and both buckets,
 disables the tenant and deletes it. `test-nodes.yml` runs it right after the smoke test, on every
 staging node that passed. Prod nodes get the smoke test alone until
 [FIL-1491](https://linear.app/filecoin-foundation/issue/FIL-1491). A push to main tests every node once it has reached the commit, an infra-central
@@ -1348,9 +1351,19 @@ E2E_RUN_ID=manual-1 scripts/ci/e2e-test.sh staging/eu-central-3
 E2E_RUN_ID=manual-1 scripts/ci/e2e-test.sh staging/eu-central-3 --cleanup
 ```
 
-`E2E_RUN_ID` names the tenant and the bucket (`infra-nodes-e2e-staging-eu-central-3-manual-1`), so use a new one for
-each run. The partner key can manage every tenant on that Hilt, FilOne's customers included; keep it
+`E2E_RUN_ID` names the tenant and both buckets (`infra-nodes-e2e-staging-eu-central-3-manual-1` and
+that name with `-none` added), so use a new one for each run. The partner key can manage every tenant on that Hilt, FilOne's customers included; keep it
 out of shell history and logs.
+
+To check a bucket's encryption by hand, with an S3 key for its tenant, read its setting and an
+object's headers. A bucket set to `none` answers `none`, and its objects written since carry no
+`ServerSideEncryption`; every other object reports `AES256`. A bucket never configured answers
+`ServerSideEncryptionConfigurationNotFoundError`, and its objects are encrypted.
+
+```sh
+aws s3api get-bucket-encryption --bucket <bucket>
+aws s3api head-object --bucket <bucket> --key <key> --query ServerSideEncryption --output text
+```
 
 **Deploy by hand**, without waiting for the timer:
 
@@ -2742,7 +2755,11 @@ failed, and the run log has the error Hilt or Ingot returned. A failure creating
 key points at Hilt, or at the partner key: an HTTP 401 means the `HILT_PARTNER_KEY` secret no
 longer matches central's `hilt/partner-key`. Anything after that points at the node, so treat it
 like a failed smoke test and suspect the image. The entries above on `CandidateUnavailable` and
-region mismatches cover the usual Ingot causes.
+region mismatches cover the usual Ingot causes. For the none bucket: a failure setting or reading
+its encryption means Ingot refused `none`, which points at `encryption.allow_none` in the node's
+`apps/config/ingot/config.yaml.tpl`; "reports encryption ...; it should be stored as received"
+means Ingot encrypted an object it should have stored as received; and a failed download or
+compare points at Ingot's read path for objects stored as received.
 
 A failed S3 operation runs once more with `aws --debug`, and the log prints what the client signed
 (the canonical request, the string to sign and the request headers) and what Ingot answered. The
@@ -2831,9 +2848,11 @@ from `main` alone, smoke test included. A prod node's job names no Environment a
 
 ### Cleaning up after the end-to-end test
 
-A failed cleanup leaves a tenant, and possibly a bucket, named `infra-nodes-e2e-<node>-<run id>`.
-The alert names both. Nothing else will ever delete them: Hilt cannot list tenants, so only their
-names lead back to them. The S3 key the test minted has expired by now, so mint another one.
+A failed cleanup leaves a tenant, and possibly one or both buckets, named
+`infra-nodes-e2e-<node>-<run id>` and the same name with `-none` added; a name over 63 characters
+is shortened to its first 49 characters, a hash and `-none`, so take the exact names from the
+alert. Nothing else will ever delete them: Hilt cannot list tenants, so only their names lead back
+to them. The S3 key the test minted has expired by now, so mint another one.
 
 Read the partner key while your AWS credentials still point at central, then give the S3 client
 its own files, so the credentials in your environment do not override them. The values below are
@@ -2855,12 +2874,13 @@ hilt -X POST "$HILT_URL/tenants/$NAME/access-keys" \
 ```
 
 If the alert names no bucket, cleanup failed while disabling or deleting the tenant, so skip to that
-step. A disabled tenant also refuses every S3 request with a 403. Otherwise empty the bucket and
-delete it. A 404 from either command means it is already gone:
+step. A disabled tenant also refuses every S3 request with a 403. Otherwise empty each bucket it
+names and delete it, with `BUCKET` set to the name. A 404 from either command means it is already
+gone:
 
 ```sh
-aws s3 rm "s3://$NAME" --recursive
-aws s3api delete-bucket --bucket "$NAME"
+aws s3 rm "s3://$BUCKET" --recursive
+aws s3api delete-bucket --bucket "$BUCKET"
 ```
 
 If DeleteBucket keeps answering `BucketNotEmpty` for a bucket that lists no objects, stop here and

@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # Check that a node serves a customer end to end: create a tenant through Hilt,
 # create a bucket on the node's Ingot, upload two objects, download them and
-# compare. --cleanup then deletes everything the test created.
+# compare, then check that a second bucket set to encryption "none" stores an
+# object as received. --cleanup then deletes everything the test created.
 #
 # The smoke test proves the services answer. This proves the write path works:
 # Hilt mints the tenant and its key, Ingot authorizes against Hilt, encrypts to
 # the tenant's key and stores the blobs on Piri, and serves them back.
+#
+# A second bucket, <bucket>-none, has its default encryption set to "none",
+# which Ingot allows only where encryption.allow_none is on. The test reads the
+# setting back, stores a third object there and checks that Ingot reports it
+# stored as received (no x-amz-server-side-encryption) while the first
+# bucket's object reports AES256, then reads it back.
 #
 # Usage:
 #   scripts/ci/e2e-test.sh <node>
@@ -15,16 +22,17 @@
 #   E2E_RUN_ID=manual-1 HILT_PARTNER_KEY=... scripts/ci/e2e-test.sh staging/eu-central-3
 #   E2E_RUN_ID=manual-1 HILT_PARTNER_KEY=... scripts/ci/e2e-test.sh staging/eu-central-3 --cleanup
 #
-# The tenant and the bucket are both named infra-nodes-e2e-<node>-<run id>, so
+# The tenant and the first bucket are named infra-nodes-e2e-<node>-<run id>, and
+# the second bucket that name with -none added, so
 # --cleanup finds them from the same inputs. It deletes only what the test
-# recorded creating, in the order Hilt requires: objects, bucket, then the
+# recorded creating, in the order Hilt requires: objects, buckets, then the
 # tenant is disabled and deleted. A delete that fails is retried three times;
 # if it still fails, cleanup stops and keeps the tenant, because deleting a
 # tenant whose bucket holds data leaks its storage for good.
 #
 # Environment:
 #   HILT_PARTNER_KEY  bearer key for the node's Hilt Tenant API; never printed
-#   E2E_RUN_ID        names the tenant and bucket; in GitHub Actions it
+#   E2E_RUN_ID        names the tenant and buckets; in GitHub Actions it
 #                     defaults to $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
 #   E2E_STATE_DIR     where the test leaves its S3 key and progress for
 #                     --cleanup; defaults to a directory under $RUNNER_TEMP
@@ -33,7 +41,8 @@
 # Hilt's URL, the region and Ingot's hostname come from nodes/<node>/node.env.
 #
 # In GitHub Actions the script writes failed_op, and from --cleanup
-# leftover_tenant and leftover_bucket, to $GITHUB_OUTPUT.
+# leftover_tenant and leftover_bucket (both buckets' names, joined with " and "
+# when both are left), to $GITHUB_OUTPUT.
 #
 # Prerequisites:
 #   - curl, jq and the AWS CLI v2
@@ -41,7 +50,7 @@ set -euo pipefail
 
 usage="usage: scripts/ci/e2e-test.sh <node> [--cleanup]"
 case "${1-}" in
-  -h|--help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   "")        echo "$usage" >&2; exit 2 ;;
   -*)        echo "unknown option: $1" >&2; exit 2 ;;
 esac
@@ -108,6 +117,16 @@ NAME="infra-nodes-e2e-${NODE//\//-}-$E2E_RUN_ID"
 [[ "$NAME" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] ||
   abort "configuration — '$NAME' is not a valid bucket name (lowercase, digits and hyphens, at most 63)"
 
+# The bucket whose default encryption is "none". CI's names come to about 55
+# characters on the longest node name; a long manual run id can push the suffix
+# past S3's 63, so such a name keeps its first 49 characters and a hash of the
+# whole, which the same inputs reproduce for --cleanup.
+NONE_NAME="$NAME-none"
+if [ ${#NONE_NAME} -gt 63 ]; then
+  name_hash="$(printf '%s' "$NAME" | if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-8)"
+  NONE_NAME="${NAME:0:49}-$name_hash-none"
+fi
+
 STATE="${E2E_STATE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/filone-e2e-$NAME}"
 umask 077
 mkdir -p "$STATE"
@@ -117,6 +136,7 @@ mkdir -p "$STATE"
 # removed once the thing is known to be gone or known not to be ours.
 TENANT_MARKER="$STATE/tenant"
 BUCKET_MARKER="$STATE/bucket"
+NONE_BUCKET_MARKER="$STATE/bucket-none"
 
 # The partner key reaches curl through a header file, so it never appears in a
 # process listing.
@@ -140,13 +160,14 @@ main() {
   echo "  Hilt:   $HILT_URL"
   echo "  Ingot:  https://$INGOT_HOSTNAME ($REGION)"
   echo "  Tenant and bucket: $NAME"
+  echo "  Bucket with encryption none: $NONE_NAME"
   echo "  S3 client: $(aws --version 2>&1)"
   echo
 
   if [ "$MODE" = test ]; then
     run_test
     echo
-    echo "OK: the node created a tenant and a bucket, and served back both objects"
+    echo "OK: the node created a tenant and two buckets, served back every object, and stored the none bucket's object as received"
   else
     run_cleanup
     echo
@@ -158,32 +179,29 @@ run_test() {
   create_tenant
   create_access_key
   write_aws_config
-  create_bucket
+  create_bucket "$NAME" "$BUCKET_MARKER" "create the bucket"
   upload_and_compare
+  create_bucket "$NONE_NAME" "$NONE_BUCKET_MARKER" "create the none bucket"
+  check_none_bucket
 }
 
 run_cleanup() {
-  local left_tenant="" left_bucket=""
+  local left_tenant=""
   # Recorded up front and cleared as each thing goes, so whatever exit this
   # takes, the alert names what is still there.
   [ ! -f "$TENANT_MARKER" ] || left_tenant="$NAME"
-  [ ! -f "$BUCKET_MARKER" ] || left_bucket="$NAME"
   output leftover_tenant "$left_tenant"
-  output leftover_bucket "$left_bucket"
+  output_leftover_buckets
 
   if [ -f "$BUCKET_MARKER" ]; then
-    [ -f "$AWS_SHARED_CREDENTIALS_FILE" ] ||
-      abort "delete the bucket — the test recorded a bucket but left no S3 key to delete it with"
-    if bucket_exists; then
-      abort_multipart_uploads
-      retry "delete small.bin" s3_delete aws s3api delete-object --bucket "$NAME" --key small.bin
-      retry "delete large.bin" s3_delete aws s3api delete-object --bucket "$NAME" --key large.bin
-      retry "delete the bucket" s3_delete aws s3api delete-bucket --bucket "$NAME"
-    else
-      pass "delete the bucket — it does not exist"
-    fi
+    delete_bucket "$NAME" "the bucket" small.bin large.bin
     rm -f "$BUCKET_MARKER"
-    output leftover_bucket ""
+    output_leftover_buckets
+  fi
+  if [ -f "$NONE_BUCKET_MARKER" ]; then
+    delete_bucket "$NONE_NAME" "the none bucket" small.bin
+    rm -f "$NONE_BUCKET_MARKER"
+    output_leftover_buckets
   fi
 
   if [ -f "$TENANT_MARKER" ]; then
@@ -198,6 +216,37 @@ run_cleanup() {
   fi
 
   rm -rf "$STATE"
+}
+
+# output_leftover_buckets — name every bucket the test recorded and cleanup has
+# not yet deleted, for the alert.
+output_leftover_buckets() {
+  local left=()
+  [ ! -f "$BUCKET_MARKER" ] || left+=("$NAME")
+  [ ! -f "$NONE_BUCKET_MARKER" ] || left+=("$NONE_NAME")
+  case ${#left[@]} in
+    0) output leftover_bucket "" ;;
+    1) output leftover_bucket "${left[0]}" ;;
+    *) output leftover_bucket "${left[0]} and ${left[1]}" ;;
+  esac
+}
+
+# delete_bucket <bucket> <what> <key>... — delete the test's objects from a
+# bucket it recorded creating, then the bucket.
+delete_bucket() {
+  local bucket="$1" what="$2" key
+  shift 2
+  [ -f "$AWS_SHARED_CREDENTIALS_FILE" ] ||
+    abort "delete $what — the test recorded a bucket but left no S3 key to delete it with"
+  if ! bucket_exists "$bucket"; then
+    pass "delete $what — it does not exist"
+    return
+  fi
+  abort_multipart_uploads "$bucket"
+  for key in "$@"; do
+    retry "delete $key from $what" s3_delete aws s3api delete-object --bucket "$bucket" --key "$key"
+  done
+  retry "delete $what" s3_delete aws s3api delete-bucket --bucket "$bucket"
 }
 
 create_tenant() {
@@ -227,7 +276,8 @@ create_access_key() {
       "s3:CreateBucket", "s3:DeleteBucket", "s3:ListBucket",
       "s3:PutObject", "s3:GetObject", "s3:DeleteObject",
       "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts",
-      "s3:ListBucketMultipartUploads"
+      "s3:ListBucketMultipartUploads",
+      "s3:PutEncryptionConfiguration", "s3:GetEncryptionConfiguration"
     ]
   }')"
 
@@ -265,18 +315,19 @@ s3 =
 EOF
 }
 
+# create_bucket <bucket> <marker> <op>
 create_bucket() {
-  local err
-  : >"$BUCKET_MARKER"
-  if err="$(aws s3 mb "s3://$NAME" 2>&1 >/dev/null)"; then
-    pass "create the bucket"
+  local bucket="$1" marker="$2" op="$3" err
+  : >"$marker"
+  if err="$(aws s3 mb "s3://$bucket" 2>&1 >/dev/null)"; then
+    pass "$op"
     return
   fi
   # Another tenant's bucket, which cleanup must not touch.
   if grep -q BucketAlreadyExists <<<"$err"; then
-    rm -f "$BUCKET_MARKER"
+    rm -f "$marker"
   fi
-  abort "create the bucket — $(tail -3 <<<"$err" | tr '\n' ' ')"
+  abort "$op — $(tail -3 <<<"$err" | tr '\n' ' ')"
 }
 
 upload_and_compare() {
@@ -310,6 +361,45 @@ upload_and_compare() {
       abort "compare $file — the downloaded bytes differ from the uploaded ones"
     fi
   done
+  rm -f "$STATE"/*.bin "$STATE"/*.downloaded
+}
+
+# check_none_bucket — a bucket whose default encryption is "none" stores its
+# objects as received. Ingot reports x-amz-server-side-encryption: AES256 only
+# for an object it encrypted, so the header tells the two apart. The CLI's text
+# output prints a missing field as "None".
+check_none_bucket() {
+  local algo sse
+  attempt "set the none bucket's default encryption to none" \
+    aws s3api put-bucket-encryption --bucket "$NONE_NAME" \
+    --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"none"}}]}'
+  algo="$(aws s3api get-bucket-encryption --bucket "$NONE_NAME" \
+    --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm' \
+    --output text 2>&1)" || abort "read the none bucket's encryption — $(tail -3 <<<"$algo" | tr '\n' ' ')"
+  [ "$algo" = none ] || abort "read the none bucket's encryption — it reports $algo, not none"
+  pass "the none bucket's encryption reads back as none"
+
+  head -c 4096 /dev/urandom >"$STATE/small.bin"
+  attempt "upload small.bin to the none bucket" \
+    aws s3api put-object --bucket "$NONE_NAME" --key small.bin --body "$STATE/small.bin"
+
+  sse="$(aws s3api head-object --bucket "$NAME" --key small.bin --query ServerSideEncryption --output text 2>&1)" ||
+    abort "read small.bin's metadata — $(tail -3 <<<"$sse" | tr '\n' ' ')"
+  [ "$sse" = AES256 ] || abort "the bucket's small.bin reports encryption $sse, not AES256"
+  pass "the bucket's small.bin reports AES256"
+
+  sse="$(aws s3api head-object --bucket "$NONE_NAME" --key small.bin --query ServerSideEncryption --output text 2>&1)" ||
+    abort "read the none bucket's small.bin metadata — $(tail -3 <<<"$sse" | tr '\n' ' ')"
+  [ "$sse" = None ] || abort "the none bucket's small.bin reports encryption $sse; it should be stored as received"
+  pass "the none bucket's small.bin reports no encryption"
+
+  attempt "download small.bin from the none bucket" \
+    aws s3 cp "s3://$NONE_NAME/small.bin" "$STATE/small.bin.downloaded"
+  if [ "$(sha256 "$STATE/small.bin")" = "$(sha256 "$STATE/small.bin.downloaded")" ]; then
+    pass "the none bucket's small.bin matches what was uploaded"
+  else
+    abort "compare the none bucket's small.bin — the downloaded bytes differ from the uploaded ones"
+  fi
   rm -f "$STATE"/*.bin "$STATE"/*.downloaded
 }
 
@@ -392,8 +482,8 @@ s3_delete() {
 # parts behind, and they keep the bucket from being deleted. If the uploads
 # cannot be listed, cleanup goes on: the bucket delete then fails and says why.
 abort_multipart_uploads() {
-  local uploads key upload_id
-  if ! uploads="$(aws s3api list-multipart-uploads --bucket "$NAME" \
+  local bucket="$1" uploads key upload_id
+  if ! uploads="$(aws s3api list-multipart-uploads --bucket "$bucket" \
     --query 'Uploads[].[Key,UploadId]' --output text 2>&1)"; then
     echo "    could not list multipart uploads: $(tail -1 <<<"$uploads")"
     return 0
@@ -402,13 +492,13 @@ abort_multipart_uploads() {
   while IFS=$'\t' read -r key upload_id; do
     [ -n "$upload_id" ] || continue
     retry "abort the unfinished upload of $key" s3_delete \
-      aws s3api abort-multipart-upload --bucket "$NAME" --key "$key" --upload-id "$upload_id"
+      aws s3api abort-multipart-upload --bucket "$bucket" --key "$key" --upload-id "$upload_id"
   done <<<"$uploads"
 }
 
 bucket_exists() {
   local err
-  if err="$(aws s3api head-bucket --bucket "$NAME" 2>&1)"; then
+  if err="$(aws s3api head-bucket --bucket "$1" 2>&1)"; then
     return 0
   fi
   # Anything other than a clear "not there" counts as present, so a network
