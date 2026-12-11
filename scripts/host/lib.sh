@@ -1309,6 +1309,85 @@ start_apps() {
   done
 }
 
+# --- Staging's move to PostgreSQL 18 ---------------------------------------
+
+# Temporary. Remove this, its call in deploy-platform.sh and its tests when the
+# Alpine cluster is deleted, as the runbook's last step of the move says;
+# docs/decisions/2026-12-staging-postgres-18.md says why it is here.
+#
+# staging/eu-central-3's compose.yml binds Postgres to a new directory, where
+# the image initialises an empty cluster. A platform deploy that started it
+# under Piris and Ingot that still hold their data directories would bring them
+# back on that empty cluster with their old state: each Piri with a config
+# naming a proof set its database has no record of, Ingot with a catalog log its
+# database knows nothing of. So until the new cluster exists, a platform deploy
+# on staging is refused, before it stops or starts anything, while any app data
+# directory holds data. reset-apps.sh empties them. The old cluster keeps
+# running until then.
+#
+# It returns at once on every other node, and on staging once the new cluster
+# exists and the Postgres container does not bind the Alpine cluster's
+# directory. A new cluster left behind by a rollback does not count while the
+# Alpine container is there; with no Postgres container at all it would, which
+# is why the runbook's rollback deletes it.
+# Neither path is taken from the environment, which could switch the check off;
+# a test sets them after sourcing this file.
+FILONE_POSTGRES_18_DIR=/var/lib/fil-one/postgresql
+FILONE_POSTGRES_ALPINE_DIR=/var/lib/fil-one/postgres
+require_reset_for_postgres_18() {
+  [ "$FILONE_NODE" = staging/eu-central-3 ] || return 0
+  if [ -s "$FILONE_POSTGRES_18_DIR/18/docker/PG_VERSION" ]; then
+    local exists=0 mounts
+    container_exists filone-platform-postgres-1 || exists=$?
+    case "$exists" in
+      0)
+        mounts="$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' \
+          filone-platform-postgres-1)" || die "could not inspect filone-platform-postgres-1"
+        grep -qxF "$FILONE_POSTGRES_ALPINE_DIR" <<<"$mounts" || return 0
+        ;;
+      1) return 0 ;;
+      *) die "could not ask Docker whether filone-platform-postgres-1 exists" ;;
+    esac
+  fi
+
+  # Every Piri's directory at /data/piri, and Ingot's at /data, from the
+  # checkout's compose.yml, the same directories reset-apps.sh empties.
+  local definition dirs dir leftover held=""
+  definition="$(docker compose --project-directory "$FILONE_NODE_DIR/apps" -p filone-apps \
+    config --no-interpolate --format json)" ||
+    die "could not read nodes/$FILONE_NODE/apps/compose.yml"
+  dirs="$(python3 -c '
+import json, re, sys
+for name, service in sorted(json.load(sys.stdin)["services"].items()):
+    if re.fullmatch(r"piri(-[0-9]+)?", name):
+        target = "/data/piri"
+    elif name == "ingot":
+        target = "/data"
+    else:
+        continue
+    for volume in service.get("volumes") or []:
+        if isinstance(volume, dict) and volume.get("target") == target:
+            print(volume["source"])
+' <<<"$definition")" || die "could not read the apps' data directories from compose.yml"
+  [ -n "$dirs" ] || die "nodes/$FILONE_NODE/apps/compose.yml names no app data directory"
+
+  # A missing directory counts as holding data: it may be a volume that is not
+  # mounted, and reset-apps.sh empties directories but never removes them.
+  while read -r dir; do
+    if [ ! -d "$dir" ]; then
+      held+=$'\n'"         $dir (missing)"
+      continue
+    fi
+    leftover="$(find "$dir" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)" ||
+      die "could not look in $dir"
+    [ -z "$leftover" ] || held+=$'\n'"         $dir"
+  done <<<"$dirs"
+  [ -z "$held" ] || die "Postgres moves to the PostgreSQL 18 cluster in $FILONE_POSTGRES_18_DIR, which holds
+       none of the apps' data, and these app data directories still hold data or are missing:$held
+       Nothing was changed, and the old cluster keeps running. Reset the apps
+       first: docs/RUNBOOK.md, \"Move staging's Postgres to PostgreSQL 18\"."
+}
+
 # --- Health ----------------------------------------------------------------
 
 # Wait until every container in a compose project is ready, or fail. Given

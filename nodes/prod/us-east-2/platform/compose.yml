@@ -59,8 +59,8 @@ services:
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
       # Read only when the data directory is empty. PostgreSQL's builtin
-      # C.UTF-8 sorts by code point, the order staging gets from glibc's
-      # C.UTF-8, and does not depend on the image's C library.
+      # C.UTF-8 sorts by code point and does not depend on the image's C
+      # library.
       POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8 --encoding=UTF8
     volumes:
       - type: bind

@@ -35,6 +35,8 @@ services:
     cpus: 1
     restart: unless-stopped
 
+  # PostgreSQL 18 keeps its cluster in /var/lib/postgresql/18/docker, one level
+  # per major version below the directory bound here.
   postgres:
     image: ${POSTGRES_IMAGE}
     # A quarter of mem_limit; the 128 MB default is far below the catalogue's working set (sc-104).
@@ -42,10 +44,16 @@ services:
     environment:
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
+      # Read only when the data directory is empty. PostgreSQL's builtin
+      # C.UTF-8 sorts by code point and does not depend on the image's C
+      # library.
+      POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8 --encoding=UTF8
     volumes:
+      # 0755: the image's postgres user has to pass through it to the 18/docker
+      # directory the image creates.
       - type: bind
-        source: /var/lib/fil-one/postgres
-        target: /var/lib/postgresql/data
+        source: /var/lib/fil-one/postgresql
+        target: /var/lib/postgresql
         bind:
           create_host_path: false
     healthcheck:
