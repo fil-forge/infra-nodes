@@ -52,12 +52,26 @@ piri_services="$(piri_services)"
 # shellcheck disable=SC2206 # one service name per word
 piris=($piri_services)
 
-onboard=("$@")
-for service in "${onboard[@]}"; do
-  [[ " ${piris[*]} " == *" $service "* ]] ||
-    die "$service is not a Piri of this node; its Piris are: ${piris[*]}"
-done
-[ "${#onboard[@]}" -gt 0 ] || onboard=("${piris[@]}")
+# Each name must be one of the node's Piris, exactly and once: a repeat would
+# onboard it twice, and a name holding a space would print a broken block.
+# Built without expanding an empty array, which bash before 4.4 refuses under
+# set -u.
+if [ "$#" -gt 0 ]; then
+  onboard=()
+  named=" "
+  for name in "$@"; do
+    known=false
+    for service in "${piris[@]}"; do
+      [ "$name" != "$service" ] || known=true
+    done
+    $known || die "$name is not a Piri of this node; its Piris are: ${piris[*]}"
+    [[ "$named" != *" $name "* ]] || die "$name is named twice"
+    named+="$name "
+    onboard+=("$name")
+  done
+else
+  onboard=("${piris[@]}")
+fi
 
 # Checked here rather than left to the bao_get calls below, which sit inside the
 # command substitutions of a heredoc: a die in there kills only that subshell
@@ -100,10 +114,11 @@ done
 # The runs are one command joined by &&, so the shell has read all of it before
 # the first run prompts. A prompt would otherwise take the next pasted line as
 # its answer. It also stops at the first run that fails or is not confirmed.
-last="${onboard[${#onboard[@]} - 1]}"
+runs=0
 for service in "${onboard[@]}"; do
+  runs=$((runs + 1))
   join=" &&"
-  [ "$service" != "$last" ] || join=""
+  [ "$runs" -lt "${#onboard[@]}" ] || join=""
   cat <<INFO
     make onboard-appliance STAGE=$STAGE REGION=$REGION_LABEL \\
       PIRI_DID=$(piri_did "$service") \\
