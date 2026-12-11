@@ -81,12 +81,12 @@ for service in "${piris[@]}"; do
 done
 
 cat <<INFO
-While central works on that, fund each Piri's owner wallet:
+While central works on that, fund each Piri's owner wallet as this says:
 
 INFO
-for service in "${piris[@]}"; do
-  echo "  $service: $(bao_get "$service" owner_wallet_address)"
-done
+# Not fatal: the addresses are printed even when the chain cannot be read, and
+# the rest of the request does not depend on it.
+piri_wallets_report "${piris[@]}" || true
 
 cat <<INFO
 
@@ -98,8 +98,9 @@ balance is too low". On Calibration these are tFIL from a faucet.
 Keep each owner wallet funded after registration. Piri sends every PDP
 transaction from it, from creating the proof set (a 0.1 FIL fee) to the proofs,
 and pays their gas and proof fees from its balance. Nothing pages when a wallet
-runs low. Storage itself is paid from the Filecoin Pay deposit of PAYER_ADDRESS,
-the payer that central's signing service signs for.
+runs low; scripts/host/piri-wallets.sh prints the balances again. Storage itself
+is paid from the Filecoin Pay deposit of PAYER_ADDRESS, the payer that central's
+signing service signs for.
 
 Every run above writes the same ingot-proof.txt, and that is intended. The file
 holds hilt's delegation to this region's Ingot, addressed to the DID above, and

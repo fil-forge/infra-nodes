@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+# Tests for scripts/host/piri-wallets.sh and the wallet report
+# onboarding-request.sh prints, run from any machine:
+#
+#   scripts/host/tests/piri-wallets.test.sh
+#
+# A stub docker answers the apps project's service list and OpenBao's reads from
+# files in the case's state directory, and a stub cast answers the registry and
+# the balances the same way. Both append every call to a log, which is how the
+# cases check that nothing but an address is read from OpenBao and that nothing
+# is sent. The scripts and lib.sh are copied into a temporary directory with
+# /etc/fil-one, /run/fil-one and /mnt moved under the case's own root, and stub
+# id, stat and install commands stand in for root, a mounted control volume and
+# root ownership. Nothing outside the temporary directory changes.
+#
+# Plain bash and awk, written for the bash 3.2 macOS ships as well as for a
+# current one.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SCRIPTS="$(cd "$HERE/.." && pwd)"
+REAL_INSTALL="$(command -v install)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/piri-wallets-test.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+NODE=testnode
+REGISTRY=0x839e5c9988e4e9977d40708d0094103c0839Ac9D
+WALLET0=0x1111111111111111111111111111111111111111
+WALLET1=0x2222222222222222222222222222222222222222
+
+failures=0
+current=""
+
+pass() { printf '  ok   %s\n' "$current: $1"; }
+flunk() {
+  printf '  FAIL %s\n' "$current: $1"
+  failures=$((failures + 1))
+}
+check() { # check <description> <command...>
+  local description="$1"
+  shift
+  if "$@"; then pass "$description"; else flunk "$description"; fi
+}
+
+# --- Stubs -------------------------------------------------------------------
+
+write_stubs() {
+  local bin="$1"
+
+  # docker: the apps project's services, `bao status`, and `bao kv get` of one
+  # field, read from $STUB_STATE/bao/<path>.<field>. A file bao-sealed makes
+  # `bao status` fail as a sealed OpenBao does.
+  cat >"$bin/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >>"$STUB_STATE/calls"
+case " $* " in
+  *" config --no-interpolate --services "*)
+    cat "$STUB_STATE/services"
+    exit 0 ;;
+  *" bao status "*)
+    [ -e "$STUB_STATE/bao-sealed" ] && exit 2
+    exit 0 ;;
+  *" bao kv get "*)
+    [ -n "${BAO_TOKEN:-}" ] || { echo "docker stub: no BAO_TOKEN" >&2; exit 1; }
+    field="" path=""
+    for arg in "$@"; do
+      case "$arg" in
+        -field=*) field="${arg#-field=}" ;;
+        -*) ;;
+        *) path="$arg" ;;
+      esac
+    done
+    file="$STUB_STATE/bao/$path.$field"
+    [ -f "$file" ] || exit 2
+    cat "$file"
+    exit 0 ;;
+esac
+echo "docker stub: unexpected call: $*" >&2
+exit 1
+STUB
+
+  # cast: `cast call <registry> <signature> <address> --rpc-url <url>` and
+  # `cast balance --ether <address> --rpc-url <url>`, answered from
+  # $STUB_STATE/chain/<address>.{registered,id,balance}. A file cast-fails
+  # fails every call, as an unreachable endpoint does.
+  cat >"$bin/cast" <<'STUB'
+#!/usr/bin/env bash
+echo "cast $*" >>"$STUB_STATE/calls"
+[ -e "$STUB_STATE/cast-fails" ] && { echo "cast stub: connection refused" >&2; exit 1; }
+chain="$STUB_STATE/chain"
+case "$1" in
+  call)
+    case "$3" in
+      'isRegisteredProvider(address)(bool)') cat "$chain/$4.registered" ;;
+      'addressToProviderId(address)(uint256)') cat "$chain/$4.id" ;;
+      *) echo "cast stub: unexpected signature $3" >&2; exit 1 ;;
+    esac ;;
+  balance)
+    [ "$2" = --ether ] || { echo "cast stub: balance without --ether" >&2; exit 1; }
+    cat "$chain/$3.balance" ;;
+  *) echo "cast stub: unexpected call: $*" >&2; exit 1 ;;
+esac
+STUB
+
+  printf '#!/usr/bin/env bash\necho 0\n' >"$bin/id"
+
+  # is_mounted compares a directory's device with the root's.
+  cat >"$bin/stat" <<'STUB'
+#!/usr/bin/env bash
+[ "${*: -1}" = / ] && { echo 1; exit 0; }
+echo 2
+STUB
+
+  # The real install, without the root ownership a test run cannot set.
+  cat >"$bin/install" <<STUB
+#!/usr/bin/env bash
+args=()
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    -o | -g) shift 2 ;;
+    *) args+=("\$1"); shift ;;
+  esac
+done
+exec "$REAL_INSTALL" "\${args[@]}"
+STUB
+
+  chmod +x "$bin"/*
+}
+
+# --- Fixtures ----------------------------------------------------------------
+
+bao_field() { # bao_field <path> <field> <value>
+  printf '%s' "$3" >"$STUB_STATE/bao/$1.$2"
+}
+
+# chain_wallet <address> <registered> <provider id> <balance in FIL>
+chain_wallet() {
+  printf '%s\n' "$2" >"$STUB_STATE/chain/$1.registered"
+  printf '%s\n' "$3" >"$STUB_STATE/chain/$1.id"
+  printf '%s\n' "$4" >"$STUB_STATE/chain/$1.balance"
+}
+
+# --- Cases -------------------------------------------------------------------
+
+new_case() { # new_case <name> [extra node.env line]
+  current="$1"
+  CASE="$WORK/case-$(printf '%s' "$1" | tr -c 'a-zA-Z0-9' -)"
+  ROOT="$CASE/root"
+  STUB_STATE="$CASE/state"
+  BIN="$CASE/bin"
+  SRC="$CASE/src"
+  CHECKOUT="$ROOT/opt/fil-one"
+  mkdir -p "$ROOT/etc/fil-one" "$ROOT/run/fil-one" "$ROOT/mnt/fil-one/control" \
+    "$STUB_STATE/bao" "$STUB_STATE/chain" "$BIN" "$SRC" "$CHECKOUT/nodes/$NODE"
+  : >"$STUB_STATE/calls"
+  printf 'piri-0\npiri-1\ningot\n' >"$STUB_STATE/services"
+  printf 'test-token' >"$ROOT/etc/fil-one/bao-token"
+  write_stubs "$BIN"
+
+  cat >"$CHECKOUT/nodes/$NODE/node.env" <<ENV
+FILONE_NODE=$NODE
+STAGE=test
+REGION_LABEL=test-1
+PIRI_HOSTNAME_SUFFIX=test-1.example.org
+INGOT_DID=did:web:ingot.test-1.example.org
+CHAIN_ID=314159
+SERVICE_PROVIDER_REGISTRY_ADDRESS=$REGISTRY
+${2:-}
+ENV
+  cat >"$ROOT/etc/fil-one/node.conf" <<CONF
+FILONE_NODE=$NODE
+FILONE_CHECKOUT=$CHECKOUT
+FILONE_GIT_REF=main
+CONF
+
+  bao_field piri-0 owner_wallet_address "$WALLET0"
+  bao_field piri-1 owner_wallet_address "$WALLET1"
+
+  # The code under test, with its absolute paths moved under the case root.
+  cp -R "$SCRIPTS/piri-wallets.sh" "$SCRIPTS/onboarding-request.sh" "$SCRIPTS/lib.sh" \
+    "$SCRIPTS/lib" "$SRC/"
+  local file
+  for file in "$SRC/piri-wallets.sh" "$SRC/onboarding-request.sh" "$SRC/lib.sh" "$SRC"/lib/*.sh; do
+    sed -e "s#/etc/fil-one#$ROOT/etc/fil-one#g" \
+      -e "s#/run/fil-one#$ROOT/run/fil-one#g" \
+      -e "s#/mnt/#$ROOT/mnt/#g" "$file" >"$file.new"
+    mv "$file.new" "$file"
+  done
+}
+
+run_script() { # run_script <script> [env assignment...]
+  local script="$1"
+  shift
+  status=0
+  env PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" "$@" \
+    bash "$SRC/$script" >"$CASE/output" 2>&1 || status=$?
+}
+
+succeeded() { [ "$status" -eq 0 ]; }
+failed() { [ "$status" -ne 0 ]; }
+said() { grep -qF -- "$1" "$CASE/output"; }
+said_line() { grep -qE -- "$1" "$CASE/output"; }
+not_said() { ! grep -qF -- "$1" "$CASE/output"; }
+called() { grep -qF -- "$1" "$STUB_STATE/calls"; }
+not_called() { ! called "$1"; }
+
+# OpenBao is asked for the owner wallets' addresses and nothing else, and the
+# chain only through the two views and balance: no key is read, and nothing is
+# sent.
+read_only() {
+  ! grep -E '^docker .* kv get' "$STUB_STATE/calls" | grep -v -- '-field=owner_wallet_address ' |
+    grep -v -- '-field=did ' | grep -v -- '-field=sprue_proof ' | grep -v -- '-field=hilt_proof ' |
+    grep -q . &&
+    ! grep -E '^cast ' "$STUB_STATE/calls" | grep -vE '^cast (call|balance) ' | grep -q . &&
+    ! grep -qE 'owner_wallet_key|private|cast send|wallet ' "$STUB_STATE/calls"
+}
+
+show_output_on_failure() { # show_output_on_failure <failures before the case>
+  [ "$failures" -eq "$1" ] && return 0
+  echo "    --- output ---"
+  sed 's/^/    /' "$CASE/output"
+  echo "    --- calls ---"
+  sed 's/^/    /' "$STUB_STATE/calls"
+}
+
+before=$failures
+new_case "both registered, one low"
+chain_wallet "$WALLET0" true 12 5.873000000000000000
+chain_wallet "$WALLET1" true 13 0.412300000000000000
+run_script piri-wallets.sh
+check "exits zero" succeeded
+check "names the node" said "=== Piri owner wallets ($NODE) ==="
+check "piri-0 is a registered provider and ok" \
+  said_line "^  piri-0 +$WALLET0 +provider 12 +5\.8730 tFIL +ok$"
+check "piri-1 is low, topped up to 2 and rounded up to the cent" \
+  said_line "^  piri-1 +$WALLET1 +provider 13 +0\.4123 tFIL +low: send 1\.59 tFIL$"
+check "lists only the low wallet to fund" said "    $WALLET1"
+check "and not the funded one" not_said "    $WALLET0"
+check "points at the Calibration faucet" said "faucet.calibnet.chainsafe-fil.io"
+check "reads Calibration through Glif's public endpoint" \
+  called "--rpc-url https://api.calibration.node.glif.io/rpc/v1"
+check "asks the stage's registry" called "cast call $REGISTRY "
+check "reads nothing but addresses and sends nothing" read_only
+show_output_on_failure "$before"
+
+before=$failures
+new_case "one not registered and empty, one ready to register"
+chain_wallet "$WALLET0" false 0 0.000000000000000000
+chain_wallet "$WALLET1" false 0 6.500000000000000000
+run_script piri-wallets.sh
+check "exits zero" succeeded
+check "piri-0 needs the registration's 6" \
+  said_line "^  piri-0 +$WALLET0 +not registered +0\.0000 tFIL +send 6\.00 tFIL to register$"
+check "piri-1 holds enough to register" \
+  said_line "^  piri-1 +$WALLET1 +not registered +6\.5000 tFIL +ok to register$"
+check "does not ask for a provider ID it has none of" \
+  not_called addressToProviderId
+check "lists piri-0 to fund" said "    $WALLET0"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "thresholds from the environment"
+chain_wallet "$WALLET0" true 12 3
+chain_wallet "$WALLET1" false 0 2
+run_script piri-wallets.sh PIRI_WALLET_LOW=4 PIRI_WALLET_TOP_UP=10 PIRI_WALLET_REGISTER=7.5
+check "exits zero" succeeded
+check "a registered wallet under the low mark is topped up to the target" \
+  said_line "^  piri-0 .* +low: send 7\.00 tFIL$"
+check "an unregistered one is filled to the registration amount" \
+  said_line "^  piri-1 .* +send 5\.50 tFIL to register$"
+run_script piri-wallets.sh PIRI_WALLET_LOW=lots
+check "a threshold that is not an amount fails" failed
+check "and says so" said "must be amounts in FIL; got 'lots'"
+run_script piri-wallets.sh PIRI_WALLET_LOW=3 PIRI_WALLET_TOP_UP=2
+check "a target under the low mark fails" failed
+check "and says so" said "PIRI_WALLET_TOP_UP (2) is under PIRI_WALLET_LOW (3)"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "an endpoint from the environment"
+chain_wallet "$WALLET0" true 12 5
+chain_wallet "$WALLET1" true 13 5
+run_script piri-wallets.sh PIRI_WALLET_RPC_URL=https://rpc.example.org/v1
+check "exits zero" succeeded
+check "reads through it" called "--rpc-url https://rpc.example.org/v1"
+check "and not through Glif" not_called glif
+show_output_on_failure "$before"
+
+before=$failures
+new_case "mainnet"
+sed -e 's/^CHAIN_ID=.*/CHAIN_ID=314/' "$CHECKOUT/nodes/$NODE/node.env" >"$CASE/node.env"
+mv "$CASE/node.env" "$CHECKOUT/nodes/$NODE/node.env"
+chain_wallet "$WALLET0" true 12 0.5
+chain_wallet "$WALLET1" true 13 5
+run_script piri-wallets.sh
+check "exits zero" succeeded
+check "counts in FIL" said_line "^  piri-0 .* 0\.5000 FIL +low: send 1\.50 FIL$"
+check "reads mainnet through Glif's public endpoint" \
+  called "--rpc-url https://api.node.glif.io/rpc/v1"
+check "does not point at a faucet" not_said faucet
+show_output_on_failure "$before"
+
+before=$failures
+new_case "the chain cannot be read"
+touch "$STUB_STATE/cast-fails"
+run_script piri-wallets.sh
+check "exits non-zero" failed
+check "still prints piri-0's address" said_line "^  piri-0 +$WALLET0 +could not read"
+check "and piri-1's" said_line "^  piri-1 +$WALLET1 +could not read"
+check "says to run it again" said "run scripts/host/piri-wallets.sh again"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "no endpoint for the chain"
+sed -e 's/^CHAIN_ID=.*/CHAIN_ID=31337/' "$CHECKOUT/nodes/$NODE/node.env" >"$CASE/node.env"
+mv "$CASE/node.env" "$CHECKOUT/nodes/$NODE/node.env"
+run_script piri-wallets.sh
+check "exits non-zero" failed
+check "prints the addresses" said_line "^  piri-1 +$WALLET1$"
+check "says what to set" said "no JSON-RPC endpoint is known for chain 31337; set PIRI_WALLET_RPC_URL"
+check "asks the chain nothing" not_called "cast "
+show_output_on_failure "$before"
+
+before=$failures
+new_case "a Piri without a wallet address"
+rm "$STUB_STATE/bao/piri-1.owner_wallet_address"
+chain_wallet "$WALLET0" true 12 5
+run_script piri-wallets.sh
+check "exits non-zero" failed
+check "reports piri-0 as usual" said_line "^  piri-0 .* +ok$"
+check "says to run keygen.sh for piri-1" \
+  said "piri-1   no owner wallet address in OpenBao; run keygen.sh"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "OpenBao sealed"
+touch "$STUB_STATE/bao-sealed"
+run_script piri-wallets.sh
+check "exits non-zero" failed
+check "says so" said "OpenBao is sealed"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh prints the report"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "proof-of-$service"
+done
+chain_wallet "$WALLET0" false 0 0
+chain_wallet "$WALLET1" true 13 5
+run_script onboarding-request.sh
+check "exits zero" succeeded
+check "prints piri-0's need" said_line "^  piri-0 .* +send 6\.00 tFIL to register$"
+check "and piri-1's state" said_line "^  piri-1 .* +provider 13 .* +ok$"
+check "goes on to the hilt delegation" said "scripts/host/store-hilt-proof.sh -"
+check "reads nothing but addresses and proofs, and sends nothing" read_only
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh when the chain cannot be read"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "proof-of-$service"
+done
+touch "$STUB_STATE/cast-fails"
+run_script onboarding-request.sh
+check "still exits zero" succeeded
+check "still prints the addresses" said "$WALLET0"
+check "and the rest of the request" said "scripts/host/store-hilt-proof.sh -"
+show_output_on_failure "$before"
+
+echo
+if [ "$failures" -ne 0 ]; then
+  echo "$failures check(s) failed"
+  exit 1
+fi
+echo "all checks passed"
