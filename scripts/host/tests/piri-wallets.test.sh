@@ -241,6 +241,7 @@ check "piri-0 is a registered provider and ok" \
 check "piri-1 is low, topped up to 2 and rounded up to the cent" \
   said_line "^  piri-1 +$WALLET1 +provider 13 +0\.4123 tFIL +low: send 1\.59 tFIL$"
 check "lists only the low wallet to fund" said "    $WALLET1"
+check "and does not say there is nothing to fund" not_said "nothing to fund"
 check "and not the funded one" not_said "    $WALLET0"
 check "points at the Calibration faucet" said "https://forest-explorer.chainsafe.dev/faucet/calibnet"
 check "says how to use it" said "Paste one address into the box and click Claim tFIL"
@@ -308,6 +309,8 @@ run_script piri-wallets.sh PIRI_WALLET_RPC_URL=https://rpc.example.org/v1
 check "exits zero" succeeded
 check "reads through it" called "--rpc-url https://rpc.example.org/v1"
 check "and not through Glif" not_called glif
+check "says there is nothing to fund" said "Every wallet holds enough: nothing to fund."
+check "and lists none" not_said "To fund"
 show_output_on_failure "$before"
 
 before=$failures
@@ -332,6 +335,7 @@ check "exits non-zero" failed
 check "still prints piri-0's address" said_line "^  piri-0 +$WALLET0 +could not read"
 check "and piri-1's" said_line "^  piri-1 +$WALLET1$"
 check "stops asking the chain after the first failure" not_called "$WALLET1 --rpc-url"
+check "and does not say there is nothing to fund" not_said "nothing to fund"
 check "names the endpoint and says to run it again" \
   said "Could not check the wallets: https://api.calibration.node.glif.io/rpc/v1 did not answer as expected; run scripts/host/piri-wallets.sh again."
 show_output_on_failure "$before"
@@ -357,6 +361,7 @@ check "reports piri-0 as usual" said_line "^  piri-0 .* +ok$"
 check "says to run keygen.sh for piri-1" \
   said "piri-1   no owner wallet address in OpenBao; run keygen.sh"
 check "and does not blame the chain" not_said "Could not check the wallets"
+check "nor say there is nothing to fund" not_said "nothing to fund"
 show_output_on_failure "$before"
 
 before=$failures
