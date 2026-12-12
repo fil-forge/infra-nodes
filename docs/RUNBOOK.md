@@ -144,8 +144,8 @@ Prod/us-east-2's Piri keeps its blobs in S3-compatible object storage, through t
 section of its base config, because the piri dataset's 50 GiB quota is sized for its config and
 state. `node.env` commits `PIRI_S3_ENDPOINT` and `PIRI_S3_PATH` from the storage provider's details.
 The path is the provider's bucket followed by this Piri's folder in it, ending with a slash: with
-`fil-one/piri-0/`, blobs go under `piri-0/pdp/` and IPNI adverts under `piri-0/ipni/` in the bucket
-`fil-one`. `provision-apps.sh` refuses to start while either is empty, and asks for the access
+`fil-one/piri-0-mainnet/`, blobs go under `piri-0-mainnet/pdp/` and IPNI adverts under
+`piri-0-mainnet/ipni/` in the bucket `fil-one`. The Calibration Piri used `fil-one/piri-0/`. `provision-apps.sh` refuses to start while either is empty, and asks for the access
 key id and secret key, which it stores as `filone/external`'s `piri_s3_access_key_id` and
 `piri_s3_secret_access_key`. `deploy-apps.sh` refuses to start a Piri without all four.
 `piri init` copies the credentials into the config it writes on the piri dataset.
@@ -1721,7 +1721,7 @@ Two steps differ on prod:
 
 - **Its Piris share one object storage path.** `[repo.s3]` in
   `nodes/prod/us-east-2/apps/config/piri/piri-base-config.toml.tpl` is one section for every Piri,
-  with `PIRI_S3_PATH` (`fil-one/piri-0/`) from `node.env`. A second Piri there needs a path of its
+  with `PIRI_S3_PATH` (`fil-one/piri-0-mainnet/`) from `node.env`. A second Piri there needs a path of its
   own first, which takes a code change this procedure does not cover.
 - **Its platform deploy stops the apps once.** The host cannot reach its own public address, so
   Caddy carries each public hostname as an alias on the `filone` network. A new alias changes
