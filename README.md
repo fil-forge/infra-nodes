@@ -241,9 +241,9 @@ merging on the previous head's decision.
 The container images are outside all of this, and no ecosystem reads them. Piri and Ingot have a
 mechanism of their own: each dispatches its new digest here when it publishes, which is
 [how a change reaches a node](#how-a-change-reaches-a-node) above. The platform images are a hand
-edit: `nodes/staging/eu-central-3/platform/versions.env` names mutable tags, and
-`nodes/prod/us-east-2/platform/versions.env` pins digests. Automated bump pull requests for them are
-[FIL-1165][].
+edit: `nodes/prod/us-east-2/platform/versions.env` pins digests, and
+`nodes/staging/eu-central-3/platform/versions.env` pins Postgres by digest and names OpenBao by a
+mutable tag. Automated bump pull requests for them are [FIL-1165][].
 
 [FIL-1165]: https://linear.app/filecoin-foundation/issue/FIL-1165
 

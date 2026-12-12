@@ -5,6 +5,13 @@
 > staging. Promotion goes from staging to prod; see the RFC "Continuous Deployment to Staging"
 > ([fil-one/RFC#43](https://github.com/fil-one/RFC/pull/43),
 > `rfcs/2026-11-continuous-deployment-to-staging.md`).
+>
+> **Update 2026-12-08:** Staging moves straight to this node's Postgres by an app reset, rather than
+> to glibc's `C.UTF-8` on PostgreSQL 16 by
+> [#294](https://github.com/fil-forge/infra-nodes/pull/294)'s dump and restore
+> ([decision](2026-12-staging-postgres-18.md)). Where "Platform services" below says dev and
+> staging run `postgres:16-alpine` and will move to glibc's `C.UTF-8`, it describes the state and
+> the plan before that.
 
 `prod/us-east-2` is the first production FilOne appliance. It runs on IST-1, a provider's
 bare-metal machine with Ubuntu 26.04, and keeps its state on an encrypted ZFS mirror of the host's
