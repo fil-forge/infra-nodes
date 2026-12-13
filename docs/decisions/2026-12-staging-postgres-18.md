@@ -54,4 +54,5 @@ the timer before the merge would protect only a merge that comes after it.
 
 The guard is removed in a pull request of its own when the Alpine cluster is deleted; the runbook's
 last step lists what that touches. Until then, the runbook's way back is a revert of this change,
-after another app reset if the apps have run on the new cluster.
+after another app reset if the apps have run on the new cluster. Once the change that archives
+staging's WAL has merged, the revert also switches archiving off.

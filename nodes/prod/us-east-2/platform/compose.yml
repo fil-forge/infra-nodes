@@ -62,12 +62,52 @@ services:
       # C.UTF-8 sorts by code point and does not depend on the image's C
       # library.
       POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8 --encoding=UTF8
+    # The WAL archive. versions.env sets the mode and the timeout, off and 0
+    # until it is turned on; scripts/host/lib/walg.sh has the rest. With
+    # archiving on, every WAL segment goes to the backup bucket through WAL-G,
+    # and a segment is cut at least every 60 seconds while anything writes,
+    # which bounds what a restore from the archive can lose. A segment that
+    # fails to upload stays in pg_wal and is retried; the archive metrics and
+    # their alerts watch for it. filone-postgres-backup.timer takes the base
+    # backups, in a container of its own.
+    #
+    # filone-wal-push runs the WAL-G version and the config rendered for this
+    # cluster, both read from /etc/wal-g for each segment, so a new WAL-G pin
+    # or a new key needs no restart (config/postgres/wal-push.sh).
+    command:
+      - postgres
+      - -c
+      - archive_mode=${POSTGRES_ARCHIVE_MODE:?versions.env sets POSTGRES_ARCHIVE_MODE}
+      - -c
+      - archive_command=/usr/local/bin/filone-wal-push %p
+      - -c
+      - archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:?versions.env sets POSTGRES_ARCHIVE_TIMEOUT}
     volumes:
       - type: bind
         source: /mnt/data/fil-one/control/postgres
         target: /var/lib/postgresql
         bind:
           create_host_path: false
+      - type: bind
+        source: ./config/postgres/wal-push.sh
+        target: /usr/local/bin/filone-wal-push
+        read_only: true
+      # install-tools.sh installs each pinned WAL-G under a directory of its
+      # version here. The directory rather than the binary, and one Docker may
+      # create, so that Postgres starts before WAL-G is installed: the archive
+      # then fails, and alerts, instead of the platform.
+      - type: bind
+        source: /usr/local/lib/fil-one/wal-g
+        target: /opt/wal-g
+        read_only: true
+      # WAL-G's config, the version to run and the off switch, which every
+      # reconcile pass renders on tmpfs. The directory rather than a file, and
+      # one Docker may create: tmpfs is empty after a reboot, and Postgres has
+      # to start before a pass renders the files again.
+      - type: bind
+        source: /run/fil-one/walg
+        target: /etc/wal-g
+        read_only: true
     healthcheck:
       # -h 127.0.0.1 forces a TCP check; see the staging node's compose.yml.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U admin -d admin"]

@@ -1,0 +1,25 @@
+[Unit]
+# Push a base backup of the node's Postgres to the backup target in central.
+Description=FilOne node Postgres base backup
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The checkout lives where /etc/fil-one/node.conf says: /opt/fil-one on the
+# cloud nodes, /root/fil-one on the bare-metal staging host. systemd will not
+# take a variable as the program itself, hence bash in front.
+EnvironmentFile=/etc/fil-one/node.conf
+ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/backup-postgres.sh
+# WAL-G runs in a container the script starts with docker run, which a stop or
+# a timeout here would leave running without its client. A run that finished
+# has removed it already. Only while no run holds the base backup lock: a run
+# by hand uses the same container name, and this unit may have given up
+# waiting behind it. This unit's own run has released the lock by now: only
+# the script holds it, not the docker client it starts, and systemd has
+# stopped the script.
+ExecStopPost=-/usr/bin/flock -n /run/fil-one/postgres-backup.lock /usr/bin/docker rm -f filone-postgres-backup
+# A base backup reads the whole data directory, which can take hours. WAL-G
+# gives up at 11.5 hours inside its container; a run that has not finished in
+# half a day has hung.
+TimeoutStartSec=12h
