@@ -37,6 +37,9 @@ FILONE_POSTGRES_UID=999
 #   basebackup-archive        the archive the last good base backup went to,
 #                             and basebackup-running, a run's claim on it;
 #                             see postgres_backup_record
+#   ca-certificates.crt       a copy of the host's CA bundle, which WAL-G
+#                             verifies the bucket's certificate against: the
+#                             Postgres image ships no CA certificates
 #
 # A directory rather than a file, and one Docker may create: tmpfs is empty
 # after a reboot and Postgres has to start before a reconcile pass renders the
@@ -54,6 +57,11 @@ FILONE_WALG_DISCARD="$FILONE_WALG_DIR/discard-wal"
 # install-tools.sh installs each pinned WAL-G as <version>/wal-g under this
 # directory, which compose.yml binds into the Postgres container as /opt/wal-g.
 FILONE_WALG_LIB=/usr/local/lib/fil-one/wal-g
+
+# The host's CA bundle, copied into FILONE_WALG_DIR for WAL-G. The Postgres
+# image has no ca-certificates package, so without it every upload fails with
+# "x509: certificate signed by unknown authority".
+FILONE_HOST_CA_BUNDLE=${FILONE_HOST_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
 
 FILONE_POSTGRES_BACKUP_SERVICE=filone-postgres-backup.service
 FILONE_POSTGRES_BACKUP_TIMER=filone-postgres-backup.timer
@@ -239,6 +247,13 @@ write_walg_config() {
   archive="$(walg_archive_name "$sysid" "$walg_pgp_key")"
 
   install -d -m 0755 -o root -g root "$FILONE_WALG_DIR"
+  [ -s "$FILONE_HOST_CA_BUNDLE" ] ||
+    die "the host has no CA bundle at $FILONE_HOST_CA_BUNDLE, which WAL-G needs to verify the bucket"
+  if ! cmp -s "$FILONE_HOST_CA_BUNDLE" "$FILONE_WALG_DIR/ca-certificates.crt"; then
+    install -m 0444 "$FILONE_HOST_CA_BUNDLE" "$FILONE_WALG_DIR/.ca-certificates.crt.tmp" ||
+      die "could not copy the host's CA bundle for WAL-G"
+    mv -f "$FILONE_WALG_DIR/.ca-certificates.crt.tmp" "$FILONE_WALG_DIR/ca-certificates.crt"
+  fi
   # On stdin, so the secret is never in an argv.
   content="$(printf '%s\n' "$backup_bucket" "$backup_key_prefix" "$archive" "$backup_aws_region" \
     "$backup_access_key_id" "$backup_secret_access_key" "$walg_pgp_key" | python3 -c '
@@ -260,6 +275,8 @@ config = {
     # bucket keeps versions, which the key may not ask, and a refusal has the
     # same effect.
     "S3_ENABLE_VERSIONING": "disabled",
+    # The CA bundle of the host, copied beside this config: the image has none.
+    "WALG_S3_CA_CERT_FILE": "/etc/wal-g/ca-certificates.crt",
 }
 if key:
     config["WALG_PGP_KEY"] = key + "\n"
