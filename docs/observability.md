@@ -666,7 +666,7 @@ it carries the `-host` service name with the unit on the `unit` label, as on pro
 
 Two series measure what archiving Postgres's WAL would cost before archiving is turned on: how fast
 `pg_wal` would grow while archiving fails, the upload bandwidth it needs, and the size of a base
-backup. Prod's are what its switch-on waits for; staging archives already, so its figures include
+backup. Both nodes archive now, so their figures include
 what archiving adds, as below. Every reconcile pass reads them with `psql` in the platform's
 Postgres container and writes `postgres.prom` to the textfile collector, so they ship the way the
 deploy stamp does, with no Alloy change on either node. The pass reads them first, before it
