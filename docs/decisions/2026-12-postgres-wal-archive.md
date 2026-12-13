@@ -1,4 +1,4 @@
-# Postgres's WAL archive: on for `staging/eu-central-3` first, off on `prod/us-east-2`
+# Postgres's WAL archive: on for `staging/eu-central-3` and `prod/us-east-2`
 
 [RFC 37]'s "Archive" bullet asks for continuous WAL archiving with `archive_timeout = 60s` and
 scheduled base backups, sent to the backup target, unencrypted at first
@@ -8,9 +8,9 @@ takes a base backup. Both go to central's backup bucket under the node's prefix.
 
 Staging goes first. `staging/eu-central-3` archives with it switched on: its `platform/versions.env`
 sets `POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`, RFC 37's 60 seconds.
-`prod/us-east-2` has the same code switched off, with `off` and `0`. Turning it on there is a
-separate change, made once the preconditions below are met, among them a point-in-time restore from
-staging's archive that worked. Each node pins WAL-G in its own `node.env` and has its own copy of
+`prod/us-east-2` was built with the same code switched off, and was switched on on 2026-12-13,
+before staging's restore drill; [Prod switched on early](#prod-switched-on-early) records why and
+which preconditions below were met. Each node pins WAL-G in its own `node.env` and has its own copy of
 the Compose changes and the `archive_command` wrapper, since each node owns its files; the scripts
 in `scripts/host/`, the base backup's units and infra-central's alerts serve both.
 
@@ -124,6 +124,21 @@ the grant has applied, prod once it archives. The list starts empty: a node with
 off reports none of the series, and the base backup alert fires for a listed node with no stamp.
 Until staging is listed, nothing pages for its archive, and its series and logs are read in Grafana
 ([observability.md](../observability.md#the-postgres-wal-archive)).
+
+## Prod switched on early
+
+On 2026-12-13 the owner switched prod's archive on before the preconditions above were all met.
+Production capture for IST-1 starts on this node's Ingot, whose catalog lives in this Postgres, and
+until then the node had no Postgres backup at all. An archive that has not yet been restored from
+is better than none. Where each precondition stood:
+
+| # | Precondition | State at switch-on |
+|---|---|---|
+| 1 | Base backups pass the sentinel check | Met for prod: infra-central's access check passed 19 of 19 for `prod us-east-2` on 2026-12-13, including the conditional PUT and the 404 for a missing sentinel on the real bucket |
+| 2 | A point-in-time restore from staging's archive | Not yet. Accepted as a risk; the staging drill follows |
+| 3 | `install-tools.sh` on prod | Run with the switch-on |
+| 4 | The WAL-rate figures read | Not read. Prod's apps were reset on 2026-12-12, so its database is small and its WAL rate low; the archive alerts and `pg_wal` growth are watched instead |
+| 5 | Encryption | Decided: no client-side encryption for now. The archive relies on the bucket's SSE-S3 (AES-256), so anyone who can read central's backup bucket can read it. Client-side encryption waits for a fix to the history check or a replacement for WAL-G |
 
 ## The archive is named after the cluster
 
@@ -276,7 +291,7 @@ own.
 - **Merging this change**, once on each node. Prod's Postgres service gains a `command` and three
   binds, and staging's gains the archive settings on its command line and the same binds, so each
   one's definition hash changes. The next platform deploy recreates Postgres once, behind every
-  Piri's proving gate, with the apps stopped. Prod's comes back with archiving still off. Staging's
+  Piri's proving gate, with the apps stopped. Prod's switch-on reached the node in the same deploy, so prod's Postgres restarted once, with archiving on. Staging's
   comes back archiving; under the merge order above, that deploy follows #492's reset.
 - **Turning archiving on**, and turning it off again. Both settings are on the command line.
 - **Nothing else this adds.** A new WAL-G pin, a new backup key, a new public key and the off switch
@@ -290,4 +305,4 @@ the production archive, and after its promotion it would push a timeline history
 writer key cannot read the archive, so the restore needs a credential that can, from central. The
 Docker test restored a base backup and replayed the archive to a target time with `wal-g
 backup-fetch` and a `restore_command` of `wal-g wal-fetch %f %p`. The first restore from a node's
-archive is staging's, which prod's switch-on waits for.
+archive is staging's; prod switched on before it ran.

@@ -5,7 +5,7 @@
 #   scripts/host/tests/walg.test.sh
 #
 # Covers a node that takes backups but pins no WAL-G, for which nothing runs
-# at all; a node that pins it with archiving off in versions.env, as prod does,
+# at all; a node that pins it with archiving off in versions.env,
 # which renders nothing, disables the base backup timer and forgets the
 # archive's base backup; staging's versions.env, which turns it on; the
 # config WAL-G gets, its archive under the cluster's system identifier, the
@@ -341,14 +341,13 @@ check "asks Postgres nothing" not_called "^docker "
 
 setup "prod's versions.env" v3.0.10 ""
 FILONE_NODE_DIR="$NODES/prod/us-east-2"
-check "keeps archiving off" test "$(postgres_archive_mode_wanted)" = off
-check "and archive_timeout 0 with it" grep -qx 'POSTGRES_ARCHIVE_TIMEOUT=0' \
+check "turns archiving on" test "$(postgres_archive_mode_wanted)" = on
+check "and archive_timeout 60 with it" grep -qx 'POSTGRES_ARCHIVE_TIMEOUT=60' \
   "$NODES/prod/us-east-2/platform/versions.env"
 check "prod's node.env pins WAL-G with its checksum" \
   grep -qE '^WALG_SHA256=[0-9a-f]{64}$' "$NODES/prod/us-east-2/node.env"
 
-# Staging archives first; prod turns it on once a restore from staging's
-# archive has worked (docs/decisions/2026-12-postgres-wal-archive.md).
+# Both nodes archive (docs/decisions/2026-12-postgres-wal-archive.md).
 setup "staging's versions.env" v3.0.10 ""
 FILONE_NODE_DIR="$NODES/staging/eu-central-3"
 check "turns archiving on" test "$(postgres_archive_mode_wanted)" = on
