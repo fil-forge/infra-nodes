@@ -245,6 +245,8 @@ setup() {
   FILONE_SECRETS_DIR="$STUB_STATE/secrets"
   FILONE_BAO_TOKEN_FILE="$STUB_STATE/token"
   FILONE_WALG_DIR="$STUB_STATE/walg"
+  FILONE_HOST_CA_BUNDLE="$STUB_STATE/host-ca.crt"
+  printf -- "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n" >"$FILONE_HOST_CA_BUNDLE"
   FILONE_WALG_DISCARD="$FILONE_WALG_DIR/discard-wal"
   FILONE_WALG_LIB="$STUB_STATE/lib"
   FILONE_POSTGRES_BACKUP_LOCK="$STUB_STATE/run/postgres-backup.lock"
@@ -255,7 +257,7 @@ write_settings() {
   local name
   for name in FILONE_TAKES_BACKUPS WALG_VERSION REGION_LABEL FILONE_NODE_DIR FILONE_STATE_DIR \
     FILONE_METRICS_DIR FILONE_SECRETS_DIR FILONE_BAO_TOKEN_FILE FILONE_WALG_DIR \
-    FILONE_WALG_DISCARD FILONE_WALG_LIB FILONE_POSTGRES_BACKUP_LOCK; do
+    FILONE_WALG_DISCARD FILONE_WALG_LIB FILONE_POSTGRES_BACKUP_LOCK FILONE_HOST_CA_BUNDLE; do
     printf '%s=%q\n' "$name" "${!name}"
   done >"$STUB_STATE/settings"
   echo "FILONE_NODE=test/node" >>"$STUB_STATE/settings"
@@ -366,6 +368,9 @@ check "archives under the cluster's system identifier" \
   test "$(config_field WALG_S3_PREFIX)" = "s3://backups-bucket/us-east-2/postgres/$SYSID"
 check "sends a checksum with every upload" test "$(config_field AWS_REQUEST_CHECKSUM_CALCULATION)" = WHEN_SUPPORTED
 check "never asks for the bucket's versioning" test "$(config_field S3_ENABLE_VERSIONING)" = disabled
+check "verifies the bucket against the host's CA bundle" \
+  test "$(config_field WALG_S3_CA_CERT_FILE)" = /etc/wal-g/ca-certificates.crt
+check "copies the host's CA bundle beside the config" cmp -s "$FILONE_HOST_CA_BUNDLE" "$FILONE_WALG_DIR/ca-certificates.crt"
 check "sets no upload concurrency, which each command sets" test -z "$(config_field WALG_UPLOAD_CONCURRENCY)"
 check "has no encryption key" test -z "$(config_field WALG_PGP_KEY)"
 check "is readable by its owner alone" test "$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$FILONE_WALG_DIR/$SYSID.json")" = 0o400
@@ -374,6 +379,12 @@ check "removes another cluster's config" test ! -e "$FILONE_WALG_DIR/1234.json"
 check "hands archive_command the pinned WAL-G" test "$(cat "$FILONE_WALG_DIR/wal-g-version")" = v3.0.10
 check "names the archive" test "$(walg_config_archive "$SYSID")" = "$SYSID"
 check "keeps the secret out of every argv" not_called "EXAMPLESECRET"
+
+setup "a host without a CA bundle" v3.0.10 on
+rm -f "$FILONE_HOST_CA_BUNDLE"
+run write_walg_config
+check "fails" test "$status" -ne 0
+check "writes no config" test ! -e "$FILONE_WALG_DIR/$SYSID.json"
 
 setup "a new pin not installed yet" v3.0.10 on
 run write_walg_config
