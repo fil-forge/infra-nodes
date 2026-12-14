@@ -201,7 +201,7 @@ node's checkout installs and which do nothing without `vpn.conf`.
 
 ## Not yet run against a real gateway
 
-The script and its units are tested only against stubs (`scripts/host/tests/setup-vpn.test.sh`).
+The script and its units are tested only against stubs (`scripts/host/tests/setup-vpn.*.test.sh`).
 Not yet exercised: the package install, IKE and ESP negotiation with AWS using these proposals,
 NAT traversal, the rendered swanctl files as strongSwan parses them, the nftables table as `nft`
 parses it, the source NAT and MSS clamp on real container traffic, UFW's handling of the
