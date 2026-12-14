@@ -276,8 +276,8 @@ chain_wallet "$WALLET1" true 8 3
 rm "$STUB_STATE/chain/$WALLET0.id"
 run_script piri-wallets.sh
 check "exits non-zero" failed
-check "shows piri-0 without an ID" said_line "^  piri-0 +$WALLET0 +provider \? +3\.0000 tFIL +ok$"
-check "still reports piri-1" said_line "^  piri-1 +$WALLET1 +provider 8 +3\.0000 tFIL +ok$"
+check "shows piri-0 without an ID" said_line "^  piri-0 +$WALLET0 +provider \? +3\.0000 tFIL +✅ ok$"
+check "still reports piri-1" said_line "^  piri-1 +$WALLET1 +provider 8 +3\.0000 tFIL +✅ ok$"
 check "does not say every wallet holds enough" not_said "Every wallet holds enough"
 show_output_on_failure "$before"
 
