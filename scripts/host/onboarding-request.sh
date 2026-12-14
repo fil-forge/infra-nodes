@@ -70,8 +70,8 @@ Each <service>-proof.txt is that Piri's delegation below, one line, no trailing
 newline. It is not a secret: a delegation names its audience, and using one
 means holding that Piri's key.
 
-Central derives this node's Ingot identity rather than taking it as an argument.
-It should come out as the DID this node is configured with:
+Central derives the Ingot DID from the REGION. It should match the DID this node
+is configured with:
 
   $INGOT_DID
 
@@ -90,18 +90,38 @@ While central works on that, check each Piri's owner wallet:
 INFO
 # Not fatal: the addresses are printed even when the chain cannot be read, and
 # the rest of the request does not depend on it.
-piri_wallets_report "${piris[@]}" || true
+wallets_unchecked=""
+piri_wallets_report "${piris[@]}" || wallets_unchecked=1
+
+# What to do about the wallets, from what the report found.
+if [ -n "$PIRI_WALLETS_NEED_FUNDS" ]; then
+  cat <<INFO
+
+Fund the wallets marked 🆕 or ⚠️ above, and have every wallet at ✅ before
+provision-apps.sh below. Its first start registers each Piri in the provider
+registry with a transaction that sends 5 FIL from the Piri's wallet, so a new
+Piri's wallet needs 6 to cover the gas too. An unfunded wallet makes its Piri
+crash-loop on "wallet balance is too low".
+INFO
+  if [ -n "$wallets_unchecked" ]; then
+    cat <<INFO
+
+Some wallets could not be read, so they are not marked above. Check them with
+scripts/host/piri-wallets.sh before provision-apps.sh.
+INFO
+  fi
+elif [ -n "$wallets_unchecked" ]; then
+  cat <<INFO
+
+The wallets could not be checked, so nothing above says which need funds. A
+Piri that has never started needs 6 FIL in its wallet, and one that has
+should keep at least 1. Once the problem above is fixed, scripts/host/piri-wallets.sh
+says exactly what each needs. Have every wallet funded before
+provision-apps.sh below.
+INFO
+fi
 
 cat <<INFO
-
-Fund only the wallets the report marks 🆕 or ⚠️, as it says; when it says none
-needs funding, there is nothing to send. keygen.sh keeps a Piri's wallet
-through a reset, so a reset usually needs none. A new Piri's wallet is empty:
-each Piri registers itself in the provider registry on its first start, and
-that transaction sends 5 FIL from its wallet, so the report asks for 6 to cover
-the gas too. An unfunded wallet makes its Piri crash-loop on "wallet balance is
-too low". Have every wallet at ✅ before provision-apps.sh below, since that
-first start is what registers the Piri.
 
 Keep each owner wallet funded after registration. Piri sends every PDP
 transaction from it, from creating the proof set (a 0.1 FIL fee) to the proofs,
