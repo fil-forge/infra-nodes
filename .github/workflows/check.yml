@@ -57,7 +57,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - run: make check-script-tests
+      # VERBOSE=1 keeps every check's line in the log, where a laptop run
+      # prints only the failing files' output.
+      - run: make check-script-tests VERBOSE=1
 
   compose:
     runs-on: ubuntu-latest

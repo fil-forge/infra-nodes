@@ -47,17 +47,54 @@ check-shell:
 SCRIPT_TESTS := $(wildcard $(shell git ls-files --cached --others --exclude-standard -- '*.test.sh'))
 
 # The scripts' own tests: every *.test.sh in SCRIPT_TESTS. Each runs the script
-# under test against stub commands in a temporary directory, so it needs no
-# root and no node. Finding none means the listing broke, not that there is
-# nothing to test.
+# under test against stub commands in its own temporary directory, so it needs
+# no root and no node, and the files run side by side: JOBS at a time, one per
+# CPU core unless set, through a make started for that. JOBS=1 runs them one
+# after another.
+#
+# A file prints a line when it starts and one when it ends, and its full output
+# only when it fails, or for every file with VERBOSE=1, which CI sets. Every file
+# runs even after one fails, and the run ends with the list of those that did.
+# Finding no test file means the listing broke, not that there is nothing to
+# test.
+#
+# The largest files start first: they take longest, and starting them last
+# would leave the run waiting on them after the rest are done.
+JOBS ?= $(shell getconf _NPROCESSORS_ONLN)
+VERBOSE ?=
+SCRIPT_TEST_RUNS := $(addprefix run-script-test/,$(if $(SCRIPT_TESTS),$(shell ls -S $(SCRIPT_TESTS))))
+
+.PHONY: test
+test: check-script-tests
+
 .PHONY: check-script-tests
 check-script-tests:
 	@set -euo pipefail; \
 	[ -n "$(SCRIPT_TESTS)" ] || { echo "no *.test.sh found; is this a git checkout?" >&2; exit 1; }; \
-	for test in $(SCRIPT_TESTS); do \
-	  echo "==> $$test"; \
-	  bash "$$test"; \
-	done
+	[[ "$(JOBS)" =~ ^[1-9][0-9]*$$ ]] || { echo "JOBS must be a positive number, got '$(JOBS)'" >&2; exit 1; }; \
+	run_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/script-tests.XXXXXX")"; \
+	trap 'rm -rf "$$run_dir"' EXIT; \
+	mkdir "$$run_dir/logs"; \
+	: >"$$run_dir/results"; \
+	echo "running $(words $(SCRIPT_TESTS)) test files, $(JOBS) at a time"; \
+	SECONDS=0; \
+	$(MAKE) --no-print-directory -j$(JOBS) SCRIPT_TEST_RUN_DIR="$$run_dir" $(SCRIPT_TEST_RUNS); \
+	ended="$$(($$(wc -l <"$$run_dir/results")))"; \
+	failed="$$(sed -n 's/^FAIL //p' "$$run_dir/results")"; \
+	echo; \
+	if [ "$$ended" -ne $(words $(SCRIPT_TESTS)) ]; then \
+	  echo "only $$ended of $(words $(SCRIPT_TESTS)) test files reported a result" >&2; exit 1; \
+	elif [ -n "$$failed" ]; then \
+	  echo "$$(printf '%s\n' "$$failed" | wc -l | tr -d ' ') of $$ended test files failed in $${SECONDS}s:"; \
+	  printf '  %s\n' $$failed; exit 1; \
+	else \
+	  echo "all $$ended test files passed in $${SECONDS}s"; \
+	fi
+
+# One test file, for check-script-tests above to run several at once.
+.PHONY: $(SCRIPT_TEST_RUNS)
+$(SCRIPT_TEST_RUNS): run-script-test/%:
+	@VERBOSE="$(VERBOSE)" scripts/ci/run-script-test.sh "$*" "$(SCRIPT_TEST_RUN_DIR)" $(words $(SCRIPT_TESTS))
 
 # `compose config` resolves every interpolation, so it catches a variable a
 # compose file expects and no env file supplies — which on a node shows up as a
