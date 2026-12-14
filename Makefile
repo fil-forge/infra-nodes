@@ -11,7 +11,7 @@
 SHELL := /bin/bash
 
 .PHONY: check
-check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-import-replicas \
+check: check-tofu check-shell check-python check-script-tests check-python-tests check-compose check-bind-mounts check-import-replicas \
   check-import-ca
 
 # -backend=false because validating a root does not need its state, and reaching
@@ -65,7 +65,24 @@ VERBOSE ?=
 SCRIPT_TEST_RUNS := $(addprefix run-script-test/,$(if $(SCRIPT_TESTS),$(shell ls -S $(SCRIPT_TESTS))))
 
 .PHONY: test
-test: check-script-tests
+test: check-python-tests check-script-tests
+
+# The host scripts are Python on the standard library alone, run by a node's
+# system python3 straight from its checkout. uv installs the pinned ruff, ty
+# and pytest of uv.lock into .venv; nothing of it reaches a node.
+UV_RUN := uv run --frozen --quiet
+
+.PHONY: check-python
+check-python:
+	$(UV_RUN) ruff check
+	$(UV_RUN) ruff format --check
+	$(UV_RUN) ty check
+
+# In process against fakes, so the whole suite takes seconds. -n auto runs it
+# on every core.
+.PHONY: check-python-tests
+check-python-tests:
+	$(UV_RUN) pytest -n auto
 
 .PHONY: check-script-tests
 check-script-tests:
