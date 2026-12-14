@@ -135,7 +135,7 @@ is better than none. Where each precondition stood:
 | # | Precondition | State at switch-on |
 |---|---|---|
 | 1 | Base backups pass the sentinel check | Met for prod: infra-central's access check passed 19 of 19 for `prod us-east-2` on 2026-12-13, including the conditional PUT and the 404 for a missing sentinel on the real bucket |
-| 2 | A point-in-time restore from staging's archive | Not yet. Accepted as a risk; the staging drill follows |
+| 2 | A point-in-time restore from staging's archive | Not yet. Accepted as a risk. Met later on 2026-12-13: staging's first base backup restored to a named restore point, every table's row count matching the live cluster's at that point |
 | 3 | `install-tools.sh` on prod | Run with the switch-on |
 | 4 | The WAL-rate figures read | Not read. Prod's apps were reset on 2026-12-12, so its database is small and its WAL rate low; the archive alerts and `pg_wal` growth are watched instead |
 | 5 | Encryption | Decided: no client-side encryption for now. The archive relies on the bucket's SSE-S3 (AES-256), so anyone who can read central's backup bucket can read it. Client-side encryption waits for a fix to the history check or a replacement for WAL-G |
