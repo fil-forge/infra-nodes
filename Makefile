@@ -34,9 +34,27 @@ check-tofu:
 # in the context that uses them. -P SCRIPTDIR is what lets it find that file: the
 # scripts source it through a `$(dirname ...)` that no static check can resolve.
 # The CI scripts source nothing, so they need neither flag.
+#
+# Following lib.sh costs about a second per host script, and that line is nearly
+# all of the target's time, so its files are checked JOBS at a time, one
+# shellcheck per file. Each file's warnings go to their own file and are printed
+# in list order once every check has ended, so the output of two files never
+# interleaves.
 .PHONY: check-shell
 check-shell:
-	shellcheck -x -P SCRIPTDIR scripts/host/*.sh $(SCRIPT_TESTS)
+	@set -euo pipefail; \
+	[[ "$(JOBS)" =~ ^[1-9][0-9]*$$ ]] || { echo "JOBS must be a positive number, got '$(JOBS)'" >&2; exit 1; }; \
+	out_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/check-shell.XXXXXX")"; \
+	trap 'rm -rf "$$out_dir"' EXIT; \
+	files=(scripts/host/*.sh $(SCRIPT_TESTS)); \
+	status=0; \
+	printf '%s\0' "$${files[@]}" | \
+	  xargs -0 -n 1 -P $(JOBS) sh -c 'exec shellcheck -x -P SCRIPTDIR "$$2" >"$$1/$$(printf %s "$$2" | tr / %)" 2>&1' check-shell "$$out_dir" || \
+	  status=$$?; \
+	for file in "$${files[@]}"; do \
+	  cat "$$out_dir/$$(printf %s "$$file" | tr / %)" || status=1; \
+	done; \
+	exit "$$status"
 	find nodes -name '*.sh' -exec shellcheck {} +
 	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh
 
