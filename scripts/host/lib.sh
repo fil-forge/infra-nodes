@@ -1420,11 +1420,15 @@ piri_did() {
 #
 # Never dies, so a caller that prints more after it carries on, and prints
 # every address it has whatever else fails. Returns 1 when it could not report
-# on some wallet.
+# on some wallet. It sets PIRI_WALLETS_NEED_FUNDS to 1 when it printed a wallet
+# that needs funds, and to nothing when it did not, so a caller can say what to
+# do next without reading its own output back. Called in a command substitution,
+# the variable is lost with the subshell; call it directly.
 piri_wallets_report() {
   local rpc="${PIRI_WALLET_RPC_URL:-}" unit register="${PIRI_WALLET_REGISTER:-6}"
   local low="${PIRI_WALLET_LOW:-1}" top_up="${PIRI_WALLET_TOP_UP:-2}"
-  local service address registered id balance amount state reason="" status=0 needs_funds=""
+  local service address registered id balance amount state reason="" status=0
+  PIRI_WALLETS_NEED_FUNDS=""
 
   case "${CHAIN_ID:-}" in
   314159)
@@ -1497,17 +1501,17 @@ piri_wallets_report() {
       state="${state:-✅ funded; registers on first start}"
       registered="not registered"
     fi
-    [ -z "$amount" ] || needs_funds=1
+    [ -z "$amount" ] || PIRI_WALLETS_NEED_FUNDS=1
     printf '  %-8s %s  %-14s %10s %s  %s\n' "$service" "$address" "$registered" \
       "$(piri_wallet_balance "$balance")" "$unit" "$state"
   done
 
   if [ -n "$reason" ]; then
     printf '\n  Could not check the wallets: %s.\n' "$reason"
-  elif [ "$status" -eq 0 ] && [ -z "$needs_funds" ]; then
+  elif [ "$status" -eq 0 ] && [ -z "$PIRI_WALLETS_NEED_FUNDS" ]; then
     printf '\n  Every wallet holds enough: nothing to fund.\n'
   fi
-  if [ -n "$needs_funds" ] && [ "$unit" = tFIL ]; then
+  if [ -n "$PIRI_WALLETS_NEED_FUNDS" ] && [ "$unit" = tFIL ]; then
     cat <<'FAUCET'
 
   Claim tFIL for the underfunded addresses above from the Calibration faucet:

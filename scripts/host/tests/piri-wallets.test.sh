@@ -162,7 +162,7 @@ FILONE_NODE=$NODE
 STAGE=test
 REGION_LABEL=test-1
 PIRI_HOSTNAME_SUFFIX=test-1.example.org
-INGOT_DID=did:web:ingot.test-1.example.org
+INGOT_DID=did:web:s3.test-1.example.net
 CHAIN_ID=314159
 SERVICE_PROVIDER_REGISTRY_ADDRESS=$REGISTRY
 ${2:-}
@@ -416,6 +416,7 @@ run_script onboarding-request.sh
 check "exits zero" succeeded
 check "prints piri-0's need" said_line "^  piri-0 .* +🆕 send 6\.00 tFIL to register$"
 check "and piri-1's state" said_line "^  piri-1 .* +provider 13 .* +✅ ok$"
+check "tells the operator to fund what is marked" said "Fund the wallets marked"
 check "goes on to the hilt delegation" said "scripts/host/store-hilt-proof.sh -"
 check "reads nothing but addresses and proofs, and sends nothing" read_only
 show_output_on_failure "$before"
@@ -431,6 +432,38 @@ run_script onboarding-request.sh
 check "still exits zero" succeeded
 check "still prints the addresses" said "$WALLET0"
 check "and the rest of the request" said "scripts/host/store-hilt-proof.sh -"
+check "says the wallets could not be checked, without telling to fund the marked" \
+  said "The wallets could not be checked"
+check "and does not point at marks that are not there" not_said "Fund the wallets marked"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh when every wallet holds enough"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "proof-of-$service"
+done
+chain_wallet "$WALLET0" true 12 5
+chain_wallet "$WALLET1" true 13 5
+run_script onboarding-request.sh
+check "exits zero" succeeded
+check "the report says there is nothing to fund" said "nothing to fund"
+check "and it does not tell the operator to fund anything" not_said "Fund the wallets marked"
+check "nor say the wallets could not be checked" not_said "could not be checked"
+check "still reminds them to keep wallets funded" said "Keep each owner wallet funded"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh when one wallet cannot be read and another needs funds"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "proof-of-$service"
+done
+chain_wallet "$WALLET0" true 12 0.5
+# No chain files for WALLET1: its reads fail.
+run_script onboarding-request.sh
+check "tells the operator to fund what is marked" said "Fund the wallets marked"
+check "and that some could not be read" said "Some wallets could not be read"
 show_output_on_failure "$before"
 
 echo
