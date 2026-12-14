@@ -127,8 +127,10 @@ unwrap_at_central() {
 
 bao_is_unsealed() {
   # `bao status` exits 0 unsealed, 2 sealed, 1 unreachable, and needs no token.
+  # </dev/null: `docker exec -i` copies stdin into the process, so without it
+  # this would swallow a token or CSR the caller has yet to read.
   docker exec -i -e "BAO_ADDR=http://127.0.0.1:8200" "$FILONE_BAO_CONTAINER" \
-    bao status >/dev/null 2>&1
+    bao status </dev/null >/dev/null 2>&1
 }
 
 # Ask the operator for the wrapping token central minted for this node's seal
@@ -311,6 +313,11 @@ write_import_ca_issuer_policy() {
   bao policy write "$FILONE_IMPORT_CA_ISSUER_POLICY" - <<POLICY >/dev/null
 path "$FILONE_IMPORT_PKI_MOUNT/sign/client" {
   capabilities = ["update"]
+  # The role's max_ttl does not cap an explicit not_after, so the 180-day
+  # bound holds only while the token cannot set one.
+  denied_parameters = {
+    "not_after" = []
+  }
 }
 POLICY
 }

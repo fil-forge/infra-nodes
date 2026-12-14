@@ -73,7 +73,8 @@ Every pack the service accepts is sealed under keys derived from it, so replacin
 exist makes them unreadable. Write it once, before the first import, and never again.
 
 The certificates and the CA come from [the capture CA](#capture-ca), whose `server` and `trust`
-create the path. No other value may hold a quote or a line break. Store them with the `bao_exec`
+create the path, so on a new node run those two first: `kv patch` fails on a path that does not
+exist. No other value may hold a quote or a line break. Store them with the `bao_exec`
 helper defined under
 [the eu-central-3 staging appliance](../RUNBOOK.md#the-eu-central-3-staging-appliance-on-serverscom),
 with `patch`, each from a root-only file or from a prompt so no value lands in the shell's history:
@@ -117,7 +118,7 @@ It is EC P-256 and valid for two years; the certificates it issues are valid for
 OpenBao refuses one that would outlive the CA. `scripts/host/import-ca.sh` does everything below.
 Each subcommand checks what OpenBao returned with `openssl verify -x509_strict`, the check the
 boxes' Python 3.13 client makes, prints each certificate's subject, issuer and expiry, and warns
-about one that runs out within 30 days.
+about one that runs out within 30 days, or about the CA once it has less than 210 days left.
 
 Three tokens reach it:
 
@@ -125,9 +126,12 @@ Three tokens reach it:
 |---|---|---|
 | the root token | 1Password | `init` and `server` |
 | the issuer token | 1Password, never on the node | sign a box's CSR under the `client` role, and nothing else |
-| the host token | `/etc/fil-one/bao-token` | read the CA and list and read the certificates it issued, for expiry monitoring, and `trust`. It signs nothing |
+| the host token | `/etc/fil-one/bao-token` | read the CA and list and read the certificates it issued, and `trust`. It signs nothing |
 
 A token goes in on stdin, asked for without echo at a terminal.
+
+Nothing alerts on these certificates' expiry yet. The host token can read them for an exporter, but
+none is built, so track the server certificate's 180 days and the CA's two years by hand.
 
 ### Set it up
 
@@ -183,12 +187,20 @@ files and recreates the service, which drops connections for a few seconds while
 Before the server certificate's 180 days run out, run `server` again and deploy. A box's
 certificate is reissued the same way, with a new CSR.
 
+OpenBao refuses a certificate that would outlive the CA, so from the CA's last 180 days, 18 months
+after `init`, `sign` and `server` fail. The scripts do not yet replace a CA: plan the replacement,
+a new CA introduced with the switch below, before then.
+
 ### Switching from the earlier CA
 
 The service moves to the capture CA with no outage, in this order, deploying after each step:
 
 1. `init`.
-2. `trust --with-old`. The service accepts boxes under either CA.
+2. `trust --with-old`. The service accepts boxes under either CA. It also checks the service's
+   current certificate strictly against both CAs and warns if it fails, since a reinstalled box
+   would then refuse the service. Reissue that certificate under the earlier CA so it passes
+   before reinstalling any box; `server` cannot help yet, as boxes not yet reinstalled trust only
+   the earlier CA.
 3. Reinstall each box with a key and certificate from `sign`, and with both CAs as the CA it
    verifies the service against, since the service still presents its old certificate.
 4. Once every box is reinstalled, `server --ip <address>`. The service now presents a certificate
@@ -203,6 +215,9 @@ The service moves to the capture CA with no outage, in this order, deploying aft
      bao kv metadata delete -mount=filone import-ca
    unset BAO_TOKEN
    ```
+
+   The OpenBao snapshots already uploaded still hold the old key until they age out.
+7. Drop the earlier CA from each box's trust file at its next reinstall.
 
 ## The client list
 

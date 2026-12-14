@@ -7,7 +7,9 @@
 # Run by an operator in an SSM session. Every subcommand checks what OpenBao
 # returned with `openssl verify -x509_strict` and prints the subject, issuer
 # and expiry of each certificate, never a key or a token but the one init mints.
-# A certificate that runs out within 30 days gets a warning.
+# A certificate that runs out within 30 days gets a warning, and so does a CA
+# with less than 210 days left, since from then on it can no longer issue a
+# 180-day certificate.
 #
 #   init            Root token on stdin. Enables the PKI mount, generates the
 #                   CA (EC P-256, two years) unless it exists, writes the server
@@ -31,7 +33,9 @@
 #                   filone/import-ca ca_cert, for the switch from that CA.
 #
 # A token on stdin is its first line, or is asked for without echo when stdin
-# is a terminal. The next deploy-import.sh renders what server and trust wrote.
+# is a terminal. Every subcommand reads stdin before it runs anything through
+# `docker exec -i`, which would otherwise swallow it. The next deploy-import.sh
+# renders what server and trust wrote.
 #
 # Usage:
 #   scripts/host/import-ca.sh init
@@ -60,6 +64,9 @@ SERVICE_PATH=import-service
 OLD_CA_PATH=import-ca
 # 30 days, in seconds, for openssl x509 -checkend.
 WARN_SECONDS=2592000
+# 210 days: a CA with less left than a leaf's 180 days and the 30-day warning
+# refuses to issue one, since leaf_not_after_behavior is err.
+CA_WARN_SECONDS=18144000
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -92,7 +99,7 @@ sys.stdout.write(value)
 }
 
 # The subject, issuer and expiry of each certificate in a PEM file, and a
-# warning for any that runs out within 30 days.
+# warning for any that runs out within 30 days, or for a CA within 210 days.
 summarise() { # summarise <pem file>
   local dir="$WORK/summary" cert
   rm -rf "$dir"
@@ -103,8 +110,12 @@ summarise() { # summarise <pem file>
   ' "$1"
   for cert in "$dir"/*.pem; do
     openssl x509 -in "$cert" -noout -subject -issuer -enddate | sed 's/^/  /' >&2
-    openssl x509 -in "$cert" -noout -checkend "$WARN_SECONDS" >/dev/null ||
+    if ! openssl x509 -in "$cert" -noout -checkend "$WARN_SECONDS" >/dev/null; then
       echo "  WARNING: this certificate expires within 30 days" >&2
+    elif openssl x509 -in "$cert" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE' &&
+      ! openssl x509 -in "$cert" -noout -checkend "$CA_WARN_SECONDS" >/dev/null; then
+      echo "  WARNING: this CA expires within 210 days; it can no longer issue 180-day certificates, so replace it" >&2
+    fi
   done
 }
 
@@ -141,11 +152,11 @@ require_unsealed() {
 
 cmd_init() {
   [ "$#" -eq 0 ] || die "init takes no arguments"
-  require_unsealed
   echo "=== import capture CA: init ($FILONE_NODE) ===" >&2
   [ -t 0 ] && echo "  Paste this node's root token from 1Password. It is not echoed here." >&2
   BAO_TOKEN="$(read_token "root token")" || exit 1
   export BAO_TOKEN
+  require_unsealed
 
   if bao read "sys/mounts/$PKI" >/dev/null 2>&1; then
     echo "  PKI mount $PKI already enabled" >&2
@@ -208,7 +219,13 @@ cmd_init() {
   accessor="$(printf '%s' "$created" | python3 -c 'import json,sys; print(json.load(sys.stdin)["auth"]["accessor"])')" ||
     die "the token response carries no accessor"
   unset created
+  # Printed as soon as it is the only one, so a failure below cannot lose it.
   revoke_other_issuer_tokens "$accessor"
+  echo >&2
+  echo "Issuer token (accessor $accessor). Store it in 1Password now; it is not shown again:" >&2
+  printf '%s\n' "$token"
+  unset token
+  echo >&2
 
   fetch_ca
   echo "  capture CA:" >&2
@@ -216,11 +233,6 @@ cmd_init() {
   mark_openbao_written
   unset BAO_TOKEN
   request_openbao_snapshot >&2
-
-  echo >&2
-  echo "Issuer token (accessor $accessor). Store it in 1Password now; it is not shown again:" >&2
-  printf '%s\n' "$token"
-  unset token
 }
 
 # Revoke every issuer token but the one just minted, so a re-run of init
@@ -231,7 +243,9 @@ revoke_other_issuer_tokens() { # revoke_other_issuer_tokens <keep accessor>
   accessors="$(bao list -format=json auth/token/accessors |
     python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)))')" ||
     die "could not list token accessors"
-  while IFS= read -r accessor; do
+  # On fd 3: each bao call is a `docker exec -i`, which would swallow the rest
+  # of the list from stdin.
+  while IFS= read -r accessor <&3; do
     [ -n "$accessor" ] && [ "$accessor" != "$keep" ] || continue
     policies="$(bao token lookup -accessor -format=json "$accessor" 2>/dev/null |
       python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)["data"].get("policies") or []))' 2>/dev/null)" ||
@@ -240,7 +254,7 @@ revoke_other_issuer_tokens() { # revoke_other_issuer_tokens <keep accessor>
     bao token revoke -accessor "$accessor" >/dev/null ||
       die "could not revoke the earlier issuer token $accessor"
     echo "  earlier issuer token $accessor revoked" >&2
-  done <<<"$accessors"
+  done 3<<<"$accessors"
 }
 
 # --- sign ----------------------------------------------------------------------
@@ -248,13 +262,15 @@ revoke_other_issuer_tokens() { # revoke_other_issuer_tokens <keep accessor>
 cmd_sign() {
   local name="${1:-}" csr_file="${2:-}"
   [ -n "$name" ] && [ "$#" -le 2 ] || die "usage: $0 sign <name> [csr-file]"
+  # Before the list lookup, so a name holding a comma cannot match two entries.
+  [[ "$name" =~ ^capture-[A-Za-z0-9-]+$ ]] ||
+    die "$name does not match capture-[A-Za-z0-9-]+, the names the client role signs"
   case ",${IMPORT_SERVICE_ALLOWED_CLIENTS:-}," in
     *",$name,"*) ;;
     *) die "$name is not in IMPORT_SERVICE_ALLOWED_CLIENTS (${IMPORT_SERVICE_ALLOWED_CLIENTS:-empty});
        add it to node.env first, since the service refuses any other name" ;;
   esac
   [ -z "$csr_file" ] || [ -r "$csr_file" ] || die "cannot read $csr_file"
-  require_unsealed
 
   local issuer csr response cert
   issuer="$(read_token "issuer token")" || exit 1
@@ -266,6 +282,7 @@ cmd_sign() {
   fi
   printf '%s\n' "$csr" | openssl req -noout -verify >/dev/null 2>&1 ||
     die "that is not a CSR openssl can verify"
+  require_unsealed
 
   # The CA under the host token: the issuer token can sign and nothing else.
   fetch_ca
@@ -307,11 +324,11 @@ cmd_server() {
   [ -n "$ip" ] || die "usage: $0 server --ip <address>"
   python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "$ip" 2>/dev/null ||
     die "$ip is not an IP address"
-  require_unsealed
 
   [ -t 0 ] && echo "  Paste this node's root token from 1Password. It is not echoed here." >&2
   BAO_TOKEN="$(read_token "root token")" || exit 1
   export BAO_TOKEN
+  require_unsealed
   fetch_ca
 
   local response cert key issuing_ca
@@ -365,6 +382,18 @@ cmd_trust() {
     openssl verify -x509_strict -CAfile "$WORK/old-ca.pem" "$WORK/old-ca.pem" >/dev/null 2>&1 ||
       echo "  WARNING: the old CA fails strict verification" >&2
     cat "$WORK/old-ca.pem" >>"$WORK/client-ca.pem"
+
+    # Boxes reinstalled during the switch verify the service, strictly, against
+    # both CAs while it still presents its current certificate, so that
+    # certificate must pass that check before any box is reinstalled.
+    local live
+    if live="$(bao kv get -mount="$FILONE_BAO_MOUNT" -field=tls_cert "$SERVICE_PATH" 2>/dev/null)" &&
+      [ -n "$live" ]; then
+      printf '%s\n' "$live" | awk '/-----BEGIN CERTIFICATE-----/ { n++ } n == 1' >"$WORK/live-server.pem"
+      openssl verify -x509_strict -purpose sslserver -CAfile "$WORK/client-ca.pem" \
+        "$WORK/live-server.pem" >/dev/null 2>&1 ||
+        echo "  WARNING: the service's current certificate fails strict verification against these CAs; a reinstalled box on Python 3.13 will refuse it, so reissue it under the old CA before reinstalling any box" >&2
+    fi
   fi
 
   bao_replace_fields "$SERVICE_PATH" client_ca "$(cat "$WORK/client-ca.pem")" >&2

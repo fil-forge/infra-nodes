@@ -7,7 +7,8 @@
 # In order: init (and init again, which keeps the CA and revokes the first
 # issuer token), server for 127.0.0.1, trust --with-old and then trust, and
 # sign for a box CSR. Then the host token's reach (it lists and reads the CA's
-# certificates and cannot sign), names the script refuses, and the handshake:
+# certificates and cannot sign), the signs the script and OpenBao refuse
+# (including a not_after past the 180-day bound), and the handshake:
 # a server context loaded with tls_cert, tls_key and client_ca as the service
 # reads them, a client context with the box's certificate and the CA.
 #
@@ -108,19 +109,46 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
 { cat "$WORK/issuer"; cat "$WORK/box.csr"; } | import_ca sign capture-ci >"$WORK/tls/box.pem"
 
 echo "==> refusals"
-if { cat "$WORK/issuer"; cat "$WORK/box.csr"; } | import_ca sign capture-nope >/dev/null 2>&1; then
-  fail "sign accepted a name outside IMPORT_SERVICE_ALLOWED_CLIENTS"
+# Each must fail for its own reason, not for any failure at all.
+refuses() { # refuses <description> <expected stderr> <token file> <name>
+  local status=0
+  # The token on a line of its own: `bao token create -field=token` ends
+  # without a newline.
+  { printf '%s\n' "$(cat "$3")"; cat "$WORK/box.csr"; } | import_ca sign "$4" >/dev/null 2>"$WORK/refusal" || status=$?
+  [ "$status" -ne 0 ] || fail "sign accepted $1"
+  grep -q -- "$2" "$WORK/refusal" || {
+    cat "$WORK/refusal" >&2
+    fail "sign refused $1, but not with '$2'"
+  }
+}
+refuses "a name outside IMPORT_SERVICE_ALLOWED_CLIENTS" "not in IMPORT_SERVICE_ALLOWED_CLIENTS" \
+  "$WORK/issuer" capture-nope
+refuses "an allowed name outside capture-*" "does not match capture-" "$WORK/issuer" box-other
+refuses "the first issuer token after init minted another" "OpenBao refused to sign" \
+  "$WORK/issuer-1" capture-ci
+refuses "under the host token" "OpenBao refused to sign" "$WORK/bao-token" capture-ci
+
+# Straight at OpenBao under the issuer token, past the script's own checks: the
+# client role refuses a name outside capture-*, and the policy refuses a
+# not_after, which the role's max_ttl would not cap.
+as_issuer() {
+  docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN="$(cat "$WORK/issuer")" \
+    "$CONTAINER" bao "$@"
+}
+if as_issuer write import-pki/sign/client common_name=box-other csr=- <"$WORK/box.csr" >/dev/null 2>&1; then
+  fail "the client role signed a name outside capture-*"
 fi
-# In the allow-list but outside the client role's capture-* names.
-if { cat "$WORK/issuer"; cat "$WORK/box.csr"; } | import_ca sign box-other >/dev/null 2>&1; then
-  fail "sign accepted a name the client role does not allow"
+far="$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) + d.timedelta(days=600)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+if as_issuer write import-pki/sign/client common_name=capture-ci not_after="$far" csr=- \
+  <"$WORK/box.csr" >/dev/null 2>"$WORK/refusal"; then
+  fail "the issuer token signed with a not_after past the 180-day bound"
 fi
-if { cat "$WORK/issuer-1"; cat "$WORK/box.csr"; } | import_ca sign capture-ci >/dev/null 2>&1; then
-  fail "the first issuer token still signs after init minted another"
-fi
-if { cat "$WORK/bao-token"; cat "$WORK/box.csr"; } | import_ca sign capture-ci >/dev/null 2>&1; then
-  fail "the host token signs"
-fi
+grep -q 'permission denied' "$WORK/refusal" || {
+  cat "$WORK/refusal" >&2
+  fail "the not_after sign failed, but not on the issuer policy"
+}
+as_issuer write import-pki/sign/client common_name=capture-ci ttl=4320h csr=- <"$WORK/box.csr" >/dev/null ||
+  fail "the issuer token cannot sign a plain 180-day request"
 
 echo "==> the host token's reach"
 host() {
