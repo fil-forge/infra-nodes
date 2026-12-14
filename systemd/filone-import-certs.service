@@ -1,0 +1,21 @@
+[Unit]
+# Write when the import service's mutual-TLS certificates expire for Alloy's
+# textfile collector: the CAs it trusts and its own certificate from the files
+# deploy-import.sh renders, and each allow-listed client's newest certificate
+# from OpenBao's import-pki engine. Started by filone-import-certs.timer, which
+# the import service's runbook enables. On a node without the import service
+# it writes nothing.
+Description=FilOne node import service certificate expiry report
+# It reads OpenBao through docker exec.
+After=docker.service
+
+[Service]
+Type=oneshot
+# The checkout lives where /etc/fil-one/node.conf says. systemd will not take a
+# variable as the program itself, hence bash in front.
+EnvironmentFile=/etc/fil-one/node.conf
+ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/report-import-certs.sh
+# A run reads two files and a handful of certificates from OpenBao, in seconds.
+# One that hangs on Docker or OpenBao gives up rather than pile up behind the
+# timer.
+TimeoutStartSec=120

@@ -1650,14 +1650,11 @@ quarterly restore drill.
 **The Postgres WAL archive and base backups.** Postgres archives every WAL segment through WAL-G to
 `<region>/postgres/<system identifier>/wal_005/` in the backup bucket, and
 `filone-postgres-backup.timer` adds a base backup to `<region>/postgres/<system
-identifier>/basebackups_005/` once a day. Staging archives: its `platform/versions.env` sets
-`POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`. On `prod/us-east-2` it is built and
-switched off, with `off` and `0`, and [the decision
-record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on) lists what must be in
-place before a change sets them to `on` and `60`, a point-in-time restore from staging's archive
-among them. Until central's writer policy grants the base backup's sentinel check, which
-[fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590) adds, staging's
-base backups fail with a 403 while its WAL uploads, so its archive cannot be restored yet. A restore
+identifier>/basebackups_005/` once a day. Both nodes archive: each `platform/versions.env` sets
+`POSTGRES_ARCHIVE_MODE=on` and `POSTGRES_ARCHIVE_TIMEOUT=60`, and each has taken base backups since
+2026-12-13. [The decision record](decisions/2026-12-postgres-wal-archive.md#prod-switched-on-early) says why
+prod switched on before staging's restore had been tried. Staging's archive was restored the same
+day, following "Restore Postgres from the archive into a scratch cluster" below. A restore
 to a point in time needs a base backup from before that point and every segment after it, so the
 archive reaches back as far as the oldest base backup the bucket still holds, after which the bucket
 expires base backups and segments alike: 7 days on staging, as
@@ -1741,39 +1738,90 @@ Each pass stamps the archiver's state, and each base backup its time, as describ
 every upload, which the bucket's Object Lock requires. Besides writing, it reads only timeline
 history files, which central's writer policy lets it read under the node's own prefix, and a base
 backup's stop sentinel, which v3.0.10 checks for once it has started the backup in Postgres and
-reserved its name, and which the policy grants once
-[fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590) applies. The key
+reserved its name, and which the policy grants since
+[fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590). The key
 can't delete a backup or change a locked version, but a put to an existing key adds a newer current
 version, so a restore after a leaked key reads the versions written before the leak; central's
 [backup target
 decision](https://github.com/fil-forge/infra-central/blob/main/docs/decisions/2026-11-appliance-backup-target.md)
 says more.
 
-**Restore Postgres from the archive into a scratch cluster.** This has been exercised in Docker
-only, not yet from a node's archive. The first is a restore from staging's, which prod's archiving
-waits for, and it needs a base backup in that archive. Run it on a machine with Docker and a
-credential that can read the backup bucket, from central; the node's writer key cannot. Use the
-image the node's `versions.env` pins and the WAL-G version its `node.env` pins, and give WAL-G a
-config like the node's, with the reading credential and with `WALG_S3_PREFIX` naming the archive to
-restore. Start the scratch cluster with `archive_mode=off`: it has the production cluster's system
-identifier, and once promoted it would push into the production archive.
+**Restore Postgres from the archive into a scratch cluster.** Staging's archive was restored this
+way on 2026-12-13, on the staging host itself. Run it on a machine with Docker and a credential
+that can read the backup bucket, from central; the node's writer key cannot. An SSO session's
+credentials work, with their session token. Use the image the node's `versions.env` pins and the
+WAL-G binary its `node.env` pins, which `install-tools.sh` puts under
+`/usr/local/lib/fil-one/wal-g/<version>/` on a node.
+
+Give WAL-G a config like the node's, which is `/run/fil-one/walg/<system identifier>.json`, in a
+scratch directory of its own: the node's `AWS_REGION`, the reading credential in place of the
+node's, `S3_ENABLE_VERSIONING` set to `disabled`, and a `WALG_S3_PREFIX` naming the archive to
+restore. That is the node's own prefix for the cluster running now. For a cluster that is gone, such
+as one lost with the node's control volume, it is
+`s3://<bucket>/<region>/postgres/<the lost cluster's system identifier>`, since a rebuilt node
+archives under a new identifier. The image has no CA bundle, so mount the host's and point
+`WALG_S3_CA_CERT_FILE` at it. Keep the config readable by root and the container's user only, and
+delete it afterwards.
+
+```json
+{
+  "WALG_S3_PREFIX": "s3://<bucket>/<region>/postgres/<system identifier>",
+  "AWS_REGION": "<the node's AWS_REGION>",
+  "AWS_ACCESS_KEY_ID": "<reading credential>",
+  "AWS_SECRET_ACCESS_KEY": "<reading credential>",
+  "AWS_SESSION_TOKEN": "<reading credential, for an SSO session>",
+  "S3_ENABLE_VERSIONING": "disabled",
+  "WALG_S3_CA_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"
+}
+```
+
+The scratch directory, the config (mode 0600) and an empty `pgdata` inside the directory are all
+owned by the image's Postgres user, UID 999. Then fetch a base backup and set the recovery target:
 
 ```sh
-wal-g --config restore.json backup-list
-wal-g --config restore.json backup-fetch "$PGDATA" LATEST   # or a backup's name from before the target
-chmod 0700 "$PGDATA"
-touch "$PGDATA/recovery.signal"
-cat >>"$PGDATA/postgresql.auto.conf" <<'CONF'
-restore_command = 'wal-g --config /path/to/restore.json wal-fetch %f %p'
+D=/root/restore-scratch   # holds restore.json and pgdata/
+WALG=/usr/local/lib/fil-one/wal-g/<version>
+IMAGE=<POSTGRES_IMAGE from the node's platform/versions.env>
+run() {
+  docker run --rm -u 999:999 -v "$D:/scratch" -v "$WALG:/opt/walg:ro" \
+    -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro "$IMAGE" "$@"
+}
+run /opt/walg/wal-g --config /scratch/restore.json backup-list
+run /opt/walg/wal-g --config /scratch/restore.json backup-fetch /scratch/pgdata LATEST   # or a backup's name from before the target
+chmod 0700 "$D/pgdata"
+touch "$D/pgdata/recovery.signal"
+cat >>"$D/pgdata/postgresql.auto.conf" <<'CONF'
+restore_command = '/opt/walg/wal-g --config /scratch/restore.json wal-fetch %f %p'
 recovery_target_time = '<UTC time to stop at>'
 recovery_target_action = 'promote'
 CONF
-postgres -D "$PGDATA" -c archive_mode=off
+chown -R 999:999 "$D/pgdata"
+```
+
+Start the scratch cluster with `archive_mode=off`: it has the production cluster's system
+identifier, and once promoted it would push into the production archive. Start `postgres` itself as
+the entrypoint. The image's entrypoint checks its own data directory, finds it empty and refuses to
+start without a superuser password. With `listen_addresses` empty the cluster takes connections on
+its socket only.
+
+```sh
+docker run -d --name restore-scratch -u 999:999 -v "$D:/scratch" -v "$WALG:/opt/walg:ro" \
+  -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+  --entrypoint postgres "$IMAGE" -D /scratch/pgdata -c archive_mode=off -c listen_addresses=''
+docker logs -f restore-scratch
 ```
 
 Postgres replays the archive to the target, logs `recovery stopping before commit` and `selected new
 timeline ID`, then promotes and accepts connections. Leave out `recovery_target_time` to replay to
-the end of the archive.
+the end of the archive. Query it with `docker exec restore-scratch psql -U <the node's
+POSTGRES_USER> -d <database>`, then remove the container, the scratch directory and the config.
+
+To test the archive rather than recover from it, stop at a named point instead of a time. Run
+`select pg_create_restore_point('<name>')` on the live cluster, which writes only a WAL record, and
+then `select pg_switch_wal()` so the segment holding it archives at once. Set
+`recovery_target_name = '<name>'` in place of `recovery_target_time`, and compare each table's row
+count in the scratch cluster with the live counts taken at the point. Postgres logs `recovery
+stopping at restore point`.
 
 **Give a node a new host token.** The host token is the OpenBao token every deploy, reconcile pass
 and snapshot runs as, under the `filone-host` policy. A node provisioned before snapshots existed
@@ -2339,8 +2387,7 @@ archive has its first, so the journal shows each attempt:
   grant the sentinel check yet. Central adds it in
   [fil-forge/infra-central#590](https://github.com/fil-forge/infra-central/pull/590), and
   [the decision record](decisions/2026-12-postgres-wal-archive.md#before-prod-turns-it-on) says why.
-  Staging fails this way on every attempt until that applies, and is not on the alert's list until
-  then. If the 403 goes on after that PR has merged, run central's
+  If the 403 goes on after that PR has merged, run central's
   `scripts/check-appliance-backup-access.sh <stage> <region>` with administrator credentials for the
   stage's account. If its `get ..._backup_stop_sentinel.json` fails too, the grant has not applied
   yet. If that passes and `get missing ..._backup_stop_sentinel.json returns 404` fails, S3 answers
