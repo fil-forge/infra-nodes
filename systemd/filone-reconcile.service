@@ -12,7 +12,7 @@ Type=oneshot
 # cloud nodes, /root/fil-one on the bare-metal staging host. systemd will not
 # take a variable as the program itself, hence bash in front.
 EnvironmentFile=/etc/fil-one/node.conf
-ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/reconcile.sh
+ExecStart=/usr/bin/python3 ${FILONE_CHECKOUT}/scripts/host/reconcile.py
 
 # Long enough for an image pull, a proving-window wait and both health gates.
 # Shorter than this and a deploy that is working normally gets killed halfway.

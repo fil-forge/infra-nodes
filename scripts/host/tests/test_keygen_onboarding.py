@@ -390,7 +390,7 @@ reset or when adding a Piri. If the Ingot DID above has not changed since it was
 stored and central's run says "returning the delegation issued earlier", there
 is nothing to store; start the apps:
 
-  scripts/host/provision-apps.sh
+  scripts/host/provision-apps.py
 
 If the Ingot DID changed, that same message means central returned the old
 DID's delegation and Ingot's S3 calls will get 403s. Ask central to run
@@ -401,10 +401,10 @@ below.
 """
 
 REQUEST_TAIL = """ingot-proof.txt lands on your own machine, so paste the delegation into
-store-hilt-proof.sh over stdin, then start the apps:
+store-hilt-proof.py over stdin, then start the apps:
 
-  scripts/host/store-hilt-proof.sh -
-  scripts/host/provision-apps.sh
+  scripts/host/store-hilt-proof.py -
+  scripts/host/provision-apps.py
 
 infra-central's docs/appliance-onboarding.md covers central's side of this.
 """

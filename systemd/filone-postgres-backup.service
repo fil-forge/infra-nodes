@@ -10,7 +10,7 @@ Type=oneshot
 # cloud nodes, /root/fil-one on the bare-metal staging host. systemd will not
 # take a variable as the program itself, hence bash in front.
 EnvironmentFile=/etc/fil-one/node.conf
-ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/backup-postgres.sh
+ExecStart=/usr/bin/python3 ${FILONE_CHECKOUT}/scripts/host/backup-postgres.py
 # WAL-G runs in a container the script starts with docker run, which a stop or
 # a timeout here would leave running without its client. A run that finished
 # has removed it already. Only while no run holds the base backup lock: a run

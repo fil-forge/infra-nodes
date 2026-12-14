@@ -12,12 +12,54 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-# shellcheck disable=SC1091 # sourced for its helpers alone
-. "$ROOT/scripts/host/lib.sh"
 
-# render_template makes its files 0400 before it writes them, which only root
-# gets past, and this runs as the runner's user: their mktemp modes stand.
-chmod() { :; }
+die() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+# The image a node's apps/versions.env pins under a name, the last
+# assignment winning, as deploy-import.py reads it.
+apps_pin() {
+  sed -n "s/^$2=//p" "$1/apps/versions.env" | tail -n 1
+}
+
+# Render pgbouncer.ini and userlist.txt for a node into a directory through
+# the helpers deploy-import.py renders them with, from a sample DSN.
+render_pgbouncer() {
+  python3 -I - "$ROOT/scripts/host" "$1" "$2" "$SAMPLE_DSN" <<'PY'
+import os
+import sys
+
+sys.dont_write_bytecode = True
+host_dir, node, secrets, dsn = sys.argv[1:]
+sys.path.insert(0, host_dir)
+
+from filone import import_service, lib  # noqa: E402
+from filone.system import Files, Host, SubprocessRunner, entrypoint  # noqa: E402
+
+
+def main(h, argv):
+    import_service.import_ledger_fields_export(h, "the sample ledger DSN", dsn)
+    import_service.import_pgbouncer_pool_export(h, 2)
+    lib.render_template(
+        h, f"{node}/apps/templates/import-pgbouncer.ini.tpl", f"{secrets}/pgbouncer.ini"
+    )
+    line = import_service.import_pgbouncer_auth_line(h.env["LEDGER_USER"], "sample-password")
+    h.files.write(f"{secrets}/userlist.txt", line + "\n", 0o600)
+    return 0
+
+
+def system():
+    # Files the runner's user owns, where a node's root owns them.
+    owner = (os.getuid(), os.getgid())
+    return Host(runner=SubprocessRunner(), files=Files(owner=owner), env=dict(os.environ))
+
+
+Host.system = staticmethod(system)
+entrypoint(main)
+PY
+}
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-import-replicas.XXXXXX")"
 container=""
@@ -41,31 +83,21 @@ for env in "$ROOT"/nodes/*/node.env "$ROOT"/nodes/*/*/node.env; do
   node="$(dirname "$env")"
   [ -f "$node/apps/import-replicas.yml" ] || continue
   name="${node#"$ROOT"/}"
-  # Read by apps_pin.
-  # shellcheck disable=SC2034
-  FILONE_NODE_DIR="$node"
-
   echo "==> $name: haproxy -c on config/import-lb/haproxy.cfg"
   docker run --rm --entrypoint haproxy \
     -v "$node/apps/config/import-lb/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" \
-    "$(apps_pin IMPORT_LB_IMAGE)" -c -dW -f /usr/local/etc/haproxy/haproxy.cfg
+    "$(apps_pin "$node" IMPORT_LB_IMAGE)" -c -dW -f /usr/local/etc/haproxy/haproxy.cfg
 
   echo "==> $name: PgBouncer on a rendered pgbouncer.ini"
-  # render_template writes its temporary file here, as on the node's tmpfs.
-  # shellcheck disable=SC2034
-  FILONE_SECRETS_DIR="$WORK"
   secrets="$WORK/${name//\//-}"
   mkdir -p "$secrets"
-  import_ledger_fields_export "the sample ledger DSN" "$SAMPLE_DSN"
-  import_pgbouncer_pool_export 2
-  render_template "$node/apps/templates/import-pgbouncer.ini.tpl" "$secrets/pgbouncer.ini" || true
-  import_pgbouncer_auth_line "$LEDGER_USER" sample-password >"$secrets/userlist.txt"
+  render_pgbouncer "$node" "$secrets"
   # As this runner's user, which owns the rendered files, where the node gives
   # them to the image's own user.
   container="$(docker run -d --read-only --user "$(id -u):$(id -g)" \
     -v "$secrets:/run/pgbouncer:ro" \
     -v "$node/apps/config/import-service/rds-us-east-2-bundle.pem:/etc/pgbouncer/rds-us-east-2-bundle.pem:ro" \
-    "$(apps_pin IMPORT_PGBOUNCER_IMAGE)" /run/pgbouncer/pgbouncer.ini)"
+    "$(apps_pin "$node" IMPORT_PGBOUNCER_IMAGE)" /run/pgbouncer/pgbouncer.ini)"
   deadline=$(($(date +%s) + START_SECONDS))
   # The compose healthcheck's own test: listening on 6432 (0x1920).
   until docker exec "$container" grep -q ':1920 00000000:0000 0A' /proc/net/tcp 2>/dev/null; do

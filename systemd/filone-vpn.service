@@ -18,7 +18,7 @@ RemainAfterExit=yes
 # The checkout lives where /etc/fil-one/node.conf says. systemd will not take a
 # variable as the program itself, hence bash in front.
 EnvironmentFile=/etc/fil-one/node.conf
-ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/setup-vpn.sh up
+ExecStart=/usr/bin/python3 ${FILONE_CHECKOUT}/scripts/host/setup-vpn.py up
 TimeoutStartSec=60
 
 [Install]

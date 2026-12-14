@@ -27,16 +27,13 @@ check-tofu:
 	  tofu -chdir="$$root" validate; \
 	done
 
-# The host scripts run as root on a box nobody watches, so a quoting mistake in
-# one of them is an outage rather than a typo.
+# The CI scripts and the nodes' container scripts. The host scripts are Python,
+# which check-python lints.
 #
-# -x follows the `. lib.sh` in each script, so the helpers it defines are checked
-# in the context that uses them. -P SCRIPTDIR is what lets it find that file: the
-# scripts source it through a `$(dirname ...)` that no static check can resolve.
-# The CI scripts source nothing, so they need neither flag.
+# -x -P SCRIPTDIR lets a test file follow what it sources from its own directory.
 .PHONY: check-shell
 check-shell:
-	shellcheck -x -P SCRIPTDIR scripts/host/*.sh $(SCRIPT_TESTS)
+	shellcheck -x -P SCRIPTDIR $(SCRIPT_TESTS)
 	find nodes -name '*.sh' -exec shellcheck {} +
 	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh
 
@@ -117,7 +114,7 @@ $(SCRIPT_TEST_RUNS): run-script-test/%:
 # compose file expects and no env file supplies — which on a node shows up as a
 # service starting with an empty password.
 #
-# A node's apps/import-replicas.yml, which deploy-import.sh adds when
+# A node's apps/import-replicas.yml, which deploy-import.py adds when
 # IMPORT_SERVICE_REPLICAS is set, is checked merged over its compose.yml too,
 # here and in check-bind-mounts.
 #
@@ -203,7 +200,7 @@ check-bind-mounts:
 check-import-replicas:
 	scripts/ci/check-import-replicas.sh
 
-# scripts/host/import-ca.sh against the pinned OpenBao in dev mode: init,
+# scripts/host/import-ca.py against the pinned OpenBao in dev mode: init,
 # server, trust and sign, then a mutual-TLS handshake under Python 3.13 with
 # what they issued, which the stub tests cannot show. Needs a Docker daemon.
 .PHONY: check-import-ca

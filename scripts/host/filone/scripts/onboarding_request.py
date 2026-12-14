@@ -143,7 +143,7 @@ def main(h: Host, argv: list[str]) -> int:
             'stored and central\'s run says "returning the delegation issued earlier", there\n'
             "is nothing to store; start the apps:\n"
             "\n"
-            "  scripts/host/provision-apps.sh\n"
+            "  scripts/host/provision-apps.py\n"
             "\n"
             "If the Ingot DID changed, that same message means central returned the old\n"
             "DID's delegation and Ingot's S3 calls will get 403s. Ask central to run\n"
@@ -155,10 +155,10 @@ def main(h: Host, argv: list[str]) -> int:
 
     h.write_out(
         "ingot-proof.txt lands on your own machine, so paste the delegation into\n"
-        "store-hilt-proof.sh over stdin, then start the apps:\n"
+        "store-hilt-proof.py over stdin, then start the apps:\n"
         "\n"
-        "  scripts/host/store-hilt-proof.sh -\n"
-        "  scripts/host/provision-apps.sh\n"
+        "  scripts/host/store-hilt-proof.py -\n"
+        "  scripts/host/provision-apps.py\n"
         "\n"
         "infra-central's docs/appliance-onboarding.md covers central's side of this.\n"
     )

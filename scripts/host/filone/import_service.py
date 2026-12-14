@@ -316,7 +316,8 @@ def ledger_dsn_fields(dsn: str) -> list[str]:
     for name in fields:
         if name not in _LEDGER_KEYWORDS:
             raise refuse(
-                f"sets {name}, which PgBouncer would not carry; take it out or map it in lib.sh"
+                f"sets {name}, which PgBouncer would not carry; "
+                "take it out or map it in ledger_dsn_fields"
             )
 
     if fields.get("sslmode") != "verify-full":
