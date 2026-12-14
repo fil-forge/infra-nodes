@@ -10,9 +10,27 @@ services:
     # path has to be one of those three.
     user: "0:0"
     command: ["server", "-config=/etc/openbao/bao.hcl"]
-    environment: ["VAULT_TRANSIT_SEAL_TOKEN=${SEAL_TOKEN}"]
+    # The node id and addresses on the peer link come from the machine's
+    # machine.env; scripts/host/lib/openbao.sh describes the link.
+    environment:
+      - VAULT_TRANSIT_SEAL_TOKEN=${SEAL_TOKEN}
+      - BAO_RAFT_NODE_ID=${OPENBAO_NODE_ID:?set OPENBAO_NODE_ID in machines/<letter>/machine.env}
+      - BAO_API_ADDR=https://${OPENBAO_ADDRESS:?set OPENBAO_ADDRESS in machines/<letter>/machine.env}:8210
+      - BAO_CLUSTER_ADDR=https://${OPENBAO_ADDRESS}:8201
+    # Only on the machine's own address; openbao-firewall.sh drops both ports
+    # to every address but the peers'.
+    ports:
+      - ${OPENBAO_ADDRESS}:8210:8210
+      - ${OPENBAO_ADDRESS}:8201:8201
     volumes:
       - ./config/openbao/bao.hcl:/etc/openbao/bao.hcl:ro
+      # The key, certificate and peers' pins from openbao-peer-cert.sh.
+      - type: bind
+        source: ${FILONE_CONTROL_DIR}/openbao-tls
+        target: /etc/openbao/tls
+        read_only: true
+        bind:
+          create_host_path: false
       # create_host_path: false so a start fails when the volume is not mounted,
       # including Docker's own restart at boot, instead of running on an empty
       # directory on the root disk.

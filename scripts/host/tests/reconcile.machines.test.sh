@@ -6,7 +6,8 @@
 #
 # A machine without Postgres deploys no apps, a commit to one machine's own
 # files deploys that machine alone, and a node with machines refuses a box that
-# does not say which one it is. reconcile.testlib.sh holds the stubs and
+# does not say which one it is. On a machine on the OpenBao peer link, every
+# pass loads its firewall table and installs its peers' pins. reconcile.testlib.sh holds the stubs and
 # helpers, and says how each case runs.
 set -euo pipefail
 
@@ -118,6 +119,49 @@ run_reconcile
 check "exits zero" succeeded
 check "deploys a's platform" deployed deploy-platform.sh
 check "and its apps, which read machine.env too" deployed deploy-apps.sh
+show_output_on_failure "$before"
+
+# Machine a on the OpenBao peer link, at a documentation address (RFC 5737).
+peer_link_env() {
+  printf 'FILONE_CONTROL_DIR=%s\nOPENBAO_ADDRESS=192.0.2.10' "$ROOT/mnt/fil-one/control"
+}
+
+new_case "machine a, put on the peer link by the commit the pass fetches"
+as_machine a true
+deployed_at_head
+push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "loads the OpenBao firewall table, installs the pins, then deploys the platform and apps" \
+  only_deployed "$(printf '%s\n' openbao-firewall.sh openbao-peer-cert.sh deploy-platform.sh deploy-apps.sh)"
+show_output_on_failure "$before"
+
+new_case "machine a on the peer link, nothing changed"
+as_machine a true
+push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)"
+git -C "$CHECKOUT" pull --quiet
+deployed_at_head
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "loads the firewall table and installs the pins all the same" \
+  only_deployed "$(printf '%s\n' openbao-firewall.sh openbao-peer-cert.sh)"
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "machine a on the peer link, its firewall table fails to load"
+as_machine a true
+push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)"
+git -C "$CHECKOUT" pull --quiet
+deployed_at_head
+touch "$STUB_STATE/fail-openbao-firewall.sh"
+before=$failures
+run_reconcile
+check "exits non-zero" failed
+check "still installs the pins" deployed openbao-peer-cert.sh
+check "says why" said "the OpenBao peer firewall table could not be loaded"
+check "stamps no reconcile pass" eval '! stamped reconcile'
 show_output_on_failure "$before"
 
 new_case "a node with machines, FILONE_MACHINE left out"

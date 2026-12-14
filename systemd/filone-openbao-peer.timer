@@ -1,0 +1,12 @@
+[Unit]
+Description=Report the FilOne node's OpenBao peer link every five minutes
+
+[Timer]
+# The alerts on these series wait ten to fifteen minutes, so five minutes keeps
+# two or three reports inside each wait.
+OnBootSec=5min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target

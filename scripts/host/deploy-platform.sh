@@ -54,6 +54,12 @@ write_openbao_env
 # gate, like every other platform change. Without the flag a new image would
 # recreate the root of trust here, under a running Ingot, and then once more in
 # the gated pass because the recorded hash still differs.
+#
+# On a machine on the peer link, OpenBao needs its key, its certificate and the
+# firewall table in front of its published ports, whether it starts here or is
+# recreated further down. Checked here, before either, and before the gate
+# stops anything.
+require_openbao_peer_link_ready
 compose_platform up -d --no-recreate openbao
 
 if ! bao_is_unsealed; then
@@ -219,6 +225,12 @@ compose_platform up -d --no-recreate --remove-orphans
 
 echo "[6/7] Health"
 wait_healthy compose_platform 300
+# Healthy means unsealed. A recreated OpenBao next to a peer is active only once
+# it has won its election, and Ingot cannot read from it until then.
+if openbao_peer_link && [[ " ${changed_services[*]} " == *" openbao "* ]]; then
+  wait_for_bao_active || die "OpenBao is unsealed and has not become active within 90 seconds.
+       'docker logs filone-openbao' and 'bao operator raft list-peers' say why."
+fi
 
 echo "[7/7] Piri and Ingot"
 if [ "$apps_stopped" -eq 1 ]; then

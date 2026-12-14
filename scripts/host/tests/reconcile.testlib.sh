@@ -267,6 +267,8 @@ ENV
   write_deploy_stub deploy-rag.sh
   write_deploy_stub deploy-import.sh
   write_deploy_stub import-firewall.sh
+  write_deploy_stub openbao-firewall.sh
+  write_deploy_stub openbao-peer-cert.sh
   touch "$ORIGIN_WORK/systemd/.keep"
   git -C "$ORIGIN_WORK" init --quiet -b main
   git -C "$ORIGIN_WORK" add -A
