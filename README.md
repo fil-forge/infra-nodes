@@ -215,6 +215,11 @@ That is `check-tofu`, `check-shell`, `check-script-tests`, `check-compose` and
 jobs run nothing else, so CI checks what a laptop does. `check-script-tests` runs every
 `*.test.sh` in the repository, wherever it sits, and `check-shell` lints them.
 
+`make test` is `check-script-tests` alone. It runs the test files side by side, one per CPU core,
+prints a line as each starts and ends, and shows a file's output only when it fails. `JOBS=1`
+runs them one after another, and `VERBOSE=1` shows every file's output. A single file runs on its
+own with `bash scripts/host/tests/<name>.test.sh`.
+
 Every OpenTofu root is OpenTofu-only, enforced by a `versions.tf` that no Terraform release
 satisfies. Running `terraform` in one of these directories stops at that constraint rather than
 writing a state file OpenTofu then refuses to read.
