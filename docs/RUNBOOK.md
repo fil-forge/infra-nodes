@@ -1209,6 +1209,15 @@ working key has nothing to upload with.
 From here, changes reach the node by being merged. The node tracks whatever `FILONE_GIT_REF` in
 `/etc/fil-one/node.conf` names, which bootstrap writes as `main`.
 
+On prod/us-east-2, `node.conf` also holds `FILONE_MACHINE`, the machine within the node, which
+bootstrap writes as `a`. Alloy ships it as the `filone_machine` label, and the platform's
+`compose.yml` refuses to start without it. A prod host bootstrapped before the key existed needs it
+added by hand, before a deploy that reads it:
+
+```sh
+grep -q '^FILONE_MACHINE=' /etc/fil-one/node.conf || echo FILONE_MACHINE=a >>/etc/fil-one/node.conf
+```
+
 Finish with the node's smoke test:
 
 ```sh

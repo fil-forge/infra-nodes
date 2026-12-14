@@ -44,6 +44,7 @@ CHECKOUT=/opt/fil-one/infra-nodes
 # Where this script runs from, which section 1 checks is $CHECKOUT.
 RUNNING_FROM="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
 NODE=prod/us-east-2
+MACHINE=a
 POOL=data
 POOL_MOUNTPOINT=/mnt/data
 POOL_KEYLOCATION=file:///etc/zfs/keys/data.key
@@ -614,6 +615,7 @@ docker network inspect filone >/dev/null 2>&1 ||
 # filone_init reads this and then nodes/$NODE/node.env.
 install_if_changed /etc/fil-one/node.conf <<CONF
 FILONE_NODE=$NODE
+FILONE_MACHINE=$MACHINE
 FILONE_CHECKOUT=$CHECKOUT
 FILONE_GIT_REF=main
 CONF

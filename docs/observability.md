@@ -55,16 +55,23 @@ Both are in Explore. Pick the data source, paste a query below, set the time ran
 
 ## Labels
 
-`appliance`, `node` and `region` are on every stream and every series an appliance ships, whichever
-node it is. `service_name` is on the journal, the host metrics and every container Compose started.
+`appliance`, `node`, `region` and `filone_machine` are on every stream and every series an
+appliance ships, whichever node it is. `service_name` is on the journal, the host metrics and every
+container Compose started.
 A container started by hand with `docker run` has no Compose service, so its logs ship under
 `job="docker"` and `container=<name>` with no `service_name`.
+
+`filone_machine` is not called `machine` because node exporter's `node_uname_info` already carries
+`machine="x86_64"`, and Alloy's `external_labels` never override a label a series already has. On
+prod it comes from `FILONE_MACHINE` in `/etc/fil-one/node.conf`, and the platform's `compose.yml`
+refuses to start Alloy without it. Traces do not carry it.
 
 | Label          | Example                          | Meaning                                                                                                                                                        |
 | -------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `appliance`    | `staging-eu-central-3`           | `<stage>-<region>`. One matcher for everything the appliance ships. On staging it is also on the host's other metrics, since it sits on the metrics writer.   |
 | `node`         | `staging/eu-central-3`, `prod/us-east-2` | The box. `FILONE_NODE`, which is the node's path under `nodes/`.                                                                                                                          |
 | `region`       | `eu-central-3`, `us-east-2`      | `REGION_LABEL` in `node.env`.                                                                                                                                  |
+| `filone_machine` | `a`                            | The machine within the node that sent it. A node can run on more than one machine; `a` is the only one today, on prod and staging. |
 | `service_name` | `appliance-staging-eu-central-3-piri` | `appliance-<stage>-<region>-<service>`. `<service>` is the Compose service name, or `host` for the journal and the host metrics. The Piris `piri-0` to `piri-2` all ship as `piri` and are told apart by `instance`. Two nodes in one stage and region share it and are told apart by `node`. Absent on a container started by hand; select that one by `container`. |
 
 ## Logs
@@ -1039,8 +1046,8 @@ go.
 - **Metrics scraped on prod.** Add a scrape to `nodes/prod/us-east-2/platform/config/alloy/config.alloy`,
   routed through a `prometheus.relabel` that sets `service_name` (built as
   `sys.env("SERVICE_NAME_PREFIX") + "-<service>"`) and `instance`, as the host and Caddy ones do.
-  `appliance`, `node` and `region` come from the writer's `external_labels`.
-- **Metrics scraped on staging.** Only `appliance` is on the writer, so add the scrape to the
+  `appliance`, `node`, `region` and `filone_machine` come from the writer's `external_labels`.
+- **Metrics scraped on staging.** Only `appliance` and `filone_machine` are on the writer, so add the scrape to the
   staging section of the runbook with rules that set `service_name`, `node`, `region` and
   `instance` as the existing staging rules do, and say in the PR that the host's Alloy config
   needs it.

@@ -81,7 +81,8 @@ check-compose:
 	  PIRI_POSTGRES_PASSWORD=x \
 	  INGOT_POSTGRES_PASSWORD=x \
 	  CHAIN_RPC_TOKEN=x \
-	  GRAFANA_PUSH_TOKEN=x >"$$secrets"; \
+	  GRAFANA_PUSH_TOKEN=x \
+	  FILONE_MACHINE=a >"$$secrets"; \
 	for env in nodes/*/node.env nodes/*/*/node.env; do \
 	  [ -f "$$env" ] || continue; \
 	  node="$${env%node.env}"; \
@@ -104,7 +105,19 @@ check-compose:
 	    --env-file "$${node}apps/versions.env" \
 	    --env-file "$$secrets" \
 	    config >/dev/null; \
-	done
+	done; \
+	echo "==> nodes/prod/us-east-2/platform without FILONE_MACHINE"; \
+	grep -v '^FILONE_MACHINE=' "$$secrets" >"$$secrets.nomachine"; \
+	if docker compose \
+	  --project-directory nodes/prod/us-east-2/platform \
+	  --env-file nodes/prod/us-east-2/node.env \
+	  --env-file nodes/prod/us-east-2/platform/versions.env \
+	  --env-file "$$secrets.nomachine" \
+	  config >/dev/null 2>&1; then \
+	  rm -f "$$secrets.nomachine"; \
+	  echo "compose accepted prod's platform without FILONE_MACHINE" >&2; exit 1; \
+	fi; \
+	rm -f "$$secrets.nomachine"
 
 # No appliance data bind may let Docker run on an unmounted volume;
 # scripts/ci/check-bind-mounts.sh says why. --no-interpolate because the bind

@@ -13,6 +13,11 @@ logging {
 // Every series and every log line carries the node and its region label, which
 // is what lets one Grafana stack hold every appliance without them running
 // together, and an appliance label naming the stage and region in one value.
+// filone_machine names the machine within the node, from FILONE_MACHINE in
+// /etc/fil-one/node.conf. sys.env returns "" for an unset variable and Alloy
+// then drops the label silently, so compose.yml refuses to start Alloy without
+// it. It is not called machine because node exporter's node_uname_info already
+// has a machine label, which external_labels would not override.
 loki.write "grafana_cloud" {
 	endpoint {
 		url = sys.env("GRAFANA_LOGS_URL")
@@ -24,9 +29,10 @@ loki.write "grafana_cloud" {
 	}
 
 	external_labels = {
-		node      = sys.env("FILONE_NODE"),
-		region    = sys.env("REGION_LABEL"),
-		appliance = sys.env("APPLIANCE_LABEL"),
+		node           = sys.env("FILONE_NODE"),
+		region         = sys.env("REGION_LABEL"),
+		appliance      = sys.env("APPLIANCE_LABEL"),
+		filone_machine = sys.env("FILONE_MACHINE"),
 	}
 }
 
@@ -41,9 +47,10 @@ prometheus.remote_write "grafana_cloud" {
 	}
 
 	external_labels = {
-		node      = sys.env("FILONE_NODE"),
-		region    = sys.env("REGION_LABEL"),
-		appliance = sys.env("APPLIANCE_LABEL"),
+		node           = sys.env("FILONE_NODE"),
+		region         = sys.env("REGION_LABEL"),
+		appliance      = sys.env("APPLIANCE_LABEL"),
+		filone_machine = sys.env("FILONE_MACHINE"),
 	}
 }
 

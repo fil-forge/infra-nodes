@@ -842,6 +842,7 @@ check "writes daemon.json with json-file rotation" \
 check "restarts Docker for the new daemon.json" called '^systemctl restart docker'
 check "creates the filone network" called '^docker network create --subnet 172\.18\.0\.0/16 filone'
 check "writes node.conf for prod/us-east-2" grep -qx 'FILONE_NODE=prod/us-east-2' "$ROOT/etc/fil-one/node.conf"
+check "node.conf names machine a" grep -qx 'FILONE_MACHINE=a' "$ROOT/etc/fil-one/node.conf"
 check "node.conf tracks main" grep -qx 'FILONE_GIT_REF=main' "$ROOT/etc/fil-one/node.conf"
 check "node.conf names the checkout" grep -qx 'FILONE_CHECKOUT=/opt/fil-one/infra-nodes' "$ROOT/etc/fil-one/node.conf"
 check "caps the ARC from the next boot" grep -qx "$EXPECT_ZFS_CONF" "$ROOT/etc/modprobe.d/zfs.conf"
