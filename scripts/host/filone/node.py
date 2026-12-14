@@ -252,7 +252,11 @@ def require_configured(n: Node, name: str, placeholder: str) -> None:
     keeps running, so without this the deploy stamps success while the node is
     invisible.
     """
-    if n.var(name) == placeholder:
+    value = n.get(name)
+    if value is None:
+        # bash's ${!name} under set -u.
+        raise Die(f"{name}: unbound variable")
+    if value == placeholder:
         raise Die(f"{name} is still the placeholder {placeholder}; set it in {n.env_path()}")
 
 
