@@ -29,6 +29,7 @@ set -euo pipefail
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 
 filone_init
+require_postgres_machine
 
 # Reconcile resets the checkout under whatever is running, so a hand-started
 # deploy waits for it rather than reading half of one revision and half of the
@@ -84,7 +85,7 @@ for service in "${unmounted_piris[@]}"; do
 done
 
 # rag-embed's too, though deploy-rag.sh starts it: it runs after this script.
-create_volume_dirs "$FILONE_NODE_DIR/apps"
+create_volume_dirs apps
 
 # --- 1. Render --------------------------------------------------------------
 

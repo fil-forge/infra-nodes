@@ -1,0 +1,13 @@
+# Added by scripts/host/lib.sh on a machine whose /etc/fil-one/node.conf sets
+# FILONE_POSTGRES=false: machine b, which runs OpenBao and Alloy only. A
+# profile that nothing enables takes Postgres and postgres-init out of the
+# project there, and compose.yml keeps their definitions exactly as machine a
+# hashes them.
+#
+# Temporary. Delete it with the switch, once a machine's role in the node is
+# decided at run time.
+services:
+  postgres:
+    profiles: [never]
+  postgres-init:
+    profiles: [never]

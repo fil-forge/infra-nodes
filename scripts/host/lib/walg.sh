@@ -81,10 +81,12 @@ FILONE_POSTGRES_BACKUP_CONCURRENCY=2
 FILONE_POSTGRES_BACKUP_MEMORY=1g
 FILONE_POSTGRES_BACKUP_CPUS=2
 
-# Whether this node is set up to archive: it takes backups and pins WAL-G.
-# Everything in this file returns straight away on a node that is not.
+# Whether this machine is set up to archive: it runs Postgres, its node takes
+# backups and pins WAL-G. Everything in this file returns straight away on a
+# machine that is not: refresh_walg_config, sync_postgres_backups,
+# request_postgres_backup and stamp_postgres_archive among them.
 node_has_walg() {
-  node_takes_backups && [ -n "${WALG_VERSION:-}" ]
+  machine_runs_postgres && node_takes_backups && [ -n "${WALG_VERSION:-}" ]
 }
 
 # The archive_mode the node's platform/versions.env starts Postgres with, which

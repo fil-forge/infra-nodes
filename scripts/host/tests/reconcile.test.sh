@@ -8,7 +8,9 @@
 # unhealthy import replica restarted alone, and that a failed apps deploy or an
 # unreachable OpenBao fails the pass. Also the Postgres WAL report every pass
 # writes, which no failure of its own fails the pass with, and which a failed
-# fetch, token renewal or deploy does not skip.
+# fetch, token renewal or deploy does not skip. And a node with machines: a
+# machine without Postgres deploys no apps, and a commit to one machine's own
+# files deploys that machine's platform alone.
 #
 # reconcile.sh and lib.sh run as root against /etc/fil-one, /run/fil-one and
 # /mnt/fil-one. Each case copies them into a temporary directory with those
@@ -848,6 +850,109 @@ before=$failures
 run_reconcile
 check "exits non-zero" failed
 check "still reports the WAL position" reports "postgres_wal_position_bytes 123456789"
+show_output_on_failure "$before"
+
+echo "==> the machines of a node"
+
+# Commit <content> to <path> in the node's repository and push it to origin,
+# where the next pass fetches it.
+push_change() { # push_change <path> <content>
+  mkdir -p "$(dirname "$ORIGIN_WORK/$1")"
+  printf '%s\n' "$2" >"$ORIGIN_WORK/$1"
+  git -C "$ORIGIN_WORK" add -A
+  git -C "$ORIGIN_WORK" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
+    commit --quiet -m "change $1"
+  git -C "$ORIGIN_WORK" push --quiet "$ORIGIN" main
+}
+
+# The node gains machines a and b, and this box is <machine>, with Postgres or
+# without it. Both machines keep their state where the case's root has it.
+as_machine() { # as_machine <letter> <FILONE_POSTGRES>
+  local letter
+  for letter in a b; do
+    push_change "nodes/$NODE/machines/$letter/machine.env" \
+      "FILONE_CONTROL_DIR=$ROOT/mnt/fil-one/control"
+  done
+  git -C "$CHECKOUT" pull --quiet
+  printf 'FILONE_MACHINE=%s\nFILONE_POSTGRES=%s\n' "$1" "$2" >>"$ROOT/etc/fil-one/node.conf"
+}
+
+new_case "machine b without Postgres, never deployed"
+as_machine b false
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys the platform" deployed deploy-platform.sh
+check "deploys no apps" not_deployed deploy-apps.sh
+check "says it runs no apps" said "this machine runs without Postgres, so it runs no apps"
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "machine b without Postgres, deployed, with retries left from before"
+as_machine b false
+deployed_at_head
+rm "$ROOT/run/fil-one/apps-deployed"
+touch "$ROOT/mnt/fil-one/control/state/rag-retry" "$ROOT/mnt/fil-one/control/state/import-retry"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys nothing, though no apps deploy ran since boot" no_deploys
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "machine b without Postgres, a Postgres report left from before"
+as_machine b false
+deployed_at_head
+mkdir -p "$ROOT/mnt/fil-one/control/state/metrics"
+echo "postgres_wal_position_bytes 1" >"$(postgres_report)"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "removes the report" not_reported
+# shellcheck disable=SC2016 # expanded by eval
+check "does not ask Docker for Postgres" \
+  eval '! grep -q "label=com.docker.compose.service=postgres" "$STUB_STATE/calls"'
+check "does not warn that Postgres is not running" not_said "Postgres is not running"
+show_output_on_failure "$before"
+
+new_case "machine b, a commit to b's own files"
+as_machine b false
+deployed_at_head
+push_change "nodes/$NODE/machines/b/platform-versions.env" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys b's platform" deployed deploy-platform.sh
+show_output_on_failure "$before"
+
+new_case "machine a, a commit to b's own files"
+as_machine a true
+deployed_at_head
+push_change "nodes/$NODE/machines/b/platform-versions.env" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys nothing" no_deploys
+show_output_on_failure "$before"
+
+new_case "machine a, a commit to a's own files"
+as_machine a true
+deployed_at_head
+push_change "nodes/$NODE/machines/a/platform-versions.env" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys a's platform" deployed deploy-platform.sh
+check "and not the apps" not_deployed deploy-apps.sh
+show_output_on_failure "$before"
+
+new_case "a node with machines, FILONE_MACHINE left out"
+as_machine "" true
+before=$failures
+run_reconcile
+check "exits non-zero" failed
+check "says which setting is missing" said "does not say which one this box is"
+check "deploys nothing" no_deploys
 show_output_on_failure "$before"
 
 echo
