@@ -1,0 +1,52 @@
+# Sends how long a CI run and each of its jobs and steps took to Grafana Cloud,
+# as OTLP traces and the metrics github_workflow_duration_seconds,
+# github_job_duration_seconds and github_job_queued_duration_seconds. The
+# "CI timing" section of docs/observability.md has the queries.
+#
+# check.yml and test-nodes.yml each end with a job that sends a
+# workflow-telemetry dispatch naming their run. The action rebuilds the run's
+# trace afterwards from the GitHub API, so nothing in the reported run changes.
+# fil-one/fil-one reports its CI the same way, to the same stack, as service
+# filone-ci; this repository's runs arrive as infra-nodes-ci.
+#
+# GitHub runs a repository_dispatch workflow only from the default branch, so a
+# change to this file takes effect once merged.
+name: CI telemetry
+
+on:
+  repository_dispatch:
+    types: [workflow-telemetry]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  send:
+    name: Send CI telemetry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Describe the reported run
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.client_payload.run_id }}
+        run: scripts/ci/telemetry/describe-run.sh
+
+      - name: Export OpenTelemetry data
+        uses: paper2/github-actions-opentelemetry@cce01aab4e513c64cac26314e78dd354c88ba209 # v1.0.1
+        env:
+          WORKFLOW_RUN_ID: ${{ github.event.client_payload.run_id }}
+          OTEL_SERVICE_NAME: infra-nodes-ci
+          OTEL_EXPORTER_OTLP_ENDPOINT: https://otlp-gateway-prod-us-central-0.grafana.net/otlp
+          OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
+          OTEL_RESOURCE_ATTRIBUTES: >-
+            deployment.environment=ci,
+            vcs.repository.ref.name=${{ steps.run.outputs.head_branch }},
+            ci.pipeline.name=${{ steps.run.outputs.workflow_name }},
+            ci.pipeline.first_run=${{ steps.run.outputs.first_run }}
+        with:
+          GITHUB_TOKEN: ${{ github.token }}

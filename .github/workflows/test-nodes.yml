@@ -401,3 +401,21 @@ jobs:
     uses: ./.github/workflows/promote-prod.yml
     secrets:
       FORGE_BOT_PRIVATE_KEY: ${{ secrets.FORGE_BOT_PRIVATE_KEY }}
+
+  # Asks telemetry.yml to send this run's timing to Grafana, once every other
+  # job has ended. A run that a newer change cancelled sends nothing, because
+  # its durations stop wherever the cancellation caught it.
+  dispatch-telemetry:
+    name: Dispatch CI telemetry
+    needs: [select, test, report, promote-prod]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/dispatches" --method POST
+          -f event_type=workflow-telemetry -f "client_payload[run_id]=$GITHUB_RUN_ID"
