@@ -1,0 +1,55 @@
+# Development tooling for the host scripts in scripts/host. A node runs those
+# from its checkout with the system python3 and the standard library alone, so
+# nothing here is installed on a node: uv, pytest, ruff and ty are for a
+# laptop and CI. `make check-python` and `make test` run them.
+[project]
+name = "filone-host-scripts"
+version = "0"
+# Staging's Ubuntu 24.04 ships 3.12; prod's 26.04 ships 3.14.
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "pytest==9.2.0",
+  "pytest-xdist==3.8.0",
+  "ruff==0.17.7",
+  "ty==1.4.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["scripts/host"]
+include = ["scripts/host/**/*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PLE", "PLW", "TID"]
+ignore = [
+  # Messages and comments quote operator-facing text with typographic
+  # characters on purpose.
+  "RUF001", "RUF002", "RUF003",
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# A node has the standard library only; the dev dependencies never reach it.
+"pytest".msg = "only tests/ may import pytest"
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/host/tests/**" = ["TID251"]
+
+[tool.ty.environment]
+python-version = "3.12"
+extra-paths = ["scripts/host"]
+
+[tool.ty.src]
+include = ["scripts/host"]
+
+[tool.pytest.ini_options]
+testpaths = ["scripts/host/tests"]
+pythonpath = ["scripts/host", "scripts/host/tests"]
+python_files = ["test_*.py"]
+addopts = "-q -p no:cacheprovider"

@@ -48,3 +48,8 @@ terraform.rc
 # Optional: ignore plan files saved before destroying Terraform configuration
 # Uncomment the line below if you want to ignore planout files.
 # planout
+# Python tooling for scripts/host.
+__pycache__/
+.venv/
+.ruff_cache/
+.pytest_cache/
