@@ -256,6 +256,14 @@ refusal is the healthy answer. A client with a certificate the CA signed, whose 
 `IMPORT_SERVICE_ALLOWED_CLIENTS` and whose address is on the list, then reaches it at
 `https://<host's public address>:<IMPORT_SERVICE_PORT>`.
 
+Then enable the certificate expiry report, which writes when the CA, the server certificate and
+each allow-listed client's certificate expire for Alloy, every fifteen minutes
+([the series](../observability.md#the-import-services-certificates)):
+
+```sh
+systemctl enable --now filone-import-certs.timer
+```
+
 ## Running replicas
 
 The service can run as several identical replicas instead of one process. The ledger holds every
@@ -333,6 +341,7 @@ To take the service off the node, remove it from `compose.yml` and its settings 
 `versions.env`, and once that is deployed:
 
 ```sh
+systemctl disable --now filone-import-certs.timer
 docker rm -f filone-import-service filone-import-lb filone-import-pgbouncer
 docker ps -aq --filter label=com.docker.compose.service=import-service | xargs -r docker rm -f
 # First, so no reconcile pass loads the table again.
@@ -345,9 +354,9 @@ rm -rf /run/fil-one/secrets/import-service /run/fil-one/secrets/import-service.e
 ## Testing
 
 The service runs on prod/us-east-2 as two replicas. Its scripts have stub tests
-(`scripts/host/tests/import-firewall.test.sh`, `deploy-import.test.sh` and `import-ca.test.sh`,
-and the import service's cases in `lib.test.sh` and `reconcile.test.sh`). CI also checks the load
-balancer's config with its pinned HAProxy, starts the pinned PgBouncer on a rendered config, and
-runs `import-ca.sh` against the pinned OpenBao in dev mode, finishing with a mutual-TLS handshake
-under Python 3.13 using the certificates it issued. The capture CA has not yet been set up on the
-appliance.
+(`scripts/host/tests/import-firewall.test.sh`, `deploy-import.test.sh`, `import-ca.test.sh` and
+`report-import-certs.test.sh`, and the import service's cases in `lib.test.sh` and `reconcile.test.sh`).
+CI also checks the load balancer's config with its pinned HAProxy, starts the pinned PgBouncer on a
+rendered config, and runs `import-ca.sh` against the pinned OpenBao in dev mode, finishing with a
+mutual-TLS handshake under Python 3.13 using the certificates it issued. The capture CA has not yet
+been set up on the appliance.

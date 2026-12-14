@@ -1,0 +1,13 @@
+[Unit]
+Description=Report the FilOne node's import service certificate expiry every fifteen minutes
+
+[Timer]
+# Expiry moves only when a certificate is reissued, and the warning comes thirty
+# days ahead, so fifteen minutes is plenty; it is short so that a reissued box
+# certificate shows within the quarter hour.
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
