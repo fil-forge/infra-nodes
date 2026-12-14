@@ -11,6 +11,13 @@
 # can see.
 # shellcheck disable=SC2154
 
+# The scripts use associative arrays and namerefs, and before 4.4 bash treats
+# an empty array as unset under `set -u`.
+if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
+  echo "ERROR: needs bash 4.4 or later; $BASH is bash $BASH_VERSION" >&2
+  exit 1
+fi
+
 FILONE_CONTROL_DIR=/mnt/fil-one/control
 # SC2034: provision-apps.sh uses this after sourcing the library.
 # shellcheck disable=SC2034

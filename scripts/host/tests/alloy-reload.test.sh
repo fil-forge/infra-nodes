@@ -15,6 +15,16 @@
 # answer to the reload. Nothing outside the temporary directory changes.
 set -euo pipefail
 
+# Needs bash 4.4 or later, both to run this and on PATH, where the scripts
+# under test find theirs. On macOS that means Homebrew's bash.
+for bash_path in "$BASH" "$(command -v bash)"; do
+  # shellcheck disable=SC2016 # expanded by the bash being checked
+  "$bash_path" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' && continue
+  # shellcheck disable=SC2016
+  echo "ERROR: needs bash 4.4 or later; $bash_path is bash $("$bash_path" -c 'echo "$BASH_VERSION"')" >&2
+  exit 1
+done
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LIB="$(cd "$HERE/.." && pwd)/lib.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/alloy-reload-test.XXXXXX")"

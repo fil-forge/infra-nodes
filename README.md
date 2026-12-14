@@ -204,7 +204,9 @@ whichever way it goes.
 
 ## Development
 
-`tofu`, `docker`, `shellcheck`. There is nothing to build.
+`tofu`, `docker`, `shellcheck`, and bash 4.4 or later first on `PATH`. The bash macOS ships
+is 3.2, so on a Mac run `brew install bash`; the host scripts and their tests stop with an
+error under an older one. There is nothing to build.
 
 ```sh
 make check
