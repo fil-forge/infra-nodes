@@ -37,6 +37,12 @@ FILONE_BAO_SOCKET_DIR=/run/fil-one/bao
 # anything.
 FILONE_BAO_MOUNT=filone
 
+# The PKI engine holding the import service's capture CA, whose key never
+# leaves this node's OpenBao, and the policy of the token that signs box
+# certificates under it. scripts/host/import-ca.sh sets both up.
+FILONE_IMPORT_PKI_MOUNT=import-pki
+FILONE_IMPORT_CA_ISSUER_POLICY=import-ca-issuer
+
 die() {
   echo "ERROR: $*" >&2
   exit 1

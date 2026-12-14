@@ -11,7 +11,8 @@
 SHELL := /bin/bash
 
 .PHONY: check
-check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-import-replicas
+check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-import-replicas \
+  check-import-ca
 
 # -backend=false because validating a root does not need its state, and reaching
 # the state bucket would need credentials the CI job does not have.
@@ -134,3 +135,10 @@ check-bind-mounts:
 .PHONY: check-import-replicas
 check-import-replicas:
 	scripts/ci/check-import-replicas.sh
+
+# scripts/host/import-ca.sh against the pinned OpenBao in dev mode: init,
+# server, trust and sign, then a mutual-TLS handshake under Python 3.13 with
+# what they issued, which the stub tests cannot show. Needs a Docker daemon.
+.PHONY: check-import-ca
+check-import-ca:
+	scripts/ci/check-import-ca.sh
