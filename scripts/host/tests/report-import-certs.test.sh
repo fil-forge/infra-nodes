@@ -181,10 +181,13 @@ write_stubs() {
   # compose answers with the services in the file services. exec answers the
   # bao CLI from the directory pki: one <serial>.json per certificate, as
   # `bao read -format=json import-pki/cert/<serial>` prints it. A file
-  # bao-down fails every exec as Docker does when the container is gone, and
-  # list-403 refuses the list as OpenBao does a token whose policy does not
-  # cover the mount. An empty pki directory answers as OpenBao does a LIST with
-  # nothing under it, mount or no mount.
+  # bao-down fails every exec as Docker does when the container is gone. A file
+  # no-mount stands for a node with no import-pki engine, and list-403 for a
+  # host token whose policy does not cover it. They answer as OpenBao 2.6 does
+  # with -format=json: a LIST with nothing under it, mount or no mount, prints
+  # {} and exits 2, and a refused one is a 403. Reading cert/ca needs no token,
+  # so a mounted engine answers it whatever the policy; with no mount it is
+  # "No value found", or a 403 to a token with no policy for the path.
   cat >"$bin/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >>"$STUB_STATE/calls"
@@ -207,11 +210,21 @@ case "$1 $path" in
       printf 'Error listing import-pki/certs: Error making API request.\n\nURL: GET http://127.0.0.1:8200/v1/import-pki/certs?list=true\nCode: 403. Errors:\n\n* permission denied\n' >&2
       exit 2
     fi
-    if [ -z "$(ls "$STUB_STATE/pki")" ]; then
-      echo "No value found at import-pki/certs" >&2
+    if [ -e "$STUB_STATE/no-mount" ] || [ -z "$(ls "$STUB_STATE/pki")" ]; then
+      echo "{}"
       exit 2
     fi
     ls "$STUB_STATE/pki" | sed 's/\.json$//' | jq -R . | jq -s . ;;
+  "read import-pki/cert/ca")
+    if [ -e "$STUB_STATE/no-mount" ]; then
+      if [ -e "$STUB_STATE/list-403" ]; then
+        printf 'Error reading import-pki/cert/ca: Error making API request.\n\nURL: GET http://127.0.0.1:8200/v1/import-pki/cert/ca\nCode: 403. Errors:\n\n* permission denied\n' >&2
+      else
+        echo "No value found at import-pki/cert/ca" >&2
+      fi
+      exit 2
+    fi
+    echo '{"data": {"certificate": "", "revocation_time": 0}}' ;;
   "read import-pki/cert/"*)
     file="$STUB_STATE/pki/${path##*/}.json"
     [ -f "$file" ] || { echo "No value found at $path" >&2; exit 2; }
@@ -387,13 +400,26 @@ check "reports the earlier expiry" has_line 'import_tls_not_after_timestamp{cert
 check "and only that" samples 2
 show_output_on_failure "$before"
 
+# A hand run over SSH brings the caller's locale. This only tests anything on a
+# machine with de_DE.UTF-8 installed; elsewhere the C locale stands in for it.
 before=$failures
-new_case "no PKI engine yet"
+new_case "a German locale"
+render_ca pem_newca
+render_server pem_server
+full_store
+LC_ALL=de_DE.UTF-8 run_report
+check "succeeds" succeeded
+check "reads the dates all the same" has_line 'import_tls_not_after_timestamp{cert="server",name="import-service"} 1811721600'
+show_output_on_failure "$before"
+
+before=$failures
+new_case "host policy covers the engine, which is not mounted yet"
 render_ca pem_oldca
 render_server pem_server
+touch "$STUB_STATE/no-mount"
 run_report
 check "succeeds" succeeded
-check "says the client series are left out" said "the client series are left out"
+check "says the client series are left out" said "holds no certificates, or is not mounted yet; the client series are left out"
 check "still reports the CA" has_line 'import_tls_not_after_timestamp{cert="ca",name="import-ca"} 1811808000'
 check "still reports the server" has_line 'import_tls_not_after_timestamp{cert="server",name="import-service"} 1811721600'
 check "reports no client" lacks 'cert="client"'
@@ -401,16 +427,32 @@ check "the file parses as one family" well_formed
 show_output_on_failure "$before"
 
 before=$failures
-new_case "host policy does not cover the engine yet"
+new_case "neither the engine nor the host policy for it yet"
 render_ca pem_oldca
 render_server pem_server
-full_store
-touch "$STUB_STATE/list-403"
+touch "$STUB_STATE/no-mount" "$STUB_STATE/list-403"
 run_report
 check "succeeds" succeeded
-check "says the host token may not list it" said "may not list import-pki/certs"
+check "says the client series are left out" said "no import-pki engine yet; the client series are left out"
+check "asks for the engine's CA to tell" bao_called "read -format=json import-pki/cert/ca"
 check "reports no client" lacks 'cert="client"'
 check "still reports the server" has_line 'import_tls_not_after_timestamp{cert="server",name="import-service"} 1811721600'
+show_output_on_failure "$before"
+
+before=$failures
+new_case "engine mounted, host token may not list it"
+render_ca pem_newca
+render_server pem_server
+full_store
+run_report
+cp "$PROM" "$CASE/previous.prom" 2>/dev/null || echo "no first report" >"$CASE/previous.prom"
+touch "$STUB_STATE/list-403"
+run_report
+check "exits non-zero" failed
+check "says the host token could not list it" said "mounted but the host token may not list its certificates"
+check "passes on OpenBao's answer" said "Code: 403"
+check "leaves the last report in place" cmp -s "$PROM" "$CASE/previous.prom"
+check "leaves no temporary file behind" no_temp_files
 show_output_on_failure "$before"
 
 before=$failures
@@ -424,6 +466,7 @@ touch "$STUB_STATE/bao-down"
 run_report
 check "exits non-zero" failed
 check "says it could not list the store" said "could not list the certificates in OpenBao's import-pki"
+check "passes on Docker's answer" said "container is not running"
 check "leaves the last report in place" cmp -s "$PROM" "$CASE/previous.prom"
 check "leaves no temporary file behind" no_temp_files
 show_output_on_failure "$before"
@@ -451,6 +494,18 @@ run_report
 check "succeeds" succeeded
 check "removes the report an earlier run wrote" test ! -e "$PROM"
 check "never asks OpenBao" no_bao_calls
+show_output_on_failure "$before"
+
+before=$failures
+new_case "no host token"
+render_ca pem_newca
+render_server pem_server
+full_store
+rm "$ROOT/etc/fil-one/bao-token"
+run_report
+check "exits non-zero" failed
+check "says there is no token" said "no OpenBao token"
+check "writes nothing" test ! -e "$PROM"
 show_output_on_failure "$before"
 
 before=$failures

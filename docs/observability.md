@@ -623,8 +623,9 @@ runbook](runbook/set-up-import-service.md) enables. A node without the import se
 | `client` | each name in `IMPORT_SERVICE_ALLOWED_CLIENTS` | OpenBao's `import-pki` engine, read with the host token: the newest unrevoked certificate it signed for that name, by notBefore |
 
 A rendered file that is missing, as after a reboot until the import service is deployed again,
-leaves its series out. Until the `import-pki` engine exists and the host policy lets the host token
-list it, the client series are left out and the run still succeeds. A box certificate that engine
+leaves its series out. Until the `import-pki` engine is mounted, the client series are left out and
+the run still succeeds. Once it is mounted, a host token the host policy does not let list it fails
+the run, as an unreachable OpenBao does. A box certificate that engine
 did not sign, such as one from the CA it replaces, has no series, and nor does an allow-listed
 name with no certificate there. Two certificates with the same `cert` and `name` report the
 earlier expiry.
@@ -640,6 +641,14 @@ growing:
 
 ```promql
 time() - node_textfile_mtime_seconds{file="/metrics/import_certs.prom"} > 60 * 60
+```
+
+A node whose timer was never enabled, or whose first run failed, has no file to grow old. A node
+that runs the import service but sends no report:
+
+```promql
+count by (node) (target_info{job="forge/import-service"})
+  unless on (node) count by (node) (node_textfile_mtime_seconds{file="/metrics/import_certs.prom"})
 ```
 
 Each run logs to the journal of `filone-import-certs.service`, including why it left a series out:

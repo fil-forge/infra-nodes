@@ -22,8 +22,8 @@
 # read with the host token: the newest certificate, by notBefore, for each name
 # in IMPORT_SERVICE_ALLOWED_CLIENTS. A client whose certificate was not signed
 # there, such as one from the CA it replaced, has no series. Until the engine
-# is mounted and the host policy lets the token list it, the client series are
-# left out and the run still succeeds.
+# is mounted, the client series are left out and the run still succeeds. Once
+# it is mounted, a list the host token is refused fails the run.
 #
 # A node whose apps compose.yml has no import-service gets no file. A rendered
 # file that is missing, as on a reboot before the import service is deployed
@@ -88,8 +88,9 @@ cert_lines() { # cert_lines <pem file>
           die "could not read a certificate's subject in $1"
         cn="$(sed -n -E -e 's/^subject= ?//' -e 's/^(.*,)?CN=([^,]*).*/\2/p' <<<"$subject")"
         [ -n "$cn" ] || cn="$subject"
-        # openssl prints "Jun  3 00:00:00 2027 GMT", which jq reads as UTC.
-        jq -nRr --arg cn "$cn" '
+        # openssl prints "Jun  3 00:00:00 2027 GMT", which jq reads as UTC. jq's
+        # strptime reads month names in the locale's language, so pin it to C.
+        LC_ALL=C jq -nRr --arg cn "$cn" '
           [inputs] | map(sub("^not(Before|After)="; "") | strptime("%b %d %H:%M:%S %Y GMT") | mktime)
           | "\(.[0])\t\(.[1])\t\($cn)"
         ' <<<"$dates" ||
@@ -120,24 +121,37 @@ else
   echo "no $server_file; the server series is left out until deploy-import.sh renders it"
 fi
 
-# The CLI exits 2 for every refusal, so its message says which one this is.
-# LIST answers both "no certificates" and "no such mount" with nothing to list,
-# which the CLI reports as "No value found". A token the host policy does not
-# let near the mount is refused with a 403, which is what a node shows before
-# the PKI engine is set up and the policy extended to it.
+# bao dies when there is no token, and its message would go to the error
+# files below, which the run deletes; say it here instead.
+[ -n "${BAO_TOKEN:-}" ] || [ -s "$FILONE_BAO_TOKEN_FILE" ] ||
+  die "no OpenBao token at $FILONE_BAO_TOKEN_FILE; run provision-platform.sh first"
+
+# With -format=json the CLI answers a LIST with nothing under the path, mount
+# or no mount, by printing {} and exiting 2: there is no client to report
+# either way. A token whose policy does not cover the path is refused with a
+# 403 whether or not the mount exists, so reading the CA, which needs no token,
+# tells those apart: a missing mount answers "No value found", or a 403 to a
+# token with no policy for it, and a mounted engine answers. A missing mount is
+# skipped; a mounted engine the host token may not list fails the run, as does
+# anything else, such as a sealed or unreachable OpenBao.
 if bao list -format=json "$PKI_MOUNT/certs" </dev/null >"$work/serials" 2>"$work/list-error"; then
   jq -r '.[]' "$work/serials" >"$work/serial-lines" ||
     die "could not read the list of $PKI_MOUNT certificates as JSON"
-elif grep -q "No value found" "$work/list-error"; then
-  echo "OpenBao's $PKI_MOUNT holds no certificates, or is not mounted; the client series are left out"
+elif [ "$(jq -c . "$work/serials" 2>/dev/null)" = "{}" ]; then
+  echo "OpenBao's $PKI_MOUNT holds no certificates, or is not mounted yet; the client series are left out"
   : >"$work/serial-lines"
-elif grep -q "Code: 403" "$work/list-error"; then
-  echo "the host token may not list $PKI_MOUNT/certs: the PKI engine is not set up yet, or the
-host policy does not cover it yet; the client series are left out"
-  : >"$work/serial-lines"
-else
+elif ! grep -q "Code: 403" "$work/list-error"; then
   cat "$work/list-error" >&2
   die "could not list the certificates in OpenBao's $PKI_MOUNT"
+elif bao read -format=json "$PKI_MOUNT/cert/ca" </dev/null >/dev/null 2>"$work/ca-error"; then
+  cat "$work/list-error" >&2
+  die "OpenBao's $PKI_MOUNT is mounted but the host token may not list its certificates; does the host policy cover $PKI_MOUNT/certs?"
+elif grep -q -e "No value found" -e "Code: 403" "$work/ca-error"; then
+  echo "OpenBao has no $PKI_MOUNT engine yet; the client series are left out"
+  : >"$work/serial-lines"
+else
+  cat "$work/list-error" "$work/ca-error" >&2
+  die "could not tell whether OpenBao's $PKI_MOUNT is mounted"
 fi
 
 allowed=",${IMPORT_SERVICE_ALLOWED_CLIENTS:-},"
