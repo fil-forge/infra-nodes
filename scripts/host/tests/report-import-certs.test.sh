@@ -15,9 +15,18 @@
 # id, stat and install commands stand in for root, a mounted control volume and
 # root ownership. Nothing outside the temporary directory changes.
 #
-# Plain bash plus jq and openssl, which the script needs itself, and written for
-# the bash 3.2 macOS ships as well as for a current one.
+# Plain bash 4.4 or later, plus jq and openssl, which the script needs itself.
 set -euo pipefail
+
+# Needs bash 4.4 or later, both to run this and on PATH, where the scripts
+# under test find theirs. On macOS that means Homebrew's bash.
+for bash_path in "$BASH" "$(command -v bash)"; do
+  # shellcheck disable=SC2016 # expanded by the bash being checked
+  "$bash_path" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' && continue
+  # shellcheck disable=SC2016
+  echo "ERROR: needs bash 4.4 or later; $bash_path is bash $("$bash_path" -c 'echo "$BASH_VERSION"')" >&2
+  exit 1
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
@@ -259,6 +268,12 @@ STUB
   chmod +x "$bin"/*
 }
 
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
 # --- Fixtures ----------------------------------------------------------------
 
 # Put a certificate in the PKI store under a serial, revoked at the given time
@@ -283,19 +298,17 @@ new_case() {
   CASE="$WORK/case-$(printf '%s' "$1" | tr -c 'a-zA-Z0-9' -)"
   ROOT="$CASE/root"
   STUB_STATE="$CASE/state"
-  BIN="$CASE/bin"
   SRC="$CASE/src"
   CHECKOUT="$ROOT/opt/fil-one"
   CONTROL="$ROOT/mnt/data/fil-one/control"
   METRICS="$CONTROL/state/metrics"
   PROM="$METRICS/import_certs.prom"
   SECRETS="$ROOT/run/fil-one/secrets/import-service"
-  mkdir -p "$ROOT/etc/fil-one" "$CONTROL" "$STUB_STATE/pki" "$BIN" "$SRC" "$SECRETS" \
+  mkdir -p "$ROOT/etc/fil-one" "$CONTROL" "$STUB_STATE/pki" "$SRC" "$SECRETS" \
     "$CHECKOUT/nodes/$NODE/apps"
   : >"$STUB_STATE/calls"
   : >"$STUB_STATE/bao-calls"
   printf '%s\n' ingot import-service >"$STUB_STATE/services"
-  write_stubs "$BIN"
 
   cat >"$CHECKOUT/nodes/$NODE/node.env" <<ENV
 FILONE_NODE=$NODE

@@ -11,8 +11,18 @@
 # reads and writes those paths only through these commands, so nothing outside
 # the temporary directory changes.
 #
-# Plain bash, written for the bash 3.2 macOS ships as well as for a current one.
+# Plain bash 4.4 or later.
 set -euo pipefail
+
+# Needs bash 4.4 or later, both to run this and on PATH, where the scripts
+# under test find theirs. On macOS that means Homebrew's bash.
+for bash_path in "$BASH" "$(command -v bash)"; do
+  # shellcheck disable=SC2016 # expanded by the bash being checked
+  "$bash_path" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' && continue
+  # shellcheck disable=SC2016
+  echo "ERROR: needs bash 4.4 or later; $bash_path is bash $("$bash_path" -c 'echo "$BASH_VERSION"')" >&2
+  exit 1
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/../import-firewall.sh"
@@ -128,6 +138,12 @@ STUB
   chmod +x "$bin"/*
 }
 
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
 # --- Cases -------------------------------------------------------------------
 
 new_case() {
@@ -136,8 +152,7 @@ new_case() {
   CASE="$WORK/case-$case_count"
   STATE="$CASE/state"
   ROOT="$CASE/root"
-  mkdir -p "$CASE/bin" "$STATE" "$ROOT/etc/fil-one" "$ROOT/run/fil-one/secrets" "$CASE/tmp"
-  write_stubs "$CASE/bin"
+  mkdir -p "$STATE" "$ROOT/etc/fil-one" "$ROOT/run/fil-one/secrets" "$CASE/tmp"
   : >"$STATE/calls"
   echo 0 >"$STATE/uid"
 }
@@ -149,7 +164,7 @@ clients() { # clients <line...>: the host-local client list
 
 run_firewall() {
   set +e
-  env -i HOME="$CASE" PATH="$CASE/bin:$PATH" TMPDIR="$CASE/tmp" \
+  env -i HOME="$CASE" PATH="$BIN:$PATH" TMPDIR="$CASE/tmp" \
     STUB_STATE="$STATE" STUB_ROOT="$ROOT" \
     REAL_CAT="$REAL_CAT" REAL_CMP="$REAL_CMP" REAL_RM="$REAL_RM" REAL_MKTEMP="$REAL_MKTEMP" \
     bash "$SCRIPT" "$@" >"$CASE/stdout" 2>"$CASE/stderr"

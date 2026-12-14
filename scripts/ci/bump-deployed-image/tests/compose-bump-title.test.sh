@@ -6,9 +6,18 @@
 #
 # A stub gh first on PATH answers the commit lookup from a file, or fails when
 # told to, so no case reaches GitHub. Each case compares the one line the
-# script prints. Plain bash and jq, written for the bash 3.2 macOS ships as
-# well as for a current one.
+# script prints. Plain bash 4.4 or later, and jq.
 set -euo pipefail
+
+# Needs bash 4.4 or later, both to run this and on PATH, where the scripts
+# under test find theirs. On macOS that means Homebrew's bash.
+for bash_path in "$BASH" "$(command -v bash)"; do
+  # shellcheck disable=SC2016 # expanded by the bash being checked
+  "$bash_path" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' && continue
+  # shellcheck disable=SC2016
+  echo "ERROR: needs bash 4.4 or later; $bash_path is bash $("$bash_path" -c 'echo "$BASH_VERSION"')" >&2
+  exit 1
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/../compose-bump-title.sh"

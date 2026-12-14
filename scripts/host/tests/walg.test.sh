@@ -29,13 +29,22 @@
 # appended to its calls file. Nothing outside the temporary directory changes,
 # even on a host with FilOne installed, and nothing needs root.
 #
-# Plain bash plus python3, which walg.sh needs itself, and written for the
-# bash 3.2 macOS ships as well as for a current one.
+# Plain bash 4.4 or later, plus python3, which walg.sh needs itself.
 
 # SC2034: the variables setup and the cases assign are lib.sh's, read by the
 # functions each case calls.
 # shellcheck disable=SC2034
 set -euo pipefail
+
+# Needs bash 4.4 or later, both to run this and on PATH, where the scripts
+# under test find theirs. On macOS that means Homebrew's bash.
+for bash_path in "$BASH" "$(command -v bash)"; do
+  # shellcheck disable=SC2016 # expanded by the bash being checked
+  "$bash_path" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' && continue
+  # shellcheck disable=SC2016
+  echo "ERROR: needs bash 4.4 or later; $bash_path is bash $("$bash_path" -c 'echo "$BASH_VERSION"')" >&2
+  exit 1
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
@@ -498,7 +507,8 @@ quick() { [ $((SECONDS - started)) -lt 15 ]; }
 setup "Docker not listing containers in time" v3.0.10 on
 echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
 touch "$STUB_STATE/timer-enabled" "$STUB_STATE/docker-ps-hangs"
-FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+# Every Docker call hangs, so each waits out the whole deadline.
+FILONE_POSTGRES_WAL_DOCKER_WAIT=0.2
 started=$SECONDS
 run stamp_postgres_archive
 check "the archiver's state only warns" test "$status" -eq 0
@@ -515,7 +525,8 @@ FILONE_POSTGRES_WAL_DOCKER_WAIT=20
 setup "Docker not answering an exec in time" v3.0.10 on
 echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
 touch "$STUB_STATE/timer-enabled" "$STUB_STATE/docker-exec-hangs"
-FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+# docker ps has to answer within the deadline, even on a busy CI runner.
+FILONE_POSTGRES_WAL_DOCKER_WAIT=0.5
 started=$SECONDS
 run stamp_postgres_archive
 check "the archiver's state only warns" test "$status" -eq 0
@@ -533,7 +544,8 @@ echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
 touch "$STUB_STATE/timer-enabled"
 run write_walg_config
 touch "$STUB_STATE/docker-psql-hangs"
-FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+# docker ps has to answer within the deadline, even on a busy CI runner.
+FILONE_POSTGRES_WAL_DOCKER_WAIT=0.5
 started=$SECONDS
 run stamp_postgres_archive
 check "the archiver's state only warns" test "$status" -eq 0

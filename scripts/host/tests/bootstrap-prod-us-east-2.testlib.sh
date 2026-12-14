@@ -15,9 +15,19 @@
 # writes those paths only through these commands, so nothing outside the
 # temporary directory changes, even on a host with FilOne installed.
 #
-# Plain bash with no dependencies beyond the ones the script itself has, and
-# written for the bash 3.2 macOS ships as well as for a current one.
+# Plain bash 4.4 or later, with no dependencies beyond the ones the script
+# itself has.
 set -euo pipefail
+
+# Needs bash 4.4 or later, both to run this and on PATH, where the scripts
+# under test find theirs. On macOS that means Homebrew's bash.
+for bash_path in "$BASH" "$(command -v bash)"; do
+  # shellcheck disable=SC2016 # expanded by the bash being checked
+  "$bash_path" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' && continue
+  # shellcheck disable=SC2016
+  echo "ERROR: needs bash 4.4 or later; $bash_path is bash $("$bash_path" -c 'echo "$BASH_VERSION"')" >&2
+  exit 1
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/../bootstrap-prod-us-east-2.sh"
@@ -293,6 +303,12 @@ STUB
   chmod +x "$bin"/*
 }
 
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
 # --- A healthy host ----------------------------------------------------------
 
 zfs_set() { # zfs_set <dataset> <property> <value>
@@ -309,8 +325,7 @@ new_case() {
   CASE="$WORK/case-$case_count"
   STATE="$CASE/state"
   ROOT="$CASE/root"
-  mkdir -p "$CASE/bin" "$STATE/zfs" "$ROOT" "$CASE/tmp"
-  write_stubs "$CASE/bin"
+  mkdir -p "$STATE/zfs" "$ROOT" "$CASE/tmp"
   : >"$STATE/calls"
 
   echo 0 >"$STATE/uid"
@@ -448,7 +463,7 @@ run_bootstrap() {
   local jump=("JUMP_HOST_ADDRESS=${JUMP_ADDRESS:-$JUMP}")
   [ -z "${JUMP_HOST_ADDRESS_UNSET:-}" ] || jump=(-u JUMP_HOST_ADDRESS)
   set +e
-  env "${jump[@]}" PATH="$CASE/bin:$PATH" \
+  env "${jump[@]}" PATH="$BIN:$PATH" \
     STUB_STATE="$STATE" STUB_ROOT="$ROOT" TMPDIR="$CASE/tmp" \
     STUB_RUNNING_FROM="$(cd "$HERE/../../.." && pwd -P)" \
     REAL_CMP="$REAL_CMP" REAL_DIFF="$REAL_DIFF" REAL_RM="$REAL_RM" \
