@@ -96,15 +96,16 @@ STUB
 echo "ip $*" >>"$STUB_STATE/calls"
 links="$STUB_STATE/links"
 routes="$STUB_STATE/routes"
-touch "$routes"
+[ -e "$routes" ] || : >"$routes"
 show_link() { # show_link <name> <details?>
   local dir="$links/$1" flags="NOARP" line
   [ -d "$dir" ] || { echo "Device \"$1\" does not exist." >&2; exit 1; }
   [ ! -e "$dir/up" ] || flags="$flags,UP,LOWER_UP"
-  line="7: $1: <$flags> mtu $(cat "$dir/mtu") qdisc noqueue state UNKNOWN"
+  line="7: $1: <$flags> mtu $(<"$dir/mtu") qdisc noqueue state UNKNOWN"
   if [ -n "$2" ]; then
-    case "$(cat "$dir/type")" in
-      xfrm) line="$line \\    link/none promiscuity 0 \\    xfrm if_id 0x$(cat "$dir/if_id") addrgenmode none" ;;
+    read -r type <"$dir/type"
+    case "$type" in
+      xfrm) line="$line \\    link/none promiscuity 0 \\    xfrm if_id 0x$(<"$dir/if_id") addrgenmode none" ;;
       dummy) line="$line \\    link/ether promiscuity 0 \\    dummy addrgenmode eui64" ;;
     esac
   fi
@@ -179,7 +180,7 @@ case "$1 $2" in
     while [ $# -gt 0 ]; do
       case "$1" in
         mtu) echo "$2" >"$links/$name/mtu"; shift ;;
-        up) touch "$links/$name/up" ;;
+        up) : >>"$links/$name/up" ;;
       esac
       shift
     done
@@ -187,8 +188,8 @@ case "$1 $2" in
   "link del") [ -d "$links/$4" ] || exit 1; rm -r "$links/$4" ;;
   "addr show")
     if [ "${3:-}" = dev ]; then show_addrs "$4"; exit 0; fi
-    echo "2: eth0    inet $(cat "$STUB_STATE/eth0-address") brd + scope global eth0"
-    for dir in "$links"/*; do [ -d "$dir" ] && show_addrs "$(basename "$dir")"; done
+    echo "2: eth0    inet $(<"$STUB_STATE/eth0-address") brd + scope global eth0"
+    for dir in "$links"/*; do [ -d "$dir" ] && show_addrs "${dir##*/}"; done
     ;;
   "addr flush") : >"$links/$4/addrs" ;;
   "addr add") echo "$3" >>"$links/$5/addrs" ;;
@@ -207,7 +208,7 @@ case "$1" in
   # nft-refuses exists.
   -f)
     [ -f "$STUB_ROOT$2" ] && [ ! -e "$STUB_STATE/nft-refuses" ] || exit 1
-    touch "$STUB_STATE/nft-loaded"
+    : >>"$STUB_STATE/nft-loaded"
     ;;
   *) exit 2 ;;
 esac
@@ -220,7 +221,7 @@ STUB
 #!/usr/bin/env bash
 echo "ufw $*" >>"$STUB_STATE/calls"
 rules="$STUB_STATE/ufw-rules"
-touch "$rules"
+[ -e "$rules" ] || : >"$rules"
 case "$1" in
   # The settings, then a line per rule as ufw lists it, its comment after a #.
   status)
@@ -291,9 +292,9 @@ STUB
 #!/usr/bin/env bash
 echo "sysctl $*" >>"$STUB_STATE/calls"
 dir="$STUB_STATE/sysctl"
-mkdir -p "$dir"
+[ -d "$dir" ] || mkdir -p "$dir"
 case "$1" in
-  -n) if [ -f "$dir/$2" ]; then cat "$dir/$2"; else echo 1; fi ;;
+  -n) if [ -f "$dir/$2" ]; then echo "$(<"$dir/$2")"; else echo 1; fi ;;
   -q) setting="$3"; echo "${setting#*=}" >"$dir/${setting%%=*}" ;;
 esac
 STUB
@@ -313,8 +314,8 @@ case "$1" in
     ;;
   is-enabled) [ -e "$STUB_STATE/enabled-$3" ]; exit ;;
   enable)
-    if [ "$2" = --now ]; then touch "$STUB_STATE/enabled-$3" "$STUB_STATE/active-$3"
-    else touch "$STUB_STATE/enabled-$2"; fi
+    if [ "$2" = --now ]; then : >>"$STUB_STATE/enabled-$3"; : >>"$STUB_STATE/active-$3"
+    else : >>"$STUB_STATE/enabled-$2"; fi
     ;;
   disable)
     if [ "$2" = --now ]; then rm -f "$STUB_STATE/enabled-$3" "$STUB_STATE/active-$3"
@@ -322,7 +323,7 @@ case "$1" in
     ;;
   stop) rm -f "$STUB_STATE/active-$2" ;;
   # While restart-fails exists, a restart fails and leaves the unit as it was.
-  restart) [ ! -e "$STUB_STATE/restart-fails" ] || exit 1; touch "$STUB_STATE/active-$2" ;;
+  restart) [ ! -e "$STUB_STATE/restart-fails" ] || exit 1; : >>"$STUB_STATE/active-$2" ;;
 esac
 exit 0
 STUB
@@ -400,7 +401,7 @@ STUB
 echo "install $*" >>"$STUB_STATE/calls"
 mode=755
 owner=0
-case " $* " in *" -m "*) mode="$(printf '%s\n' "$*" | sed 's/.*-m \([0-7]*\).*/\1/')" ;; esac
+prev=""; for arg in "$@"; do [ "$prev" != -m ] || mode="$arg"; prev="$arg"; done
 case " $* " in *" -o root "*) ;; *" -o "*) owner=1000 ;; esac
 destination="${*: -1}"
 # The path itself, or the path with a suffix, as the copy written beside it.
@@ -410,8 +411,8 @@ if [ -f "$STUB_STATE/install-fails" ] && case "$destination" in "$(cat "$STUB_ST
 fi
 map() {
   case "$1" in
-    /etc/*|/run/*|/mnt/*|/var/lib/*|/root/*) printf '%s%s' "$STUB_ROOT" "$1" ;;
-    *) printf '%s' "$1" ;;
+    /etc/*|/run/*|/mnt/*|/var/lib/*|/root/*) mapped="$STUB_ROOT$1" ;;
+    *) mapped="$1" ;;
   esac
 }
 dirs=0
@@ -420,14 +421,14 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -d) dirs=1 ;;
     -m|-o|-g) shift ;;
-    *) args+=("$(map "$1")") ;;
+    *) map "$1"; args+=("$mapped") ;;
   esac
   shift
 done
 if [ "$dirs" = 1 ]; then mkdir -p "${args[@]}"; exit; fi
-mkdir -p "$(dirname "${args[1]}")"
+mkdir -p "${args[1]%/*}"
 cp "${args[0]}" "${args[1]}"
-mkdir -p "$(dirname "$STUB_STATE/meta$destination")"
+meta="$STUB_STATE/meta$destination"; mkdir -p "${meta%/*}"
 echo "${mode#0} $owner $owner" >"$STUB_STATE/meta$destination"
 STUB
 
@@ -450,13 +451,13 @@ if [ -f "$STUB_STATE/mv-fails" ] && [ "$2" = "$(cat "$STUB_STATE/mv-fails")" ]; 
 fi
 map() {
   case "$1" in
-    /etc/*|/run/*|/mnt/*|/var/lib/*|/root/*) printf '%s%s' "$STUB_ROOT" "$1" ;;
-    *) printf '%s' "$1" ;;
+    /etc/*|/run/*|/mnt/*|/var/lib/*|/root/*) mapped="$STUB_ROOT$1" ;;
+    *) mapped="$1" ;;
   esac
 }
-"$REAL_MV" -f "$(map "$1")" "$(map "$2")" || exit
+map "$1"; from="$mapped"; map "$2"; "$REAL_MV" -f "$from" "$mapped" || exit
 if [ -f "$STUB_STATE/meta$1" ]; then
-  mkdir -p "$(dirname "$STUB_STATE/meta$2")"
+  meta="$STUB_STATE/meta$2"; mkdir -p "${meta%/*}"
   "$REAL_MV" -f "$STUB_STATE/meta$1" "$STUB_STATE/meta$2"
 fi
 STUB
@@ -466,20 +467,35 @@ STUB
     cat >"$bin/$tool" <<STUB
 #!/usr/bin/env bash
 [ "$tool" != rm ] || echo "rm \$*" >>"\$STUB_STATE/calls"
-map() {
-  case "\$1" in
-    /etc/*|/run/*|/mnt/*|/var/lib/*|/root/*) printf '%s%s' "\$STUB_ROOT" "\$1" ;;
-    *) printf '%s' "\$1" ;;
-  esac
-}
 args=()
-for arg in "\$@"; do args+=("\$(map "\$arg")"); done
+for arg in "\$@"; do
+  case "\$arg" in
+    /etc/*|/run/*|/mnt/*|/var/lib/*|/root/*) args+=("\$STUB_ROOT\$arg") ;;
+    *) args+=("\$arg") ;;
+  esac
+done
 exec "\$REAL_$(printf '%s' "$tool" | tr '[:lower:]' '[:upper:]')" \${args[@]+"\${args[@]}"}
 STUB
   done
 
   chmod +x "$bin"/*
 }
+
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
+# Each stub then starts bash without going through env, and takes its own
+# directory off PATH. The cat, mv and rm the stubs run on their state files
+# are the real ones: only the script's calls need the logging stubs, and every
+# check that reads the log matches the stub call that would have made them.
+BASH_PATH="$(command -v bash)"
+for stub in "$BIN"/*; do
+  body="$(tail -n +2 "$stub")"
+  printf '#!%s\nPATH="${PATH#%s:}"\n%s\n' "$BASH_PATH" "$(printf %q "$BIN")" "$body" >"$stub"
+done
 
 # --- A healthy host ----------------------------------------------------------
 
@@ -489,8 +505,7 @@ new_case() {
   CASE="$WORK/case-$case_count"
   STATE="$CASE/state"
   ROOT="$CASE/root"
-  mkdir -p "$CASE/bin" "$STATE/links" "$ROOT" "$CASE/tmp" "$CASE/keys"
-  write_stubs "$CASE/bin"
+  mkdir -p "$STATE/links" "$ROOT" "$CASE/tmp" "$CASE/keys"
   : >"$STATE/calls"
 
   echo 0 >"$STATE/uid"
@@ -541,7 +556,7 @@ run_vpn() {
   local tmpdir=(TMPDIR="$CASE/tmp")
   [ -z "${NO_TMPDIR:-}" ] || tmpdir=()
   set +e
-  env -i HOME="$CASE" PATH="$CASE/bin:$PATH" \
+  env -i HOME="$CASE" PATH="$BIN:$PATH" \
     STUB_STATE="$STATE" STUB_ROOT="$ROOT" ${tmpdir[@]+"${tmpdir[@]}"} \
     FILONE_DEPLOY_LOCK_FILE="$CASE/deploy.lock" VPN_LOCK_FILE="$CASE/vpn.lock" \
     REAL_CAT="$REAL_CAT" REAL_CMP="$REAL_CMP" REAL_RM="$REAL_RM" REAL_MKTEMP="$REAL_MKTEMP" REAL_MV="$REAL_MV" \

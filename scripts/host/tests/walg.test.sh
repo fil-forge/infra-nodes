@@ -507,7 +507,8 @@ quick() { [ $((SECONDS - started)) -lt 15 ]; }
 setup "Docker not listing containers in time" v3.0.10 on
 echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
 touch "$STUB_STATE/timer-enabled" "$STUB_STATE/docker-ps-hangs"
-FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+# Every Docker call hangs, so each waits out the whole deadline.
+FILONE_POSTGRES_WAL_DOCKER_WAIT=0.2
 started=$SECONDS
 run stamp_postgres_archive
 check "the archiver's state only warns" test "$status" -eq 0
@@ -524,7 +525,8 @@ FILONE_POSTGRES_WAL_DOCKER_WAIT=20
 setup "Docker not answering an exec in time" v3.0.10 on
 echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
 touch "$STUB_STATE/timer-enabled" "$STUB_STATE/docker-exec-hangs"
-FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+# docker ps has to answer within the deadline, even on a busy CI runner.
+FILONE_POSTGRES_WAL_DOCKER_WAIT=0.5
 started=$SECONDS
 run stamp_postgres_archive
 check "the archiver's state only warns" test "$status" -eq 0
@@ -542,7 +544,8 @@ echo "stale" >"$FILONE_METRICS_DIR/postgres-archive.prom"
 touch "$STUB_STATE/timer-enabled"
 run write_walg_config
 touch "$STUB_STATE/docker-psql-hangs"
-FILONE_POSTGRES_WAL_DOCKER_WAIT=1
+# docker ps has to answer within the deadline, even on a busy CI runner.
+FILONE_POSTGRES_WAL_DOCKER_WAIT=0.5
 started=$SECONDS
 run stamp_postgres_archive
 check "the archiver's state only warns" test "$status" -eq 0

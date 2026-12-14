@@ -138,6 +138,12 @@ STUB
   chmod +x "$bin"/*
 }
 
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
 # --- Cases -------------------------------------------------------------------
 
 new_case() {
@@ -146,8 +152,7 @@ new_case() {
   CASE="$WORK/case-$case_count"
   STATE="$CASE/state"
   ROOT="$CASE/root"
-  mkdir -p "$CASE/bin" "$STATE" "$ROOT/etc/fil-one" "$ROOT/run/fil-one/secrets" "$CASE/tmp"
-  write_stubs "$CASE/bin"
+  mkdir -p "$STATE" "$ROOT/etc/fil-one" "$ROOT/run/fil-one/secrets" "$CASE/tmp"
   : >"$STATE/calls"
   echo 0 >"$STATE/uid"
 }
@@ -159,7 +164,7 @@ clients() { # clients <line...>: the host-local client list
 
 run_firewall() {
   set +e
-  env -i HOME="$CASE" PATH="$CASE/bin:$PATH" TMPDIR="$CASE/tmp" \
+  env -i HOME="$CASE" PATH="$BIN:$PATH" TMPDIR="$CASE/tmp" \
     STUB_STATE="$STATE" STUB_ROOT="$ROOT" \
     REAL_CAT="$REAL_CAT" REAL_CMP="$REAL_CMP" REAL_RM="$REAL_RM" REAL_MKTEMP="$REAL_MKTEMP" \
     bash "$SCRIPT" "$@" >"$CASE/stdout" 2>"$CASE/stderr"

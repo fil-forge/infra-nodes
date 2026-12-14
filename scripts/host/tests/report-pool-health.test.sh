@@ -86,6 +86,12 @@ STUB
   chmod +x "$bin"/*
 }
 
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
 # --- Fixtures ----------------------------------------------------------------
 
 # One pool as `zpool status -j --json-int <pool>` reports it: the vdev tree
@@ -150,16 +156,14 @@ new_case() {
   CASE="$WORK/case-$(printf '%s' "$1" | tr -c 'a-zA-Z0-9' -)"
   ROOT="$CASE/root"
   STUB_STATE="$CASE/state"
-  BIN="$CASE/bin"
   SRC="$CASE/src"
   CHECKOUT="$ROOT/opt/fil-one"
   CONTROL="$ROOT/mnt/data/fil-one/control"
   METRICS="$CONTROL/state/metrics"
   PROM="$METRICS/zfs_pool.prom"
-  mkdir -p "$ROOT/etc/fil-one" "$ROOT/run/fil-one" "$CONTROL" "$STUB_STATE" "$BIN" "$SRC" \
+  mkdir -p "$ROOT/etc/fil-one" "$ROOT/run/fil-one" "$CONTROL" "$STUB_STATE" "$SRC" \
     "$CHECKOUT/nodes/$NODE"
   : >"$STUB_STATE/calls"
-  write_stubs "$BIN"
 
   cat >"$CHECKOUT/nodes/$NODE/node.env" <<ENV
 FILONE_NODE=$NODE

@@ -268,6 +268,12 @@ STUB
   chmod +x "$bin"/*
 }
 
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
 # --- Fixtures ----------------------------------------------------------------
 
 # Put a certificate in the PKI store under a serial, revoked at the given time
@@ -292,19 +298,17 @@ new_case() {
   CASE="$WORK/case-$(printf '%s' "$1" | tr -c 'a-zA-Z0-9' -)"
   ROOT="$CASE/root"
   STUB_STATE="$CASE/state"
-  BIN="$CASE/bin"
   SRC="$CASE/src"
   CHECKOUT="$ROOT/opt/fil-one"
   CONTROL="$ROOT/mnt/data/fil-one/control"
   METRICS="$CONTROL/state/metrics"
   PROM="$METRICS/import_certs.prom"
   SECRETS="$ROOT/run/fil-one/secrets/import-service"
-  mkdir -p "$ROOT/etc/fil-one" "$CONTROL" "$STUB_STATE/pki" "$BIN" "$SRC" "$SECRETS" \
+  mkdir -p "$ROOT/etc/fil-one" "$CONTROL" "$STUB_STATE/pki" "$SRC" "$SECRETS" \
     "$CHECKOUT/nodes/$NODE/apps"
   : >"$STUB_STATE/calls"
   : >"$STUB_STATE/bao-calls"
   printf '%s\n' ingot import-service >"$STUB_STATE/services"
-  write_stubs "$BIN"
 
   cat >"$CHECKOUT/nodes/$NODE/node.env" <<ENV
 FILONE_NODE=$NODE

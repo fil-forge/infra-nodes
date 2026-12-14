@@ -303,6 +303,12 @@ STUB
   chmod +x "$bin"/*
 }
 
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
 # --- A healthy host ----------------------------------------------------------
 
 zfs_set() { # zfs_set <dataset> <property> <value>
@@ -319,8 +325,7 @@ new_case() {
   CASE="$WORK/case-$case_count"
   STATE="$CASE/state"
   ROOT="$CASE/root"
-  mkdir -p "$CASE/bin" "$STATE/zfs" "$ROOT" "$CASE/tmp"
-  write_stubs "$CASE/bin"
+  mkdir -p "$STATE/zfs" "$ROOT" "$CASE/tmp"
   : >"$STATE/calls"
 
   echo 0 >"$STATE/uid"
@@ -458,7 +463,7 @@ run_bootstrap() {
   local jump=("JUMP_HOST_ADDRESS=${JUMP_ADDRESS:-$JUMP}")
   [ -z "${JUMP_HOST_ADDRESS_UNSET:-}" ] || jump=(-u JUMP_HOST_ADDRESS)
   set +e
-  env "${jump[@]}" PATH="$CASE/bin:$PATH" \
+  env "${jump[@]}" PATH="$BIN:$PATH" \
     STUB_STATE="$STATE" STUB_ROOT="$ROOT" TMPDIR="$CASE/tmp" \
     STUB_RUNNING_FROM="$(cd "$HERE/../../.." && pwd -P)" \
     REAL_CMP="$REAL_CMP" REAL_DIFF="$REAL_DIFF" REAL_RM="$REAL_RM" \
