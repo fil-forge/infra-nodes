@@ -127,8 +127,10 @@ unwrap_at_central() {
 
 bao_is_unsealed() {
   # `bao status` exits 0 unsealed, 2 sealed, 1 unreachable, and needs no token.
+  # </dev/null: `docker exec -i` copies stdin into the process, so without it
+  # this would swallow a token or CSR the caller has yet to read.
   docker exec -i -e "BAO_ADDR=http://127.0.0.1:8200" "$FILONE_BAO_CONTAINER" \
-    bao status >/dev/null 2>&1
+    bao status </dev/null >/dev/null 2>&1
 }
 
 # Ask the operator for the wrapping token central minted for this node's seal
@@ -256,31 +258,28 @@ renew_ingot_regionkey_token() {
        scripts/host/provision-regionkey.sh mints a replacement."
 }
 
-# Create the KV mount, the filone-host policy and the token the node's own
-# automation runs as: every deploy, every reconcile pass and the OpenBao
-# snapshot job. Called by provision-platform.sh on a new node and by
-# provision-host-token.sh on one that holds an older token; both run it under
-# the root token, which is what writing a policy and minting an orphan need.
+# The filone-host policy: what the node's automation does and nothing else.
+# Deploys read and write the node's own secrets, keygen and the provisioning
+# scripts add to them, and the snapshot job reads raft snapshots to push off the
+# host. It cannot delete a secret, restore a snapshot, or touch a policy, a
+# mount or the transit engine, so everything that changes OpenBao itself still
+# needs the root token. A host job that needs more extends this policy rather
+# than getting a token of its own.
 #
-# Minted on every run, like the region-key token, because this is also the
-# rotation path. The new token is in place before the old one is revoked, so a
-# reconcile pass that starts in between reads one or the other and both work.
-provision_host_token() {
-  bao secrets enable -path="$FILONE_BAO_MOUNT" -version=2 kv >/dev/null 2>&1 ||
-    echo "  kv mount $FILONE_BAO_MOUNT already enabled"
-
-  # What the node's automation does and nothing else. Deploys read and write
-  # the node's own secrets, keygen and the provisioning scripts add to them, and
-  # the snapshot job reads raft snapshots to push off the host. It cannot delete
-  # a secret, restore a snapshot, or touch a policy, a mount or the transit
-  # engine, so everything that changes OpenBao itself still needs the root token.
-  # A host job that needs more extends this policy rather than getting a token
-  # of its own.
-  #
-  # The one exception is root generation. OpenBao 2.6 serves generate-root only
-  # to an authenticated caller, and a node that has lost its root token has no
-  # other token to start it with. The attempt still needs the recovery key,
-  # which is never on the node, so this token alone yields nothing.
+# The one exception is root generation. OpenBao 2.6 serves generate-root only
+# to an authenticated caller, and a node that has lost its root token has no
+# other token to start it with. The attempt still needs the recovery key,
+# which is never on the node, so this token alone yields nothing.
+#
+# The import service's capture CA is readable and its issued certificates
+# listable, so an expiry exporter can report when the CA and every box and
+# server certificate run out. Nothing here signs or issues: a box certificate
+# takes the separate issuer token, and the server's the root token.
+#
+# Written by provision_host_token, and by import-ca.sh init so a node gains the
+# capture CA lines without a new host token. A policy change applies to tokens
+# already minted under it.
+write_host_policy() {
   bao policy write filone-host - <<POLICY >/dev/null
 path "$FILONE_BAO_MOUNT/data/*" {
   capabilities = ["create", "read", "update", "patch"]
@@ -297,7 +296,46 @@ path "sys/generate-root-token/attempt" {
 path "sys/generate-root-token/update" {
   capabilities = ["update"]
 }
+path "$FILONE_IMPORT_PKI_MOUNT/cert/*" {
+  capabilities = ["read", "list"]
+}
+path "$FILONE_IMPORT_PKI_MOUNT/certs" {
+  capabilities = ["read", "list"]
+}
 POLICY
+}
+
+# The policy of the import service's issuer token: sign a capture box's CSR
+# under the client role, and nothing else. It cannot issue a server
+# certificate, read a secret or change the PKI mount. renew-self comes from
+# OpenBao's default policy, which the token keeps, so each signing extends it.
+write_import_ca_issuer_policy() {
+  bao policy write "$FILONE_IMPORT_CA_ISSUER_POLICY" - <<POLICY >/dev/null
+path "$FILONE_IMPORT_PKI_MOUNT/sign/client" {
+  capabilities = ["update"]
+  # The role's max_ttl does not cap an explicit not_after, so the 180-day
+  # bound holds only while the token cannot set one.
+  denied_parameters = {
+    "not_after" = []
+  }
+}
+POLICY
+}
+
+# Create the KV mount, the filone-host policy and the token the node's own
+# automation runs as: every deploy, every reconcile pass and the OpenBao
+# snapshot job. Called by provision-platform.sh on a new node and by
+# provision-host-token.sh on one that holds an older token; both run it under
+# the root token, which is what writing a policy and minting an orphan need.
+#
+# Minted on every run, like the region-key token, because this is also the
+# rotation path. The new token is in place before the old one is revoked, so a
+# reconcile pass that starts in between reads one or the other and both work.
+provision_host_token() {
+  bao secrets enable -path="$FILONE_BAO_MOUNT" -version=2 kv >/dev/null 2>&1 ||
+    echo "  kv mount $FILONE_BAO_MOUNT already enabled"
+
+  write_host_policy
 
   # Orphan, so revoking the root token later does not take the node's deploys
   # with it. Periodic, so it renews forever; every reconcile pass renews it,
