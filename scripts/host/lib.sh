@@ -61,6 +61,9 @@ filone_init() {
 
   : "${FILONE_NODE:?FILONE_NODE not set in /etc/fil-one/node.conf}"
   : "${FILONE_CHECKOUT:?FILONE_CHECKOUT not set in /etc/fil-one/node.conf}"
+  # Read by compose interpolation, which sees only the environment and the env
+  # files. Left unset when node.conf has none, so compose.yml's guard says so.
+  export FILONE_MACHINE
 
   FILONE_NODE_DIR="$FILONE_CHECKOUT/nodes/$FILONE_NODE"
   [ -d "$FILONE_NODE_DIR" ] || die "no directory for node '$FILONE_NODE' at $FILONE_NODE_DIR"

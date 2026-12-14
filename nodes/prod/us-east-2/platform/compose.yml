@@ -225,6 +225,9 @@ services:
       - REGION_LABEL=${REGION_LABEL}
       - SERVICE_NAME_PREFIX=appliance-${STAGE}-${REGION_LABEL}
       - APPLIANCE_LABEL=${STAGE}-${REGION_LABEL}
+      # From node.conf, which filone_init exports it from. Required: Alloy
+      # would otherwise ship everything without a filone_machine label.
+      - FILONE_MACHINE=${FILONE_MACHINE:?set FILONE_MACHINE in /etc/fil-one/node.conf}
     volumes:
       # The directory, not the file: the checkout replaces config.alloy on every
       # change, and a single-file mount would keep showing Alloy the old one,

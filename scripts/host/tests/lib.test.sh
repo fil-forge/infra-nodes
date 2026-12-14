@@ -501,6 +501,13 @@ check "checks the state directory's mount before it creates the directory" \
   test "$(grep -nx '  require_state_mount' "$SCRIPTS/lib.sh" | cut -d: -f1)" \
   -lt "$(grep -n '^  mkdir -p "\$FILONE_STATE_DIR"' "$SCRIPTS/lib.sh" | cut -d: -f1)"
 
+# Compose interpolates FILONE_MACHINE into Alloy's environment, and compose
+# sees only exported variables and its env files, not node.conf.
+# shellcheck disable=SC2016 # the literal lines grep looks for
+check "exports FILONE_MACHINE after it reads node.conf" \
+  test "$(grep -nx '  \. /etc/fil-one/node.conf' "$SCRIPTS/lib.sh" | cut -d: -f1)" \
+  -lt "$(grep -nx '  export FILONE_MACHINE' "$SCRIPTS/lib.sh" | cut -d: -f1)"
+
 echo "==> node.env placeholders"
 
 # Each require_configured line in the deploy scripts, run against each node's
