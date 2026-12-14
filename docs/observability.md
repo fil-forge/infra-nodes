@@ -609,6 +609,45 @@ Nothing alerts on these metrics and no dashboard reads them yet. They report cap
 the load on the source nodes; the service's health is covered by the container alert and the
 reconcile warning above.
 
+### The import service's certificates
+
+`import_tls_not_after_timestamp` is the Unix time each certificate of the import service's mutual
+TLS expires. `scripts/host/report-import-certs.sh` writes it to `import_certs.prom` in the textfile
+collector every fifteen minutes, from `filone-import-certs.timer`, which the [import service's
+runbook](runbook/set-up-import-service.md) enables. A node without the import service gets no file.
+
+| `cert` | `name` | Read from |
+|---|---|---|
+| `ca` | each CA's common name | `client-ca.pem`, the bundle `deploy-import.sh` renders and the service trusts. While a CA switch has both CAs in it, each has a series |
+| `server` | `import-service` | `server.pem`, the service's own certificate as rendered |
+| `client` | each name in `IMPORT_SERVICE_ALLOWED_CLIENTS` | OpenBao's `import-pki` engine, read with the host token: the newest unrevoked certificate it signed for that name, by notBefore |
+
+A rendered file that is missing, as after a reboot until the import service is deployed again,
+leaves its series out. Until the `import-pki` engine exists and the host policy lets the host token
+list it, the client series are left out and the run still succeeds. A box certificate that engine
+did not sign, such as one from the CA it replaces, has no series, and nor does an allow-listed
+name with no certificate there. Two certificates with the same `cert` and `name` report the
+earlier expiry.
+
+A certificate that expires within 30 days:
+
+```promql
+import_tls_not_after_timestamp - time() < 30 * 86400
+```
+
+When OpenBao cannot be read, the run fails and leaves the last report in place, so its age keeps
+growing:
+
+```promql
+time() - node_textfile_mtime_seconds{file="/metrics/import_certs.prom"} > 60 * 60
+```
+
+Each run logs to the journal of `filone-import-certs.service`, including why it left a series out:
+
+```logql
+{node="prod/us-east-2", unit="filone-import-certs.service"}
+```
+
 ### The deploy stamp
 
 `deploy_last_success_timestamp` is the Unix time of the last successful pass of each project, with

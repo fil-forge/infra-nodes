@@ -149,6 +149,14 @@ refusal is the healthy answer. A client with a certificate the CA signed, whose 
 `IMPORT_SERVICE_ALLOWED_CLIENTS` and whose address is on the list, then reaches it at
 `https://<host's public address>:<IMPORT_SERVICE_PORT>`.
 
+Then enable the certificate expiry report, which writes when the CA, the server certificate and
+each allow-listed client's certificate expire for Alloy, every fifteen minutes
+([the series](../observability.md#the-import-services-certificates)):
+
+```sh
+systemctl enable --now filone-import-certs.timer
+```
+
 ## Running replicas
 
 The service can run as several identical replicas instead of one process. The ledger holds every
@@ -226,6 +234,7 @@ To take the service off the node, remove it from `compose.yml` and its settings 
 `versions.env`, and once that is deployed:
 
 ```sh
+systemctl disable --now filone-import-certs.timer
 docker rm -f filone-import-service filone-import-lb filone-import-pgbouncer
 docker ps -aq --filter label=com.docker.compose.service=import-service | xargs -r docker rm -f
 # First, so no reconcile pass loads the table again.
@@ -238,7 +247,8 @@ rm -rf /run/fil-one/secrets/import-service /run/fil-one/secrets/import-service.e
 ## Not yet run on a host
 
 The scripts are tested only against stubs
-(`scripts/host/tests/import-firewall.test.sh` and `deploy-import.test.sh`, and the import service's
+(`scripts/host/tests/import-firewall.test.sh`, `deploy-import.test.sh` and
+`report-import-certs.test.sh`, and the import service's
 cases in `lib.test.sh` and `reconcile.test.sh`); CI also checks the load balancer's config with
 its pinned HAProxy and starts the pinned PgBouncer on a rendered config. Not yet exercised: `deploy-import.sh` itself on a host, the `filone_import`
 table as `nft` parses it, the drop on real translated traffic, the fixed address on the filone
