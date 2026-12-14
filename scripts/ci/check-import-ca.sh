@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run scripts/host/import-ca.sh against the OpenBao prod/us-east-2 pins, in
+# Run scripts/host/import-ca.py against the OpenBao prod/us-east-2 pins, in
 # dev mode, and complete a mutual-TLS handshake with what it issued under
 # Python 3.13, whose default context verifies strictly, as the capture boxes'
 # client does.
@@ -12,9 +12,9 @@
 # a server context loaded with tls_cert, tls_key and client_ca as the service
 # reads them, a client context with the box's certificate and the CA.
 #
-# import-ca.sh runs from a copy next to a lib.sh that sources the real one and
-# replaces filone_init alone, so it runs as the runner's user against the dev
-# container through the same bao helpers it uses on the node.
+# import-ca.py runs from a driver that imports the real modules and replaces
+# Node.load (filone_init) alone, so it runs as the runner's user against the
+# dev container through the same bao helpers it uses on the node.
 #
 # Usage: scripts/ci/check-import-ca.sh (make check-import-ca). Needs a Docker
 # daemon.
@@ -58,20 +58,58 @@ as_root secrets enable -path=filone -version=2 kv >/dev/null
 
 HOST="$WORK/host"
 mkdir -p "$HOST" "$WORK/state" "$WORK/node" "$WORK/tls"
-cp "$ROOT/scripts/host/import-ca.sh" "$HOST/"
-cat >"$HOST/lib.sh" <<STUB
-# shellcheck disable=SC1091
-. "$ROOT/scripts/host/lib.sh"
-FILONE_BAO_CONTAINER="$CONTAINER"
-FILONE_BAO_TOKEN_FILE="$WORK/bao-token"
-filone_init() {
-  FILONE_NODE=ci FILONE_NODE_DIR="$WORK/node" FILONE_STATE_DIR="$WORK/state"
-  FILONE_TAKES_BACKUPS=false
-  IMPORT_SERVICE_ALLOWED_CLIENTS=capture-ci,box-other
-}
+cat >"$HOST/import-ca.py" <<STUB
+import os
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, "$ROOT/scripts/host")
+
+from filone import openbao  # noqa: E402
+from filone.node import Node  # noqa: E402
+from filone.scripts import import_ca  # noqa: E402
+from filone.system import Files, Host, SubprocessRunner, entrypoint  # noqa: E402
+
+openbao.BAO_CONTAINER = "$CONTAINER"
+openbao.BAO_TOKEN_FILE = "$WORK/bao-token"
+
+
+def load(h):
+    env = {
+        "FILONE_NODE": "ci",
+        "FILONE_TAKES_BACKUPS": "false",
+        "IMPORT_SERVICE_ALLOWED_CLIENTS": "capture-ci,box-other",
+    }
+    h.env.update(env)
+    return Node(
+        h=h,
+        conf={},
+        node_env=env,
+        name="ci",
+        checkout="$ROOT",
+        node_dir="$WORK/node",
+        control_dir="$WORK",
+        data_dir="$WORK",
+        state_dir="$WORK/state",
+        metrics_dir="$WORK/state/metrics",
+        revisions_dir="$WORK/state/revisions",
+        regionkey_name="region-ci",
+        deploy_start=h.now(),
+    )
+
+
+def system():
+    # Files the runner's user owns, where a node's root owns them.
+    owner = (os.getuid(), os.getgid())
+    return Host(runner=SubprocessRunner(), files=Files(owner=owner), env=dict(os.environ))
+
+
+Host.system = staticmethod(system)
+import_ca.Node.load = staticmethod(load)
+entrypoint(import_ca.main)
 STUB
 
-import_ca() { bash "$HOST/import-ca.sh" "$@"; }
+import_ca() { python3 "$HOST/import-ca.py" "$@"; }
 ca_fingerprint() { as_root read -field=certificate import-pki/cert/ca | openssl x509 -noout -fingerprint -sha256; }
 
 echo "==> init"
