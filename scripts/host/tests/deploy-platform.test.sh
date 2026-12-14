@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for how scripts/host/deploy-platform.sh applies a change to Alloy, run
-# from any machine with bash 4 or later:
+# from any machine with bash 4.4 or later:
 #
 #   scripts/host/tests/deploy-platform.test.sh
 #
@@ -22,12 +22,15 @@
 # $STUB_STATE/calls.
 set -euo pipefail
 
-# deploy-platform.sh uses associative arrays, which the bash 3.2 macOS ships
-# lacks. CI runs this on Linux.
-if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
-  echo "SKIPPED: deploy-platform.sh needs bash 4 or later; this is bash $BASH_VERSION"
-  exit 0
-fi
+# Needs bash 4.4 or later, both to run this and on PATH, where the scripts
+# under test find theirs. On macOS that means Homebrew's bash.
+for bash_path in "$BASH" "$(command -v bash)"; do
+  # shellcheck disable=SC2016 # expanded by the bash being checked
+  "$bash_path" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' && continue
+  # shellcheck disable=SC2016
+  echo "ERROR: needs bash 4.4 or later; $bash_path is bash $("$bash_path" -c 'echo "$BASH_VERSION"')" >&2
+  exit 1
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"

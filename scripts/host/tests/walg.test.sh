@@ -29,13 +29,22 @@
 # appended to its calls file. Nothing outside the temporary directory changes,
 # even on a host with FilOne installed, and nothing needs root.
 #
-# Plain bash plus python3, which walg.sh needs itself, and written for the
-# bash 3.2 macOS ships as well as for a current one.
+# Plain bash 4.4 or later, plus python3, which walg.sh needs itself.
 
 # SC2034: the variables setup and the cases assign are lib.sh's, read by the
 # functions each case calls.
 # shellcheck disable=SC2034
 set -euo pipefail
+
+# Needs bash 4.4 or later, both to run this and on PATH, where the scripts
+# under test find theirs. On macOS that means Homebrew's bash.
+for bash_path in "$BASH" "$(command -v bash)"; do
+  # shellcheck disable=SC2016 # expanded by the bash being checked
+  "$bash_path" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' && continue
+  # shellcheck disable=SC2016
+  echo "ERROR: needs bash 4.4 or later; $bash_path is bash $("$bash_path" -c 'echo "$BASH_VERSION"')" >&2
+  exit 1
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
