@@ -36,7 +36,7 @@ esac
 filone_init
 
 raft_dir="$FILONE_CONTROL_DIR/openbao"
-if [ ! -d "$raft_dir" ] || ! find "$raft_dir" -mindepth 1 -print -quit | grep -q .; then
+if [ ! -d "$raft_dir" ] || ! grep -q . < <(find "$raft_dir" -mindepth 1 -print -quit); then
   die "$raft_dir is empty or missing, so a directory this script deletes may hold the only copy of the store. Finish the restore, or run the drill's rollback.sh, first."
 fi
 bao_is_unsealed ||

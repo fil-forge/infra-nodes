@@ -169,7 +169,7 @@ $(cat "$WORK/box.csr")
 " sign capture-1
 check "succeeds" test "$status" -eq 0
 check "signs for the name given" grep -q '^write -format=json import-pki/sign/client common_name=capture-1 ttl=4320h csr=-$' "$STUB_STATE/calls"
-names_capture_1() { openssl x509 -in "$WORK/out" -noout -subject | grep -q 'CN *= *capture-1'; }
+names_capture_1() { grep -q 'CN *= *capture-1' < <(openssl x509 -in "$WORK/out" -noout -subject); }
 check "prints the certificate for that name" names_capture_1
 
 run "sign, a comma in the name" $'issuer-secret\n' sign capture-1,capture-2

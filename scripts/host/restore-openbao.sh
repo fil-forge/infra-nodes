@@ -69,7 +69,7 @@ snapshot_name="$(basename "$snapshot")"
 
 raft_dir="$FILONE_CONTROL_DIR/openbao"
 damaged_store=false
-if [ -d "$raft_dir" ] && find "$raft_dir" -mindepth 1 -print -quit | grep -q .; then
+if [ -d "$raft_dir" ] && grep -q . < <(find "$raft_dir" -mindepth 1 -print -quit); then
   damaged_store=true
   if [ "$MOVE_ASIDE" != true ]; then
     ls -la "$raft_dir" >&2

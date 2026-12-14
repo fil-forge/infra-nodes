@@ -78,7 +78,7 @@ echo "==> init"
 printf '%s\n' "$ROOT_TOKEN" | import_ca init >"$WORK/issuer-1"
 [ -s "$WORK/issuer-1" ] || fail "init printed no issuer token"
 first_ca="$(ca_fingerprint)"
-as_root read -field=leaf_not_after_behavior import-pki/issuer/default | grep -qx err ||
+grep -qx err < <(as_root read -field=leaf_not_after_behavior import-pki/issuer/default) ||
   fail "the issuer does not refuse leaves that outlive it"
 
 # The host token as provision_host_token mints it, under the policy init wrote.
