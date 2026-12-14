@@ -198,6 +198,12 @@ STUB
   chmod +x "$bin"/*
 }
 
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
 # A deploy script in the checkout that records it ran and succeeds, unless a
 # file fail-<name> is in the stub state. The apps deploy fails, as the real
 # one does, when OpenBao holds no hilt proof.
@@ -230,17 +236,15 @@ new_case() {
   CASE="$WORK/case-$(printf '%s' "$1" | tr -c 'a-zA-Z0-9' -)"
   ROOT="$CASE/root"
   STUB_STATE="$CASE/state"
-  BIN="$CASE/bin"
   SRC="$CASE/src"
   COPY="$CASE/copy"
   ORIGIN="$CASE/origin.git"
   ORIGIN_WORK="$CASE/origin-work"
   CHECKOUT="$ROOT/opt/fil-one"
   mkdir -p "$ROOT/etc/fil-one" "$ROOT/etc/systemd/system" "$ROOT/run/fil-one" \
-    "$ROOT/mnt/fil-one/control" "$ROOT/mnt/fil-one/data" "$STUB_STATE" "$BIN" "$SRC"
+    "$ROOT/mnt/fil-one/control" "$ROOT/mnt/fil-one/data" "$STUB_STATE" "$SRC"
   : >"$STUB_STATE/calls"
   : >"$STUB_STATE/deploys"
-  write_stubs "$BIN"
 
   # The node's repository: the node's configuration, both projects and stub
   # deploy scripts, committed to an origin the checkout tracks.
