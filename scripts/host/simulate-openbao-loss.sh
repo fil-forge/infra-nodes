@@ -49,7 +49,7 @@ case "$STAGE" in
 esac
 
 raft_dir="$FILONE_CONTROL_DIR/openbao"
-if [ ! -d "$raft_dir" ] || ! find "$raft_dir" -mindepth 1 -print -quit | grep -q .; then
+if [ ! -d "$raft_dir" ] || ! grep -q . < <(find "$raft_dir" -mindepth 1 -print -quit); then
   die "$raft_dir is empty or missing, so there is no store to lose"
 fi
 

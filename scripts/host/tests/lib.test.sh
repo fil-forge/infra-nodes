@@ -1052,8 +1052,8 @@ check "points the service at the rendered site secret" \
 check "sets no OpenBao key source, since the service takes exactly one" \
   eval "! grep -q 'IST1_PACK_OPENBAO_' '$IMPORT_COMPOSE' '$IMPORT_ENV_TEMPLATE'"
 mounts_read_only() {
-  grep -A3 -F 'source: /run/fil-one/secrets/import-service' "$IMPORT_COMPOSE" |
-    grep -qF 'read_only: true'
+  grep -qF 'read_only: true' \
+    < <(grep -A3 -F 'source: /run/fil-one/secrets/import-service' "$IMPORT_COMPOSE")
 }
 check "mounts the secrets directory read-only" mounts_read_only
 check "points libpq at the RDS roots it mounts" \
@@ -1075,8 +1075,8 @@ postgres_18_dir="$FILONE_POSTGRES_18_DIR"
 staging_platform="$NODES/staging/eu-central-3/platform/compose.yml"
 current="staging's compose.yml"
 binds_watched_dir() {
-  grep -A1 -xF "        source: $postgres_18_dir" "$staging_platform" |
-    grep -qxF '        target: /var/lib/postgresql'
+  grep -qxF '        target: /var/lib/postgresql' \
+    < <(grep -A1 -xF "        source: $postgres_18_dir" "$staging_platform")
 }
 check "binds Postgres from the directory the guard watches" binds_watched_dir
 

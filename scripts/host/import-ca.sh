@@ -112,7 +112,7 @@ summarise() { # summarise <pem file>
     openssl x509 -in "$cert" -noout -subject -issuer -enddate | sed 's/^/  /' >&2
     if ! openssl x509 -in "$cert" -noout -checkend "$WARN_SECONDS" >/dev/null; then
       echo "  WARNING: this certificate expires within 30 days" >&2
-    elif openssl x509 -in "$cert" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE' &&
+    elif grep -q 'CA:TRUE' < <(openssl x509 -in "$cert" -noout -ext basicConstraints 2>/dev/null) &&
       ! openssl x509 -in "$cert" -noout -checkend "$CA_WARN_SECONDS" >/dev/null; then
       echo "  WARNING: this CA expires within 210 days; it can no longer issue 180-day certificates, so replace it" >&2
     fi
@@ -140,7 +140,7 @@ verify_leaf() { # verify_leaf <sslserver|sslclient> <pem file>
   esac
   openssl verify -x509_strict -purpose "$purpose" -CAfile "$WORK/ca.pem" "$cert" >/dev/null ||
     die "the certificate OpenBao returned fails strict verification against the capture CA"
-  openssl x509 -in "$cert" -noout -ext extendedKeyUsage 2>/dev/null | grep -q "$usage" ||
+  grep -q "$usage" < <(openssl x509 -in "$cert" -noout -ext extendedKeyUsage 2>/dev/null) ||
     die "the certificate OpenBao returned lacks the extended key usage '$usage'"
 }
 
@@ -343,7 +343,7 @@ cmd_server() {
   verify_leaf sslserver "$WORK/server.pem"
   # By the output rather than the exit code, which older openssl leaves 0 on a
   # mismatch.
-  openssl x509 -in "$WORK/server.pem" -noout -checkip "$ip" 2>/dev/null | grep -q 'does match' ||
+  grep -q 'does match' < <(openssl x509 -in "$WORK/server.pem" -noout -checkip "$ip" 2>/dev/null) ||
     die "the server certificate does not carry $ip"
 
   # The certificate with its chain, as the service reads it.
