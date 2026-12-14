@@ -237,15 +237,17 @@ run_script piri-wallets.sh
 check "exits zero" succeeded
 check "names the node" said "=== Piri owner wallets ($NODE) ==="
 check "piri-0 is a registered provider and ok" \
-  said_line "^  piri-0 +$WALLET0 +provider 12 +5\.8730 tFIL +ok$"
+  said_line "^  piri-0 +$WALLET0 +provider 12 +5\.8730 tFIL +✅ ok$"
 check "piri-1 is low, topped up to 2 and rounded up to the cent" \
-  said_line "^  piri-1 +$WALLET1 +provider 13 +0\.4123 tFIL +low: send 1\.59 tFIL$"
-check "lists only the low wallet to fund" said "    $WALLET1"
-check "and does not say there is nothing to fund" not_said "nothing to fund"
-check "and not the funded one" not_said "    $WALLET0"
+  said_line "^  piri-1 +$WALLET1 +provider 13 +0\.4123 tFIL +⚠️ low: send 1\.59 tFIL$"
+check "does not say there is nothing to fund" not_said "nothing to fund"
+check "does not list addresses apart from the table" \
+  [ "$(grep -c "$WALLET1" "$CASE/output")" -eq 1 ]
 check "points at the Calibration faucet" said "https://forest-explorer.chainsafe.dev/faucet/calibnet"
 check "says how to use it" said "Paste one address into the box and click Claim tFIL"
-check "and to check again afterwards" said "run sudo scripts/host/piri-wallets.sh again"
+check "and to check the balances afterwards" \
+  said "check the balances again with"
+check "with piri-wallets.sh" said_line "^  scripts/host/piri-wallets\\.sh\\.$"
 check "reads Calibration through Glif's public endpoint" \
   called "--rpc-url https://api.calibration.node.glif.io/rpc/v1"
 check "asks the stage's registry" called "cast call $REGISTRY "
@@ -262,9 +264,9 @@ run_script piri-wallets.sh
 check "exits zero" succeeded
 check "drops cast's scientific form from a large provider ID" \
   said_line "^  piri-0 +$WALLET0 +provider 12345 "
-check "sends 1.10 to 0.9, not a cent more" said_line "^  piri-0 .* +0\.9000 tFIL +low: send 1\.10 tFIL$"
+check "sends 1.10 to 0.9, not a cent more" said_line "^  piri-0 .* +0\.9000 tFIL +⚠️ low: send 1\.10 tFIL$"
 check "shows a balance just under 1 cut, not rounded up to 1" \
-  said_line "^  piri-1 .* +0\.9999 tFIL +low: send 1\.01 tFIL$"
+  said_line "^  piri-1 .* +0\.9999 tFIL +⚠️ low: send 1\.01 tFIL$"
 show_output_on_failure "$before"
 
 before=$failures
@@ -286,12 +288,11 @@ chain_wallet "$WALLET1" false 0 6.500000000000000000
 run_script piri-wallets.sh
 check "exits zero" succeeded
 check "piri-0 needs the registration's 6" \
-  said_line "^  piri-0 +$WALLET0 +not registered +0\.0000 tFIL +send 6\.00 tFIL to register$"
+  said_line "^  piri-0 +$WALLET0 +not registered +0\.0000 tFIL +🆕 send 6\.00 tFIL to register$"
 check "piri-1 holds enough to register" \
-  said_line "^  piri-1 +$WALLET1 +not registered +6\.5000 tFIL +ok to register$"
+  said_line "^  piri-1 +$WALLET1 +not registered +6\.5000 tFIL +✅ funded; registers on first start$"
 check "does not ask for a provider ID it has none of" \
   not_called addressToProviderId
-check "lists piri-0 to fund" said "    $WALLET0"
 show_output_on_failure "$before"
 
 before=$failures
@@ -301,9 +302,9 @@ chain_wallet "$WALLET1" false 0 2
 run_script piri-wallets.sh PIRI_WALLET_LOW=4 PIRI_WALLET_TOP_UP=10 PIRI_WALLET_REGISTER=7.5
 check "exits zero" succeeded
 check "a registered wallet under the low mark is topped up to the target" \
-  said_line "^  piri-0 .* +low: send 7\.00 tFIL$"
+  said_line "^  piri-0 .* +⚠️ low: send 7\.00 tFIL$"
 check "an unregistered one is filled to the registration amount" \
-  said_line "^  piri-1 .* +send 5\.50 tFIL to register$"
+  said_line "^  piri-1 .* +🆕 send 5\.50 tFIL to register$"
 run_script piri-wallets.sh PIRI_WALLET_LOW=lots
 check "a threshold that is not an amount fails" failed
 check "and says so" said "Could not check the wallets: PIRI_WALLET_REGISTER, PIRI_WALLET_LOW and PIRI_WALLET_TOP_UP must be amounts in FIL; got 'lots'."
@@ -322,7 +323,6 @@ check "exits zero" succeeded
 check "reads through it" called "--rpc-url https://rpc.example.org/v1"
 check "and not through Glif" not_called glif
 check "says there is nothing to fund" said "Every wallet holds enough: nothing to fund."
-check "and lists none" not_said "To fund"
 show_output_on_failure "$before"
 
 before=$failures
@@ -333,7 +333,7 @@ chain_wallet "$WALLET0" true 12 0.5
 chain_wallet "$WALLET1" true 13 5
 run_script piri-wallets.sh
 check "exits zero" succeeded
-check "counts in FIL" said_line "^  piri-0 .* 0\.5000 FIL +low: send 1\.50 FIL$"
+check "counts in FIL" said_line "^  piri-0 .* 0\.5000 FIL +⚠️ low: send 1\.50 FIL$"
 check "reads mainnet through Glif's public endpoint" \
   called "--rpc-url https://api.node.glif.io/rpc/v1"
 check "does not point at a faucet" not_said faucet
@@ -369,7 +369,7 @@ rm "$STUB_STATE/bao/piri-1.owner_wallet_address"
 chain_wallet "$WALLET0" true 12 5
 run_script piri-wallets.sh
 check "exits non-zero" failed
-check "reports piri-0 as usual" said_line "^  piri-0 .* +ok$"
+check "reports piri-0 as usual" said_line "^  piri-0 .* +✅ ok$"
 check "says to run keygen.sh for piri-1" \
   said "piri-1   no owner wallet address in OpenBao; run keygen.sh"
 check "and does not blame the chain" not_said "Could not check the wallets"
@@ -414,8 +414,8 @@ chain_wallet "$WALLET0" false 0 0
 chain_wallet "$WALLET1" true 13 5
 run_script onboarding-request.sh
 check "exits zero" succeeded
-check "prints piri-0's need" said_line "^  piri-0 .* +send 6\.00 tFIL to register$"
-check "and piri-1's state" said_line "^  piri-1 .* +provider 13 .* +ok$"
+check "prints piri-0's need" said_line "^  piri-0 .* +🆕 send 6\.00 tFIL to register$"
+check "and piri-1's state" said_line "^  piri-1 .* +provider 13 .* +✅ ok$"
 check "goes on to the hilt delegation" said "scripts/host/store-hilt-proof.sh -"
 check "reads nothing but addresses and proofs, and sends nothing" read_only
 show_output_on_failure "$before"

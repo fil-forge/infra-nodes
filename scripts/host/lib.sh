@@ -1639,7 +1639,7 @@ piri_failure_domain() {
 piri_wallets_report() {
   local rpc="${PIRI_WALLET_RPC_URL:-}" unit register="${PIRI_WALLET_REGISTER:-6}"
   local low="${PIRI_WALLET_LOW:-1}" top_up="${PIRI_WALLET_TOP_UP:-2}"
-  local service address registered id balance amount state reason="" status=0 needy=()
+  local service address registered id balance amount state reason="" status=0 needs_funds=""
 
   case "${CHAIN_ID:-}" in
   314159)
@@ -1703,32 +1703,29 @@ piri_wallets_report() {
       # A registered Piri shown without its ID is a wallet not fully read.
       [[ "$id" =~ ^[0-9]+$ ]] || { id=""; status=1; }
       amount="$(piri_wallet_shortfall "$balance" "$low" "$top_up")"
-      state="${amount:+low: send $amount $unit}"
-      state="${state:-ok}"
+      state="${amount:+⚠️ low: send $amount $unit}"
+      state="${state:-✅ ok}"
       registered="provider ${id:-?}"
     else
       amount="$(piri_wallet_shortfall "$balance" "$register" "$register")"
-      state="${amount:+send $amount $unit to register}"
-      state="${state:-ok to register}"
+      state="${amount:+🆕 send $amount $unit to register}"
+      state="${state:-✅ funded; registers on first start}"
       registered="not registered"
     fi
-    [ -z "$amount" ] || needy+=("$address")
+    [ -z "$amount" ] || needs_funds=1
     printf '  %-8s %s  %-14s %10s %s  %s\n' "$service" "$address" "$registered" \
       "$(piri_wallet_balance "$balance")" "$unit" "$state"
   done
 
   if [ -n "$reason" ]; then
     printf '\n  Could not check the wallets: %s.\n' "$reason"
-  elif [ "$status" -eq 0 ] && [ "${#needy[@]}" -eq 0 ]; then
+  elif [ "$status" -eq 0 ] && [ -z "$needs_funds" ]; then
     printf '\n  Every wallet holds enough: nothing to fund.\n'
   fi
-  if [ "${#needy[@]}" -gt 0 ]; then
-    printf '\n  To fund, one address per line:\n\n'
-    printf '    %s\n' "${needy[@]}"
-    if [ "$unit" = tFIL ]; then
-      cat <<'FAUCET'
+  if [ -n "$needs_funds" ] && [ "$unit" = tFIL ]; then
+    cat <<'FAUCET'
 
-  Claim tFIL for each address above from the Calibration faucet:
+  Claim tFIL for the underfunded addresses above from the Calibration faucet:
 
     1. Open https://forest-explorer.chainsafe.dev/faucet/calibnet
     2. Paste one address into the box and click Claim tFIL. No account
@@ -1736,10 +1733,9 @@ piri_wallets_report() {
     3. Wait for its transaction to show (confirmed), and for the button
        to read Claim tFIL again before the next address.
 
-  Then run sudo scripts/host/piri-wallets.sh again. An address still listed
-  here needs more: claim again for it.
+  When the claims are done, check the balances again with
+  scripts/host/piri-wallets.sh.
 FAUCET
-    fi
   fi
   return "$status"
 }
