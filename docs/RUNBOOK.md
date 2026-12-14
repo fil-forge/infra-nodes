@@ -990,6 +990,8 @@ gives its inputs, how to run it, check it and take it off the node.
 The node runs the import service, which `scripts/host/deploy-import.sh` deploys.
 [Set up the import service](runbook/set-up-import-service.md) gives its settings and secrets, how
 to deploy and check it and how to take it off the node.
+[Create the estate's buckets](runbook/set-up-estate-buckets.md) creates the buckets it assigns
+accounts to, and the keys they need, before the first wave of imports.
 
 ### 4. The unseal token
 

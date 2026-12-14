@@ -12,7 +12,9 @@
 # replica restarted alone, a PgBouncer that never turns healthy, the switch
 # back to one process (the load balancer and PgBouncer removed before the
 # service starts, and their directories on the tmpfs with them), one unhealthy
-# process recreated as before, and settings set back to a placeholder.
+# process recreated as before, the bucket list rendered from OpenBao, refused
+# when the service would refuse it, and removed when OpenBao has none, and
+# settings set back to a placeholder.
 #
 # deploy-import.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for OpenBao, compose and the rendering, and a stub
@@ -51,7 +53,9 @@ BIN="$WORK/bin"
 mkdir -p "$HOST" "$BIN"
 cp "$SCRIPTS/deploy-import.sh" "$HOST/"
 
-# STUB_REPLICAS is IMPORT_SERVICE_REPLICAS. STUB_RENDERED lists the files
+# STUB_REPLICAS is IMPORT_SERVICE_REPLICAS. STUB_BUCKETS is OpenBao's
+# import-service#buckets, absent when empty, and STUB_OLD_BUCKETS=1 leaves a
+# list an earlier deploy rendered. STUB_RENDERED lists the files
 # whose render writes a change. STUB_IN_MEMORY=1 is an image without the
 # stateless label. STUB_BROKEN lists services that never turn healthy, and
 # STUB_UNHEALTHY containers Docker reports unhealthy. STUB_PLACEHOLDER=1 leaves
@@ -68,9 +72,12 @@ filone_init() {
 }
 take_deploy_lock() { :; }
 bao_is_unsealed() { :; }
+ESTATE_BUCKETS_BAO_FIELD=buckets
+bao_has() { [ "$2" != buckets ] || [ -n "${STUB_BUCKETS:-}" ]; }
 bao_get() {
   case "$2" in
     ledger_dsn) echo 'host=db.example dbname=ledger user=import sslmode=verify-full' ;;
+    buckets) printf '%s' "$STUB_BUCKETS" ;;
     *) echo value ;;
   esac
 }
@@ -109,14 +116,16 @@ import_image_is_stateless() {
 rendered() { listed "${STUB_RENDERED:-}" "$(basename "$1")"; }
 write_secret_file() {
   log "write $(basename "$1")"
-  touch "$1"
+  printf '%s' "$2" >"$1"
   rendered "$1"
 }
 render_template() {
   case "$(basename "$2")" in
     pgbouncer.ini)
       log "render pgbouncer.ini pool=$IMPORT_PGBOUNCER_POOL clients=$IMPORT_PGBOUNCER_CLIENTS db=$LEDGER_DBNAME" ;;
-    import-service.env) log "render import-service.env dsn=$IMPORT_SERVICE_LEDGER_DSN" ;;
+    import-service.env)
+      log "render import-service.env dsn=$IMPORT_SERVICE_LEDGER_DSN"
+      log "render import-service.env buckets_file=$IMPORT_SERVICE_S3_BUCKETS_FILE" ;;
   esac
   touch "$2"
   rendered "$2"
@@ -168,6 +177,9 @@ STUB
 # found unhealthy and restarted as on a node, against the docker stub below.
 sed -n -e '/^unhealthy_containers() {/,/^}/p' -e '/^restart_unhealthy() {/,/^}/p' \
   "$SCRIPTS/lib.sh" >>"$HOST/lib.sh"
+# The real check of a bucket list, so a list the service would refuse stops the
+# deploy as on a node.
+sed -n '/^bucket_list_valid() {/,/^}/p' "$SCRIPTS/lib/estate.sh" >>"$HOST/lib.sh"
 
 # shellcheck disable=SC2016 # the stub's own text, expanded when it runs
 printf '#!/usr/bin/env bash\necho firewall >>"$STUB_STATE/calls"\n' >"$HOST/import-firewall.sh"
@@ -212,6 +224,8 @@ deploy() {
   mkdir -p "$STUB_STATE/node" "$STUB_STATE/secrets/import-service" "$STUB_STATE/state" \
     "$STUB_STATE/secrets/import-lb" "$STUB_STATE/secrets/import-pgbouncer"
   touch "$STUB_STATE/secrets/apps.env"
+  # A list an earlier deploy rendered.
+  [ -z "${STUB_OLD_BUCKETS:-}" ] || touch "$STUB_STATE/secrets/import-service/buckets"
   for name in "$@"; do
     echo "hash-${name#apps-}" >"$STUB_STATE/state/$name.sha256"
   done
@@ -334,6 +348,33 @@ unset STUB_UNHEALTHY
 check "succeeds" test "$status" -eq 0
 check "recreates it, as before replicas" called '^compose up -d --force-recreate --no-deps import-service$'
 check "restarts nothing" not_called '^restart '
+
+echo "==> bucket list"
+
+export STUB_BUCKETS=$'estate-p001 did:key:z6MkOne\nestate-p002 did:key:z6MkTwo'
+deploy "a bucket list in OpenBao" "" apps-import-service
+check "succeeds" test "$status" -eq 0
+check "renders the list for the service, with a final newline" \
+  test "$(cat "$STUB_STATE/secrets/import-service/buckets"; echo .)" = "$STUB_BUCKETS"$'\n.'
+check "points the service at it" \
+  called '^render import-service.env buckets_file=/run/import/buckets$'
+check "gives it to the service's user" called '^chown 10001:10001 .*/import-service/buckets'
+
+export STUB_BUCKETS=$'estate-p001 did:key:z6MkOne\nestate-p001 did:key:z6MkTwo'
+deploy "a bucket list that names a bucket twice" "" apps-import-service
+check "fails" test "$status" -ne 0
+check "says why" said "line 2 lists estate-p001 again"
+check "starts nothing" not_called ' up '
+unset STUB_BUCKETS
+
+export STUB_OLD_BUCKETS=1
+deploy "no bucket list, after one was rendered" "" apps-import-service
+unset STUB_OLD_BUCKETS
+check "succeeds" test "$status" -eq 0
+check "removes the rendered list" test ! -e "$STUB_STATE/secrets/import-service/buckets"
+check "leaves the service's setting empty" called '^render import-service.env buckets_file=$'
+check "recreates the service, which read the list at start" \
+  called '^compose up -d --force-recreate --no-deps import-service$'
 
 echo "==> placeholders"
 

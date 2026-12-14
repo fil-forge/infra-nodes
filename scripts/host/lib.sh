@@ -369,6 +369,11 @@ take_deploy_lock() {
 # shellcheck source=lib/walg.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/walg.sh"
 
+# --- The estate's buckets --------------------------------------------------
+
+# shellcheck source=lib/estate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/estate.sh"
+
 # --- Rendering -------------------------------------------------------------
 
 # Substitute ${NAME} in a template from the environment, writing the result into
