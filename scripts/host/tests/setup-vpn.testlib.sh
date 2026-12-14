@@ -471,6 +471,12 @@ STUB
   chmod +x "$bin"/*
 }
 
+# Every case runs the same stubs, so the file writes them once. On macOS a
+# newly written executable takes about 30 ms longer to start the first time.
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+write_stubs "$BIN"
+
 # --- A healthy host ----------------------------------------------------------
 
 new_case() {
@@ -479,8 +485,7 @@ new_case() {
   CASE="$WORK/case-$case_count"
   STATE="$CASE/state"
   ROOT="$CASE/root"
-  mkdir -p "$CASE/bin" "$STATE/links" "$ROOT" "$CASE/tmp" "$CASE/keys"
-  write_stubs "$CASE/bin"
+  mkdir -p "$STATE/links" "$ROOT" "$CASE/tmp" "$CASE/keys"
   : >"$STATE/calls"
 
   echo 0 >"$STATE/uid"
@@ -531,7 +536,7 @@ run_vpn() {
   local tmpdir=(TMPDIR="$CASE/tmp")
   [ -z "${NO_TMPDIR:-}" ] || tmpdir=()
   set +e
-  env -i HOME="$CASE" PATH="$CASE/bin:$PATH" \
+  env -i HOME="$CASE" PATH="$BIN:$PATH" \
     STUB_STATE="$STATE" STUB_ROOT="$ROOT" ${tmpdir[@]+"${tmpdir[@]}"} \
     FILONE_DEPLOY_LOCK_FILE="$CASE/deploy.lock" VPN_LOCK_FILE="$CASE/vpn.lock" \
     REAL_CAT="$REAL_CAT" REAL_CMP="$REAL_CMP" REAL_RM="$REAL_RM" REAL_MKTEMP="$REAL_MKTEMP" REAL_MV="$REAL_MV" \
