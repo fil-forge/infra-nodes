@@ -1018,6 +1018,44 @@ sampling ratio of 1), and follow the caller's sampling decision when it sends on
 its health check (Piri's `/healthz`, `/livez` and `/readyz`, Ingot's `/health`), so a node that
 only answers health checks shows few or no traces.
 
+## CI timing
+
+How long this repository's `check` and `Test nodes` runs take, from
+[`telemetry.yml`](../.github/workflows/telemetry.yml). Once a run completes, the telemetry workflow
+rebuilds it from the GitHub API and sends it over OTLP to the same stack, as both metrics and
+traces, under `job="infra-nodes-ci"`. fil-one's CI arrives the same way under `job="filone-ci"`.
+A rerun is reported again as its own attempt. A run cancelled by a newer change and a fork's pull
+request send nothing.
+
+Three metrics, each labelled with `workflow_name` and `repository`, and the job ones with
+`job_name` and `job_conclusion`:
+
+- `github_workflow_duration_seconds`, how long the whole run took;
+- `github_job_duration_seconds`, how long each job ran;
+- `github_job_queued_duration_seconds`, how long each job waited for a runner.
+
+Each `Test nodes` job's longest run over the past week:
+
+```promql
+max by (job_name) (
+  max_over_time(github_job_duration_seconds{job="infra-nodes-ci", workflow_name="Test nodes"}[7d])
+)
+```
+
+`Test nodes` is mostly waiting: a push's run lasts until every node has deployed the commit, which
+can take 45 minutes, so its duration tracks the nodes' reconcile as much as the tests.
+
+Every run is also a trace in Tempo, one span per job and step. The root span carries the run id from
+the run's URL:
+
+```traceql
+{ resource.service.name = "infra-nodes-ci" && resource.ci.pipeline.name = "check" }
+```
+
+The export authenticates with the `OTEL_EXPORTER_OTLP_HEADERS` Actions secret,
+`Authorization=Basic <base64 of instance-id:token>` for the stack's OTLP gateway with a token that
+can write metrics and traces. Without it the telemetry job fails and nothing else does.
+
 ## Adding a signal
 
 What a new service or feature needs so that its logs and metrics reach Grafana, and where its alerts
