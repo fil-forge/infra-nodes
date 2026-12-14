@@ -1021,11 +1021,11 @@ only answers health checks shows few or no traces.
 ## CI timing
 
 How long this repository's `check` and `Test nodes` runs take, from
-[`telemetry.yml`](../.github/workflows/telemetry.yml). Each of those runs ends with a job that
-dispatches its run id; the telemetry workflow rebuilds the run from the GitHub API a minute or so
-later and sends it over OTLP to the same stack, under `job="infra-nodes-ci"`. fil-one's CI arrives
-the same way under `job="filone-ci"`. A run cancelled by a newer change, a fork's pull request and a
-Dependabot pull request send nothing.
+[`telemetry.yml`](../.github/workflows/telemetry.yml). Once a run completes, the telemetry workflow
+rebuilds it from the GitHub API and sends it over OTLP to the same stack, as both metrics and
+traces, under `job="infra-nodes-ci"`. fil-one's CI arrives the same way under `job="filone-ci"`.
+A rerun is reported again as its own attempt. A run cancelled by a newer change and a fork's pull
+request send nothing.
 
 Three metrics, each labelled with `workflow_name` and `repository`, and the job ones with
 `job_name` and `job_conclusion`:

@@ -4,10 +4,9 @@
 # minutes and runs the deploy scripts, so the thing CI protects is the branch
 # those nodes are about to run, not a pipeline that pushes to them.
 #
-# Every check job runs one Makefile target and nothing else, so `make check` on
-# a laptop runs the same commands these jobs do. They stay separate jobs because
-# they run in parallel and each says which check failed. The last job checks
-# nothing: it reports the run's timing (telemetry.yml).
+# Every job runs one Makefile target and nothing else, so `make check` on a
+# laptop runs the same commands these jobs do. They stay separate jobs because
+# they run in parallel and each says which check failed.
 
 name: check
 
@@ -77,25 +76,3 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - run: make check-import-ca
-
-  # Asks telemetry.yml to send this run's timing to Grafana. A run from a fork
-  # or started by Dependabot gets a read-only token, which cannot send the
-  # dispatch.
-  dispatch-telemetry:
-    name: Dispatch CI telemetry
-    needs: [tofu, shell, script-tests, compose, import-ca]
-    if: >-
-      !cancelled() && github.actor != 'dependabot[bot]' && (
-        github.event_name == 'push'
-        || github.event.pull_request.head.repo.full_name == github.repository
-      )
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh api "repos/$GITHUB_REPOSITORY/dispatches" --method POST
-          -f event_type=workflow-telemetry -f "client_payload[run_id]=$GITHUB_RUN_ID"

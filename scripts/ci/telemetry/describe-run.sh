@@ -23,8 +23,8 @@ set -euo pipefail
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be set}"
 : "${GITHUB_OUTPUT:?GITHUB_OUTPUT must be set}"
 
-# The run id arrives in a repository_dispatch payload, which anyone who can
-# write the repository controls.
+# The run id goes into an API path, so anything else fails here rather than
+# reaching gh.
 if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
   echo "RUN_ID must be a number, got: $RUN_ID" >&2
   exit 1

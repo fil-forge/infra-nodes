@@ -3,19 +3,26 @@
 # github_job_duration_seconds and github_job_queued_duration_seconds. The
 # "CI timing" section of docs/observability.md has the queries.
 #
-# check.yml and test-nodes.yml each end with a job that sends a
-# workflow-telemetry dispatch naming their run. The action rebuilds the run's
-# trace afterwards from the GitHub API, so nothing in the reported run changes.
-# fil-one/fil-one reports its CI the same way, to the same stack, as service
-# filone-ci; this repository's runs arrive as infra-nodes-ci.
+# Runs once a check or Test nodes run has completed, and rebuilds that run's
+# trace from the GitHub API, so nothing in the reported run changes. fil-one
+# reports its CI to the same stack as service filone-ci; this repository's
+# runs arrive as infra-nodes-ci.
 #
-# GitHub runs a repository_dispatch workflow only from the default branch, so a
-# change to this file takes effect once merged.
+# The trigger is workflow_run because its payload names the attempt that just
+# completed, and the action reads the run's metadata from that attempt and its
+# jobs from the latest one. A repository_dispatch, which fil-one uses, leaves
+# the action reading attempt 1, so a rerun's trace would carry the first
+# attempt's result over the rerun's jobs.
+#
+# workflows lists the reported workflows by their name:, so renaming one of
+# them means renaming it here too. GitHub runs a workflow_run workflow only
+# from the default branch, so a change to this file takes effect once merged.
 name: CI telemetry
 
 on:
-  repository_dispatch:
-    types: [workflow-telemetry]
+  workflow_run:
+    workflows: [check, Test nodes]
+    types: [completed]
 
 permissions:
   actions: read
@@ -24,6 +31,12 @@ permissions:
 jobs:
   send:
     name: Send CI telemetry
+    # A run cancelled by a newer change stops wherever the cancellation caught
+    # it, so its durations say nothing about how long CI takes. A fork's pull
+    # request is left out because its branch name is the fork's to choose.
+    if: >-
+      github.event.workflow_run.conclusion != 'cancelled'
+      && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -33,13 +46,12 @@ jobs:
         id: run
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.client_payload.run_id }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
         run: scripts/ci/telemetry/describe-run.sh
 
       - name: Export OpenTelemetry data
         uses: paper2/github-actions-opentelemetry@cce01aab4e513c64cac26314e78dd354c88ba209 # v1.0.1
         env:
-          WORKFLOW_RUN_ID: ${{ github.event.client_payload.run_id }}
           OTEL_SERVICE_NAME: infra-nodes-ci
           OTEL_EXPORTER_OTLP_ENDPOINT: https://otlp-gateway-prod-us-central-0.grafana.net/otlp
           OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
