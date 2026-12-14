@@ -268,6 +268,18 @@ check "shows a balance just under 1 cut, not rounded up to 1" \
 show_output_on_failure "$before"
 
 before=$failures
+new_case "a registered Piri whose provider ID cannot be read"
+chain_wallet "$WALLET0" true 7 3
+chain_wallet "$WALLET1" true 8 3
+rm "$STUB_STATE/chain/$WALLET0.id"
+run_script piri-wallets.sh
+check "exits non-zero" failed
+check "shows piri-0 without an ID" said_line "^  piri-0 +$WALLET0 +provider \? +3\.0000 tFIL +ok$"
+check "still reports piri-1" said_line "^  piri-1 +$WALLET1 +provider 8 +3\.0000 tFIL +ok$"
+check "does not say every wallet holds enough" not_said "Every wallet holds enough"
+show_output_on_failure "$before"
+
+before=$failures
 new_case "one not registered and empty, one ready to register"
 chain_wallet "$WALLET0" false 0 0.000000000000000000
 chain_wallet "$WALLET1" false 0 6.500000000000000000
