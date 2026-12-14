@@ -1485,6 +1485,8 @@ piri_wallets_report() {
         'addressToProviderId(address)(uint256)' "$address" "${chain[@]}" 2>/dev/null)" || id=""
       # cast follows a large number with its scientific form: `12345 [1.234e4]`.
       id="${id%% *}"
+      # A registered Piri shown without its ID is a wallet not fully read.
+      [[ "$id" =~ ^[0-9]+$ ]] || { id=""; status=1; }
       amount="$(piri_wallet_shortfall "$balance" "$low" "$top_up")"
       state="${amount:+low: send $amount $unit}"
       state="${state:-ok}"
