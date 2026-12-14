@@ -7,8 +7,10 @@
 # The test's output goes to a log in the run directory. This prints one line
 # when the test starts and one when it ends, numbered by how many tests have
 # ended so far, and then the whole log if the test failed or VERBOSE=1. A lock
-# in the run directory keeps the lines and logs of tests that end together from
-# interleaving.
+# file in the run directory keeps the lines and logs of tests that end together
+# from interleaving. The shell creates it with noclobber, an exclusive open,
+# rather than with mkdir: on GitHub's Ubuntu 26.04 runners, two processes
+# passed a mkdir lock at once.
 #
 # It records the result in the run directory's `results` and exits zero either
 # way: the Makefile reads the results to report every failed file once all have
@@ -29,10 +31,10 @@ log="$run_dir/logs/${test_file//\//_}.log"
 lock="$run_dir/lock"
 
 say_locked() { # say_locked <command...>
-  until mkdir "$lock" 2>/dev/null; do sleep 0.05; done
-  trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+  until (set -o noclobber && : >"$lock") 2>/dev/null; do sleep 0.05; done
+  trap 'rm -f "$lock"' EXIT
   "$@"
-  rmdir "$lock"
+  rm "$lock"
   trap - EXIT
 }
 
