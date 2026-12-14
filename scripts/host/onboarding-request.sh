@@ -90,13 +90,14 @@ piri_wallets_report "${piris[@]}" || true
 
 cat <<INFO
 
-Fund only the wallets the report lists under "To fund", as it says; when it
-lists none, there is nothing to send. keygen.sh keeps a Piri's wallet through a
-reset, so a reset usually needs none. A new Piri's wallet is empty: each Piri
-registers itself in the provider registry on its first start, and that
-transaction sends 5 FIL from its wallet, so the report asks for 6 to cover the
-gas too. An unfunded wallet makes its Piri crash-loop on "wallet balance is too
-low".
+Fund only the wallets the report marks 🆕 or ⚠️, as it says; when it says none
+needs funding, there is nothing to send. keygen.sh keeps a Piri's wallet
+through a reset, so a reset usually needs none. A new Piri's wallet is empty:
+each Piri registers itself in the provider registry on its first start, and
+that transaction sends 5 FIL from its wallet, so the report asks for 6 to cover
+the gas too. An unfunded wallet makes its Piri crash-loop on "wallet balance is
+too low". Have every wallet at ✅ before provision-apps.sh below, since that
+first start is what registers the Piri.
 
 Keep each owner wallet funded after registration. Piri sends every PDP
 transaction from it, from creating the proof set (a 0.1 FIL fee) to the proofs,
@@ -120,7 +121,7 @@ if bao_has ingot hilt_proof; then
 OpenBao already holds a hilt delegation, which is the usual case after an app
 reset or when adding a Piri. If the Ingot DID above has not changed since it was
 stored and central's run says "returning the delegation issued earlier", there
-is nothing to store; start the apps:
+is nothing to store; once every wallet is ✅, start the apps:
 
   scripts/host/provision-apps.sh
 
@@ -135,7 +136,7 @@ fi
 
 cat <<INFO
 ingot-proof.txt lands on your own machine, so paste the delegation into
-store-hilt-proof.sh over stdin, then start the apps:
+store-hilt-proof.sh over stdin, then, once every wallet is ✅, start the apps:
 
   scripts/host/store-hilt-proof.sh -
   scripts/host/provision-apps.sh

@@ -1107,9 +1107,9 @@ sudo scripts/host/piri-wallets.sh
 
 It prints each Piri's wallet address, whether the Piri is registered, the balance and what to
 send, and sends nothing itself. A Piri that is not registered needs 6; a registered one under 1 is
-reported low, with what brings it to 2. Under "To fund" it lists the addresses that need tFIL, one
-per line. When it says "Every wallet holds enough: nothing to fund", there is nothing to do.
-Otherwise claim tFIL for each address from ChainSafe's Calibration faucet:
+reported low, with what brings it to 2. It marks each wallet ✅, ⚠️ (low) or 🆕 (not registered, and
+short of what registering needs). When it says "Every wallet holds enough: nothing to fund", there
+is nothing to do. Otherwise claim tFIL for each ⚠️ or 🆕 address from ChainSafe's Calibration faucet:
 
 1. Open <https://forest-explorer.chainsafe.dev/faucet/calibnet>.
 2. Paste one address into the box and click **Claim tFIL**. No account or wallet is needed: the
@@ -1119,8 +1119,8 @@ Otherwise claim tFIL for each address from ChainSafe's Calibration faucet:
    address holds. Between claims the button counts down (`Rate-limited!`); paste the next address
    once it reads **Claim tFIL** again.
 
-Then run `piri-wallets.sh` again. An address still listed under "To fund" needs more, so claim
-again for it. The page states how much one claim sends and how often an address may claim.
+Then run `piri-wallets.sh` again. An address still marked ⚠️ or 🆕 needs more, so claim again for
+it. The page states how much one claim sends and how often an address may claim.
 
 It asks the chain through Glif's public endpoint. `PIRI_WALLET_RPC_URL`, `PIRI_WALLET_REGISTER`,
 `PIRI_WALLET_LOW` and `PIRI_WALLET_TOP_UP` change the endpoint and the amounts. sudo drops the
@@ -2030,8 +2030,8 @@ systemctl enable --now filone-reconcile.timer
 
 `keygen.sh` keeps every key and wallet; it reissues a Piri's delegation to sprue only when
 `SPRUE_DID`, the delegated commands or the issuer changed, and the onboarding request carries that
-delegation. The wallets are usually still funded: the request's wallet report lists any wallet that
-needs tFIL under "To fund", and with none listed there is nothing to send. Each Piri needs
+delegation. The wallets are usually still funded: the request's wallet report marks any wallet that
+needs tFIL ⚠️ or 🆕, and with none marked there is nothing to send. Each Piri needs
 onboarding again before it starts: until then the registrar refuses its `piri init`, the container
 restarts and `provision-apps.sh` stops with `deploy-apps.sh failed`. Start the apps with
 `provision-apps.sh`, not `deploy-apps.sh`: each Piri's data directory is empty, so each creates a
@@ -2287,7 +2287,7 @@ staging is going down, and hold these until step 7 passes:
    checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`, which
    creates the app databases in the new cluster and lets each Piri create its new proof set. Check
    the Piri wallets with `sudo scripts/host/piri-wallets.sh`. `keygen.sh` keeps them, so they are
-   usually still funded; fund only those it lists under "To fund", as
+   usually still funded; fund only those it marks ⚠️ or 🆕, as
    [Onboarding, then the apps](#6-onboarding-then-the-apps) describes. Have central run the
    `make onboard-appliance` command that `sudo scripts/host/onboarding-request.sh` prints for each
    Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store. Rerun
