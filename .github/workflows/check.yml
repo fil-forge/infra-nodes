@@ -47,8 +47,27 @@ jobs:
 
   shell:
     runs-on: ubuntu-latest
+    env:
+      # Pinned so that a shellcheck release that adds a check does not start
+      # failing pull requests that had nothing to do with it. The runner image
+      # ships 0.9.0, older than the one on our laptops. Move to a new release
+      # only once it has been out for 3 days, so a broken build has time to be
+      # pulled first.
+      SHELLCHECK_VERSION: 0.12.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Into RUNNER_TEMP rather than /usr/local/bin, which needs sudo. The release
+      # publishes no checksum file.
+      - name: install shellcheck
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
+            | tar -xJ -f - -C "$RUNNER_TEMP" "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}" >> "$GITHUB_PATH"
+          # GITHUB_PATH applies to later steps, so a bare `shellcheck` here
+          # would report the runner image's 0.9.0 instead.
+          "$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" --version
 
       - run: make check-shell
 
