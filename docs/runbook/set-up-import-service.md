@@ -58,8 +58,8 @@ Its secrets, in the node's OpenBao at `filone/import-service`:
 
 | Field | What |
 |---|---|
-| `tls_cert`, `tls_key` | the service's certificate, with its chain, and its key, PEM |
-| `client_ca` | the CA that signs the clients' certificates, PEM |
+| `tls_cert`, `tls_key` | the service's certificate, with the capture CA after it, and its key, PEM. `import-ca.sh server` writes both |
+| `client_ca` | the CAs the service accepts client certificates from, PEM. `import-ca.sh trust` writes it: the capture CA, and during a switch from an earlier CA that one too |
 | `ledger_dsn` | the ledger's libpq DSN, without a password. `deploy-import.sh` refuses one that carries a password |
 | `ledger_password` | the ledger role's password, which goes into a libpq password file |
 | `s3_access_key_id`, `s3_secret_key` | the Ingot access key the service reads packs with |
@@ -72,16 +72,14 @@ start.
 Every pack the service accepts is sealed under keys derived from it, so replacing it once packs
 exist makes them unreadable. Write it once, before the first import, and never again.
 
-No value may hold a quote or a line break, except the PEMs. Store them with the `bao_exec` helper
-defined under
+The certificates and the CA come from [the capture CA](#capture-ca), whose `server` and `trust`
+create the path, so on a new node run those two first: `kv patch` fails on a path that does not
+exist. No other value may hold a quote or a line break. Store them with the `bao_exec`
+helper defined under
 [the eu-central-3 staging appliance](../RUNBOOK.md#the-eu-central-3-staging-appliance-on-serverscom),
-`put` for the first field and `patch` for the rest, each from a root-only file or from a prompt so
-no value lands in the shell's history:
+with `patch`, each from a root-only file or from a prompt so no value lands in the shell's history:
 
 ```sh
-bao_exec kv put -mount=filone import-service tls_cert=- <server.pem
-bao_exec kv patch -mount=filone import-service tls_key=- <server-key.pem
-bao_exec kv patch -mount=filone import-service client_ca=- <client-ca.pem
 read -rsp 'ledger password: ' value; echo
 bao_exec kv patch -mount=filone import-service ledger_password=- <<<"$value"
 # ... and the same for each remaining field but site_secret
@@ -111,6 +109,115 @@ it starts the service, with a message naming the field.
 and the rest into `/run/fil-one/secrets/import-service.env`, root-only. It pulls the image only
 when the host does not have it, logging in through a Docker configuration directory on the same
 tmpfs that it removes after the pull, so no registry credential is left on the disk.
+
+## Capture CA
+
+The service's server certificate and the capture boxes' client certificates come from one CA in
+the PKI engine of the node's OpenBao, at `import-pki`. Its key is generated there and never leaves.
+It is EC P-256 and valid for two years; the certificates it issues are valid for 180 days, and
+OpenBao refuses one that would outlive the CA. `scripts/host/import-ca.sh` does everything below.
+Each subcommand checks what OpenBao returned with `openssl verify -x509_strict`, the check the
+boxes' Python 3.13 client makes, prints each certificate's subject, issuer and expiry, and warns
+about one that runs out within 30 days, or about the CA once it has less than 210 days left.
+
+Three tokens reach it:
+
+| Token | Kept | Can |
+|---|---|---|
+| the root token | 1Password | `init` and `server` |
+| the issuer token | 1Password, never on the node | sign a box's CSR under the `client` role, and nothing else |
+| the host token | `/etc/fil-one/bao-token` | read the CA and list and read the certificates it issued, and `trust`. It signs nothing |
+
+A token goes in on stdin, asked for without echo at a terminal.
+
+Nothing alerts on these certificates' expiry yet. The host token can read them for an exporter, but
+none is built, so track the server certificate's 180 days and the CA's two years by hand.
+
+### Set it up
+
+```sh
+scripts/host/import-ca.sh init
+```
+
+It enables the mount, raises its maximum lease to two years, generates the CA unless one exists,
+writes the `server` and `client` roles and the `import-ca-issuer` policy, and adds the CA's read
+lines to the `filone-host` policy. It then mints the issuer token and prints it once: store it in
+1Password before closing the session. The token lapses 32 days after it was minted or last used,
+since OpenBao caps a token's period at that; each `sign` renews it. A re-run of `init` keeps the
+CA, mints a new issuer token and revokes the earlier one, so it is also how a lapsed or exposed
+issuer token is replaced.
+
+### A box's certificate
+
+The box makes its own key and keeps it in a root-only 0600 file on its persistent disk, never on
+tmpfs, and sends only a CSR:
+
+```sh
+install -m 0600 /dev/null box-key.pem
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout box-key.pem -subj /CN=capture-N -out box.csr
+```
+
+On the appliance, with the CSR copied over:
+
+```sh
+scripts/host/import-ca.sh sign capture-N box.csr >capture-N.pem
+```
+
+It asks for the issuer token and prints the certificate. The name must be in
+`IMPORT_SERVICE_ALLOWED_CLIENTS` and match `capture-*`, the client role's pattern; the
+certificate's common name is the name given here, whatever the CSR says. The box verifies the
+service against the CA's certificate, which the host token reads:
+`bao_exec read -field=certificate import-pki/cert/ca`.
+
+### The service's certificate and trust
+
+```sh
+scripts/host/import-ca.sh server --ip <the appliance's public address>
+scripts/host/import-ca.sh trust              # or trust --with-old during a switch
+scripts/host/deploy-import.sh
+```
+
+`server` asks for the root token, issues a certificate with the common name `import-service` and
+the address as its IP SAN, and writes it to `tls_cert` and `tls_key`. `trust` sets `client_ca` to
+the capture CA, and with `--with-old` to the capture CA and the earlier CA in
+`filone/import-ca#ca_cert`. Neither restarts anything: the next `deploy-import.sh` renders the
+files and recreates the service, which drops connections for a few seconds while the boxes retry.
+
+Before the server certificate's 180 days run out, run `server` again and deploy. A box's
+certificate is reissued the same way, with a new CSR.
+
+OpenBao refuses a certificate that would outlive the CA, so from the CA's last 180 days, 18 months
+after `init`, `sign` and `server` fail. The scripts do not yet replace a CA: plan the replacement,
+a new CA introduced with the switch below, before then.
+
+### Switching from the earlier CA
+
+The service moves to the capture CA with no outage, in this order, deploying after each step:
+
+1. `init`.
+2. `trust --with-old`. The service accepts boxes under either CA. It also checks the service's
+   current certificate strictly against both CAs and warns if it fails, since a reinstalled box
+   would then refuse the service. Reissue that certificate under the earlier CA so it passes
+   before reinstalling any box; `server` cannot help yet, as boxes not yet reinstalled trust only
+   the earlier CA.
+3. Reinstall each box with a key and certificate from `sign`, and with both CAs as the CA it
+   verifies the service against, since the service still presents its old certificate.
+4. Once every box is reinstalled, `server --ip <address>`. The service now presents a certificate
+   from the capture CA.
+5. `trust`. The service accepts boxes under the capture CA alone.
+6. Delete the earlier CA, its key included, with every version of it. This takes the root token,
+   since the host token deletes nothing:
+
+   ```sh
+   read -rsp 'root token: ' BAO_TOKEN; echo; export BAO_TOKEN
+   docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN filone-openbao \
+     bao kv metadata delete -mount=filone import-ca
+   unset BAO_TOKEN
+   ```
+
+   The OpenBao snapshots already uploaded still hold the old key until they age out.
+7. Drop the earlier CA from each box's trust file at its next reinstall.
 
 ## The client list
 
@@ -235,16 +342,12 @@ rm -rf /run/fil-one/secrets/import-service /run/fil-one/secrets/import-service.e
   /run/fil-one/secrets/import-pgbouncer /run/fil-one/secrets/import-lb /etc/fil-one/import-clients
 ```
 
-## Not yet run on a host
+## Testing
 
-The scripts are tested only against stubs
-(`scripts/host/tests/import-firewall.test.sh` and `deploy-import.test.sh`, and the import service's
-cases in `lib.test.sh` and `reconcile.test.sh`); CI also checks the load balancer's config with
-its pinned HAProxy and starts the pinned PgBouncer on a rendered config. Not yet exercised: `deploy-import.sh` itself on a host, the `filone_import`
-table as `nft` parses it, the drop on real translated traffic, the fixed address on the filone
-network, the image and its healthcheck under this compose file, the ledger over the VPN, reads from
-Ingot over the filone network, the password file, certificate files and site secret file as the
-service reads them, and the registry login and pull. No image has been released, so the service
-has never started on this node. Replicas have never run anywhere: the load balancer's DNS
-discovery and health checks, PgBouncer's connection to the ledger over the VPN, the switch from
-one process and back, and a replica stopped mid-import with its import taken over by another.
+The service runs on prod/us-east-2 as two replicas. Its scripts have stub tests
+(`scripts/host/tests/import-firewall.test.sh`, `deploy-import.test.sh` and `import-ca.test.sh`,
+and the import service's cases in `lib.test.sh` and `reconcile.test.sh`). CI also checks the load
+balancer's config with its pinned HAProxy, starts the pinned PgBouncer on a rendered config, and
+runs `import-ca.sh` against the pinned OpenBao in dev mode, finishing with a mutual-TLS handshake
+under Python 3.13 using the certificates it issued. The capture CA has not yet been set up on the
+appliance.
