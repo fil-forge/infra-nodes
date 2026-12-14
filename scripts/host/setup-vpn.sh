@@ -295,7 +295,7 @@ route_tunnel() {
 # The route that loses to the tunnel's and refuses VPC traffic when the
 # tunnel's is gone.
 ensure_fallback_route() {
-  ip -4 route show exact "$VPN_VPC_CIDR" | grep -q "^unreachable .* metric $FALLBACK_METRIC" && return 0
+  grep -q "^unreachable .* metric $FALLBACK_METRIC" < <(ip -4 route show exact "$VPN_VPC_CIDR") && return 0
   echo "  restoring the fallback route for $VPN_VPC_CIDR"
   ip route replace unreachable "$VPN_VPC_CIDR" metric "$FALLBACK_METRIC" ||
     die "could not add the fallback route for $VPN_VPC_CIDR"
@@ -414,12 +414,12 @@ bring_up() {
 
   for n in 1 2; do ensure_xfrm_link "$n" "$uplink"; done
 
-  if ! ip -d -o link show dev "$SITE_LINK" 2>/dev/null | grep -q " dummy "; then
+  if ! grep -q " dummy " < <(ip -d -o link show dev "$SITE_LINK" 2>/dev/null); then
     ip link del dev "$SITE_LINK" 2>/dev/null || true
     echo "  creating $SITE_LINK"
     ip link add "$SITE_LINK" type dummy || die "could not create $SITE_LINK"
   fi
-  ip -o link show dev "$SITE_LINK" | grep -q "[<,]UP[,>]" ||
+  grep -q "[<,]UP[,>]" < <(ip -o link show dev "$SITE_LINK") ||
     ip link set dev "$SITE_LINK" up || die "could not bring up $SITE_LINK"
   ensure_address "$SITE_LINK" "$VPN_SITE_PRIVATE_ADDRESS/32"
 
@@ -783,7 +783,7 @@ done
 missing_packages=""
 for package in $STRONGSWAN_PACKAGES; do
   # shellcheck disable=SC2016 # dpkg-query's own field syntax
-  dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' ||
+  grep -q 'install ok installed' < <(dpkg-query -W -f='${Status}' "$package" 2>/dev/null) ||
     missing_packages="${missing_packages:+$missing_packages }$package"
 done
 if [ -n "$missing_packages" ]; then

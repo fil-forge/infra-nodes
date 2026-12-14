@@ -139,7 +139,8 @@ expect "no commit falls back to the digest" \
 STUB_FAIL=1 expect "a failed lookup falls back to the digest" \
   "$FALLBACK" "Fix tenant lock race (#212)"
 
-if STUB_FAIL=1 "$SCRIPT" piri "$STAGE" "$DIGEST" "$REPO" "$COMMIT" 2>&1 >/dev/null | grep -q '^::warning::could not read fil-forge/piri@ccccccc'; then
+if stderr=$(STUB_FAIL=1 "$SCRIPT" piri "$STAGE" "$DIGEST" "$REPO" "$COMMIT" 2>&1 >/dev/null) &&
+  grep -q '^::warning::could not read fil-forge/piri@ccccccc' <<<"$stderr"; then
   pass "a failed lookup prints a workflow warning"
 else
   flunk "a failed lookup prints a workflow warning" "::warning::could not read fil-forge/piri@ccccccc..." "no such line on stderr"

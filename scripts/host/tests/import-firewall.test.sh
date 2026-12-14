@@ -193,10 +193,10 @@ DROP='    ct direction original ct status dnat tcp dport 8443 ip saddr != @clien
 # Every table the ruleset names is the script's own, and no other firewall tool
 # is ever called.
 only_own_table() {
-  ! grep -E '^ *table ' "$ROOT$RULESET" | grep -vqE '^ *table ip filone_import( \{)?$' &&
-    ! grep -E 'delete|flush' "$ROOT$RULESET" | grep -vqxF 'delete table ip filone_import' &&
+  ! grep -vqE '^ *table ip filone_import( \{)?$' < <(grep -E '^ *table ' "$ROOT$RULESET") &&
+    ! grep -vqxF 'delete table ip filone_import' < <(grep -E 'delete|flush' "$ROOT$RULESET") &&
     not_called '^(ufw|iptables|ip6tables|iptables-nft) ' &&
-    ! grep '^nft ' "$STATE/calls" | grep -vqE '^nft (list table ip filone_import|-f /run/fil-one/import-nftables\.conf)$'
+    ! grep -vqE '^nft (list table ip filone_import|-f /run/fil-one/import-nftables\.conf)$' < <(grep '^nft ' "$STATE/calls")
 }
 tmp_empty() { [ -z "$(ls -A "$CASE/tmp")" ]; }
 

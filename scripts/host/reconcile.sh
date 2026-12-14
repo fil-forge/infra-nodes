@@ -95,8 +95,8 @@ sync_systemd_units
 # from this checkout, so a changed snippet takes effect only after the combined
 # host configuration validates and caddy-guppy reloads.
 if [ "${FILONE_HOST_CADDY:-false}" = true ] && [ "$before" != "$after" ] &&
-  git -C "$FILONE_CHECKOUT" diff --name-only "$before" "$after" |
-    grep -qx "nodes/$FILONE_NODE/platform/config/caddy/host-caddy.caddy"; then
+  grep -qx "nodes/$FILONE_NODE/platform/config/caddy/host-caddy.caddy" \
+    < <(git -C "$FILONE_CHECKOUT" diff --name-only "$before" "$after"); then
   "$FILONE_CHECKOUT/scripts/host/reload-staging-host-caddy.sh"
 fi
 
@@ -132,7 +132,7 @@ project_is_stale() {
   fi
   [ "$base" != "$after" ] || return 1
 
-  git -C "$FILONE_CHECKOUT" diff --name-only "$base" "$after" | grep -qE "$pattern" || return 1
+  grep -qE "$pattern" < <(git -C "$FILONE_CHECKOUT" diff --name-only "$base" "$after") || return 1
   echo "  $project changed since ${base:0:8}"
 }
 
