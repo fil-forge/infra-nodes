@@ -65,6 +65,7 @@ Its secrets, in the node's OpenBao at `filone/import-service`:
 | `s3_access_key_id`, `s3_secret_key` | the Ingot access key the service reads packs with |
 | `site_secret` | the site secret every pack's keys derive from, as base64 of exactly 32 bytes. `deploy-import.sh` refuses any other value, as the service does: one that is not standard padded base64 on one line, or that decodes to another length, such as a secret written as hex, whose 64 characters decode to 48 bytes |
 | `registry_username`, `registry_token` | a read-only pull credential for the image's private registry |
+| `buckets` | optional: the buckets the service assigns accounts to, one `<bucket> <space DID>` line a bucket in fill order. `scripts/host/create-estate-buckets.sh` writes it; [Create the estate's buckets](set-up-estate-buckets.md) says how. Without it every account's packs go to `IMPORT_SERVICE_S3_BUCKET` |
 
 The site secret lives in the node's OpenBao and on no persistent disk. Every deploy renders it, as
 the base64 OpenBao holds followed by a newline, into a memory-backed file the service reads once at
@@ -74,7 +75,8 @@ exist makes them unreadable. Write it once, before the first import, and never a
 
 The certificates and the CA come from [the capture CA](#capture-ca), whose `server` and `trust`
 create the path, so on a new node run those two first: `kv patch` fails on a path that does not
-exist. No other value may hold a quote or a line break. Store them with the `bao_exec`
+exist. No other value may hold a quote or a line break, except `buckets`, which
+`create-estate-buckets.sh` writes. Store them with the `bao_exec`
 helper defined under
 [the eu-central-3 staging appliance](../RUNBOOK.md#the-eu-central-3-staging-appliance-on-serverscom),
 with `patch`, each from a root-only file or from a prompt so no value lands in the shell's history:
@@ -104,7 +106,7 @@ rm /run/site-secret
 A stored value the service would refuse stops `deploy-import.sh` while it renders the files, before
 it starts the service, with a message naming the field.
 
-`deploy-import.sh` renders the files, the site secret's included, into
+`deploy-import.sh` renders the files, the site secret's and the bucket list's included, into
 `/run/fil-one/secrets/import-service/`, owned by the service's user (uid 10001) and read-only,
 and the rest into `/run/fil-one/secrets/import-service.env`, root-only. It pulls the image only
 when the host does not have it, logging in through a Docker configuration directory on the same

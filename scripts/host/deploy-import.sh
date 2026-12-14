@@ -201,6 +201,13 @@ plain_value() { # plain_value <field> <value>
 
 install -d -m 0500 -o "$SERVICE_UID" -g "$SERVICE_UID" "$SERVICE_SECRETS"
 
+# Remove a rendered file that is no longer wanted, answering "changed" as
+# write_secret_file does: 0 when there was one to remove.
+remove_if_present() { # remove_if_present <file>
+  [ -e "$1" ] || return 1
+  rm -f "$1" || die "could not remove $1"
+}
+
 # Each read in its own assignment before it is used, as in deploy-apps.sh, so a
 # missing secret ends the run instead of rendering an empty one. The PEMs get
 # back the trailing newline OpenBao drops. Each changed file forgets the
@@ -240,6 +247,27 @@ site_secret="$(bao_get "$BAO_PATH" site_secret)"
 render import_site_secret_file "$FILONE_BAO_MOUNT/$BAO_PATH#site_secret" \
   "$SERVICE_SECRETS/site-secret" "$site_secret"
 unset site_secret
+
+# The buckets the service assigns accounts to, in fill order, which
+# create-estate-buckets.sh writes. Without a list the service assigns none and
+# every account's packs go to IMPORT_SERVICE_S3_BUCKET, and a list rendered
+# before is removed. A list the service would refuse stops the deploy here.
+if bao_has "$BAO_PATH" "$ESTATE_BUCKETS_BAO_FIELD"; then
+  buckets="$(bao_get "$BAO_PATH" "$ESTATE_BUCKETS_BAO_FIELD")"
+  if ! why="$(bucket_list_valid "$buckets")"; then
+    die "OpenBao's $FILONE_BAO_MOUNT/$BAO_PATH#$ESTATE_BUCKETS_BAO_FIELD is not a list the service
+       would read: $why"
+  fi
+  render write_secret_file "$SERVICE_SECRETS/buckets" "$buckets
+"
+  IMPORT_SERVICE_S3_BUCKETS_FILE=/run/import/buckets
+  echo "  $(grep -c . <<<"$buckets") buckets to assign accounts from"
+  unset buckets
+else
+  render remove_if_present "$SERVICE_SECRETS/buckets"
+  IMPORT_SERVICE_S3_BUCKETS_FILE=""
+fi
+export IMPORT_SERVICE_S3_BUCKETS_FILE
 
 # The service reads its files as its own user; compose reads the env file as
 # root.
@@ -290,7 +318,7 @@ export IMPORT_SERVICE_LEDGER_DSN IMPORT_SERVICE_S3_ACCESS_KEY_ID
 render render_template \
   "$FILONE_NODE_DIR/apps/templates/import-service.env.tpl" \
   "$FILONE_SECRETS_DIR/import-service.env"
-unset IMPORT_SERVICE_LEDGER_DSN IMPORT_SERVICE_S3_ACCESS_KEY_ID
+unset IMPORT_SERVICE_LEDGER_DSN IMPORT_SERVICE_S3_ACCESS_KEY_ID IMPORT_SERVICE_S3_BUCKETS_FILE
 
 # --- 4. Pull ----------------------------------------------------------------
 
