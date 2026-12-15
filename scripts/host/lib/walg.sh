@@ -542,6 +542,12 @@ stamp_postgres_backup_success() {
 stamp_postgres_archive() {
   local container row on recovery archived failed last_archived last_failed pending oldest since body tmp
   local prom="$FILONE_METRICS_DIR/postgres-archive.prom"
+  # A machine that stopped running Postgres keeps no report of an archive it
+  # no longer has, which would otherwise go on ageing.
+  if ! machine_runs_postgres; then
+    rm -f "$prom" || echo "  WARNING: could not remove $prom, which keeps its last values" >&2
+    return 0
+  fi
   node_has_walg || return 0
   if ! node_archives_wal; then
     rm -f "$prom" || echo "  WARNING: could not remove $prom, which keeps its last values" >&2

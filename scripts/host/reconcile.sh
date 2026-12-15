@@ -136,10 +136,15 @@ project_is_stale() {
   echo "  $project changed since ${base:0:8}"
 }
 
-# A machine's own files are its platform's alone: a pin bumped for one machine
-# redeploys that machine, and the node's other machines see nothing to do.
+# A machine's own files deploy that machine alone: a pin bumped for one machine
+# redeploys it, and the node's other machines see nothing to do. Its pins are
+# the platform's, and its machine.env feeds both projects, as node.env does.
 platform_paths="$shared_paths|^nodes/$FILONE_NODE/platform/"
-[ -z "$FILONE_MACHINE_DIR" ] || platform_paths+="|^nodes/$FILONE_NODE/machines/$FILONE_MACHINE/"
+apps_paths="$shared_paths|^nodes/$FILONE_NODE/apps/"
+if [ -n "$FILONE_MACHINE_DIR" ]; then
+  platform_paths+="|^nodes/$FILONE_NODE/machines/$FILONE_MACHINE/"
+  apps_paths+="|^nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine\.env$"
+fi
 
 # A machine without Postgres runs no apps, so nothing below deploys, retries or
 # waits on them there: not a commit, not a reboot, not a stopped container.
@@ -152,7 +157,7 @@ fi
 deploy_platform=0
 deploy_apps=0
 if project_is_stale platform "$platform_paths"; then deploy_platform=1; fi
-if [ "$runs_apps" -eq 1 ] && project_is_stale apps "$shared_paths|^nodes/$FILONE_NODE/apps/"; then
+if [ "$runs_apps" -eq 1 ] && project_is_stale apps "$apps_paths"; then
   deploy_apps=1
 fi
 # A reboot empties the tmpfs that holds the rendered secrets, and Docker cannot
