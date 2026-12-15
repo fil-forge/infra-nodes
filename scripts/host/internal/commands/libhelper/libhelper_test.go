@@ -38,5 +38,14 @@ func TestLibHelper(t *testing.T) {
 
 	e.Check(run(e, "pgbouncer-auth-line", `im"port`, "pw") == 0 && e.Out.String() == `"im""port" "pw"`+"\n",
 		"pgbouncer-auth-line doubles quotes and ends the line")
+	e.Write("/control/openbao/new.db", "new\n")
+	e.Write("/control/drill/openbao/vault.db", "store\n")
+	e.Check(run(e, "move-dir-back", "/control/openbao", "/control/drill/openbao", "/control/drill/openbao.restored") == 0,
+		"move-dir-back succeeds")
+	e.Check(e.Read("/control/openbao/vault.db") == "store\n" && e.Read("/control/drill/openbao.restored/new.db") == "new\n",
+		"move-dir-back puts the store back and keeps the one it displaces")
+	e.Check(run(e, "move-dir-back", "/control/openbao", "/control/drill/openbao", "/control/drill/openbao.restored") == 1 &&
+		e.Err.String() == "ERROR: /control/drill/openbao is not a directory\n", "move-dir-back refuses a second run")
+
 	e.Check(run(e, "nope") == 2, "refuses an unknown helper")
 }

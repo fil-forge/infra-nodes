@@ -39,23 +39,21 @@ if [ ! -d $drill_dir/openbao ] || [ -e $drill_dir/openbao.restored ]; then
   exit 1
 fi
 
-# For move_dir_back, which renames, or copies where the raft directory is a
-# mount point of its own.
-. $script_dir/lib.sh
-
 docker stop $FILONE_BAO_CONTAINER >/dev/null
-move_dir_back $raft_dir $drill_dir/openbao $drill_dir/openbao.restored
+# move-dir-back renames, or copies where the raft directory is a mount point
+# of its own.
+$filone_host lib-helper move-dir-back $raft_dir $drill_dir/openbao $drill_dir/openbao.restored
 [ ! -e $drill_dir/bao-token ] || mv -f $drill_dir/bao-token $FILONE_BAO_TOKEN_FILE
 [ -e $FILONE_SEAL_TOKEN_FILE ] || mv $drill_dir/seal-token $FILONE_SEAL_TOKEN_FILE
-$script_dir/deploy-platform.sh
-$script_dir/deploy-apps.sh
+$filone_host deploy-platform
+$filone_host deploy-apps
 systemctl enable --now filone-reconcile.timer $FILONE_SNAPSHOT_TIMER filone-seal-token-renew.timer
 echo "$FILONE_NODE runs on its original OpenBao store again."
 `
 
-// RollbackScript is the rollback script for a drill of node, whose checkout's
-// scripts/host is scriptDir, that moved raftDir's store into drillDir.
-func RollbackScript(nodeName, drillDir, scriptDir, raftDir string) string {
+// RollbackScript is the rollback script for a drill of node, run with the
+// filone-host binary at filoneHost, that moved raftDir's store into drillDir.
+func RollbackScript(nodeName, drillDir, filoneHost, raftDir string) string {
 	return strings.NewReplacer(
 		"$FILONE_BAO_TOKEN_FILE", node.BaoTokenFile,
 		"$FILONE_SEAL_TOKEN_FILE", node.SealTokenFile,
@@ -63,7 +61,7 @@ func RollbackScript(nodeName, drillDir, scriptDir, raftDir string) string {
 		"$FILONE_BAO_CONTAINER", node.BaoContainer,
 		"$FILONE_NODE", nodeName,
 		"$drill_dir", drillDir,
-		"$script_dir", scriptDir,
+		"$filone_host", filoneHost,
 		"$raft_dir", raftDir,
 	).Replace(rollbackScript)
 }
@@ -167,7 +165,7 @@ func Main(h *sys.Host, args []string) {
 	}
 
 	rollback := drillDir + "/rollback.sh"
-	script := RollbackScript(n.Name, drillDir, n.Checkout+"/scripts/host", raftDir)
+	script := RollbackScript(n.Name, drillDir, n.Checkout+"/bin/filone-host", raftDir)
 	if err := h.Files.WriteAtomic(rollback, []byte(script), 0o700); err != nil {
 		h.Warn("%s: %v", rollback, err)
 		h.Exit(1)

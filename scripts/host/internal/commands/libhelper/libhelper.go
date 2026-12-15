@@ -1,7 +1,8 @@
-// Package libhelper is lib-helper: the few lib.sh helpers that
-// scripts/ci/check-import-replicas.sh sourced lib.sh for, so that it checks
-// PgBouncer on a pgbouncer.ini rendered by the same code deploy-import
-// renders it with. Not a command a node runs.
+// Package libhelper is lib-helper: the few lib.sh helpers that something
+// outside the binary sourced lib.sh for. scripts/ci/check-import-replicas.sh
+// checks PgBouncer on a pgbouncer.ini rendered by the same code deploy-import
+// renders it with, and the rollback.sh simulate-openbao-loss writes puts the
+// store back with move-dir-back.
 //
 //	lib-helper apps-pin <node-dir> <NAME>
 //	    apps_pin: the pin <node-dir>/apps/versions.env gives NAME, and a
@@ -16,6 +17,8 @@
 //	    /run/fil-one/secrets must exist, as the tmpfs must on a node.
 //	lib-helper pgbouncer-auth-line <user> <password>
 //	    import_pgbouncer_auth_line, and the newline that `>file` kept.
+//	lib-helper move-dir-back <dir> <aside> <displaced>
+//	    move_dir_back.
 package libhelper
 
 import (
@@ -34,12 +37,13 @@ const usage = `usage: lib-helper apps-pin <node-dir> <NAME>
        lib-helper ledger-dsn-fields <dsn>
        lib-helper render-pgbouncer-ini <label> <dsn> <replicas> <template> <destination>
        lib-helper pgbouncer-auth-line <user> <password>
+       lib-helper move-dir-back <dir> <aside> <displaced>
 `
 
 // Main runs the command.
 func Main(h *sys.Host, args []string) {
 	n := node.New(h)
-	want := map[string]int{"apps-pin": 2, "ledger-dsn-fields": 1, "render-pgbouncer-ini": 5, "pgbouncer-auth-line": 2}
+	want := map[string]int{"apps-pin": 2, "ledger-dsn-fields": 1, "render-pgbouncer-ini": 5, "pgbouncer-auth-line": 2, "move-dir-back": 3}
 	if len(args) == 0 || want[args[0]] == 0 || len(args)-1 != want[args[0]] {
 		io.WriteString(h.Stderr, usage)
 		h.Exit(2)
@@ -71,5 +75,7 @@ func Main(h *sys.Host, args []string) {
 		n.RenderTemplate(a[3], a[4])
 	case "pgbouncer-auth-line":
 		fmt.Fprintln(h.Stdout, n.ImportPgbouncerAuthLine(a[0], a[1]))
+	case "move-dir-back":
+		n.MoveDirBack(a[0], a[1], a[2])
 	}
 }

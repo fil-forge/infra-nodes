@@ -5,7 +5,7 @@ Description=Push a Postgres base backup of the FilOne node daily
 # Persistent catches up on a day the box was off. Enabled by the platform
 # deploy and the reconcile pass on a node whose versions.env turns WAL
 # archiving on, and disabled by them on one whose versions.env turns it off
-# (scripts/host/lib/walg.sh).
+# (scripts/host/internal/node/walg.go).
 OnCalendar=daily
 RandomizedDelaySec=30m
 Persistent=true

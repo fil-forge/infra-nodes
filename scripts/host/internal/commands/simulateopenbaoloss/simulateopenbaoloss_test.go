@@ -36,11 +36,11 @@ func unchanged(f *baofake.Node) {
 	}
 }
 
-// The rollback script simulate-openbao-loss writes calls lib.sh's
-// move_dir_back (lib.test.sh's check of the script's text).
+// The rollback script simulate-openbao-loss writes calls move_dir_back's port
+// (lib.test.sh's check of the script's text).
 func TestRollbackScriptUsesMoveDirBack(t *testing.T) {
 	t.Parallel()
-	if !strings.Contains(rollbackScript, "\nmove_dir_back $raft_dir $drill_dir/openbao $drill_dir/openbao.restored\n") {
+	if !strings.Contains(rollbackScript, "\n$filone_host lib-helper move-dir-back $raft_dir $drill_dir/openbao $drill_dir/openbao.restored\n") {
 		t.Errorf("simulate-openbao-loss.sh: its rollback script puts the store back with move_dir_back")
 	}
 }
@@ -91,16 +91,14 @@ if [ ! -d ` + drill + `/openbao ] || [ -e ` + drill + `/openbao.restored ]; then
   exit 1
 fi
 
-# For move_dir_back, which renames, or copies where the raft directory is a
-# mount point of its own.
-. /opt/checkout/scripts/host/lib.sh
-
 docker stop filone-openbao >/dev/null
-move_dir_back ` + baofake.RaftDir + ` ` + drill + `/openbao ` + drill + `/openbao.restored
+# move-dir-back renames, or copies where the raft directory is a mount point
+# of its own.
+/opt/checkout/bin/filone-host lib-helper move-dir-back ` + baofake.RaftDir + ` ` + drill + `/openbao ` + drill + `/openbao.restored
 [ ! -e ` + drill + `/bao-token ] || mv -f ` + drill + `/bao-token /etc/fil-one/bao-token
 [ -e /etc/fil-one/seal-token ] || mv ` + drill + `/seal-token /etc/fil-one/seal-token
-/opt/checkout/scripts/host/deploy-platform.sh
-/opt/checkout/scripts/host/deploy-apps.sh
+/opt/checkout/bin/filone-host deploy-platform
+/opt/checkout/bin/filone-host deploy-apps
 systemctl enable --now filone-reconcile.timer filone-openbao-snapshot.timer filone-seal-token-renew.timer
 echo "test/node runs on its original OpenBao store again."
 `

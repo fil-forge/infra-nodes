@@ -207,7 +207,7 @@ check-bind-mounts:
 check-import-replicas:
 	scripts/ci/check-import-replicas.sh
 
-# scripts/host/import-ca.sh against the pinned OpenBao in dev mode: init,
+# filone-host import-ca against the pinned OpenBao in dev mode: init,
 # server, trust and sign, then a mutual-TLS handshake under Python 3.13 with
 # what they issued, which the stub tests cannot show. Needs a Docker daemon.
 .PHONY: check-import-ca
