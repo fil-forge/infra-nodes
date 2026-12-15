@@ -195,6 +195,7 @@ built on them works on one node only.
 Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` family on staging
 and prod,
 Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
+`host_binary_pending_since_timestamp`,
 `openbao_snapshot_last_success_timestamp`, `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
 WAL archive](#the-postgres-wal-archive)), and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
@@ -681,6 +682,28 @@ When each project last deployed, per node:
 ```promql
 deploy_last_success_timestamp{project=~"apps|platform"}
 ```
+
+### The host program's build
+
+`host_binary_pending_since_timestamp` is 0 while the node runs the build of `filone-host` made from
+the commit it tracks. When that commit's release is not published, `scripts/host/reconcile.sh`
+keeps the node on the commit it has and sets the gauge to the Unix time it started waiting. The
+`reconcile` stamp keeps moving meanwhile, so this gauge is the only sign that merges have stopped
+reaching the node. A build takes a minute or two, so half an hour of waiting means the build job is
+broken:
+
+```promql
+host_binary_pending_since_timestamp > 0 and time() - host_binary_pending_since_timestamp > 30 * 60
+```
+
+A build that fails verification fails the pass instead, and shows as a stale `reconcile` stamp.
+The journal says which:
+
+```logql
+{node="prod/us-east-2", unit="filone-reconcile.service"} |~ "no build of|is not one .* made from"
+```
+
+The runbook's "The node is waiting for a build" and "A build failed verification" say what to do.
 
 Until staging's move to PostgreSQL 18 is done, a staging platform deploy that refuses with
 `Postgres moves to the PostgreSQL 18 cluster` is waiting for the app reset in the runbook's "Move

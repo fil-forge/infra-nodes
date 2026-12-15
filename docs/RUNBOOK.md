@@ -203,6 +203,7 @@ Check out this repository at `/root/fil-one/infra-nodes`, then run:
 
 ```sh
 cd /root/fil-one/infra-nodes
+scripts/host/reconcile.sh install
 scripts/host/bootstrap-staging-eu-central-3.sh
 ```
 
@@ -914,8 +915,14 @@ there, as root:
 ```sh
 git clone --branch main https://github.com/fil-forge/infra-nodes.git /opt/fil-one/infra-nodes
 cd /opt/fil-one/infra-nodes
+scripts/host/reconcile.sh install
 JUMP_HOST_ADDRESS=<jump host address> scripts/host/bootstrap-prod-us-east-2.sh
 ```
+
+`reconcile.sh install` puts `bin/filone-host` in place: it installs the pinned `gh`, downloads the
+build of the commit just cloned and verifies that CI built it from that commit. It needs `git`,
+`curl` and `tar`, and nothing else from the node. A clone made within a minute or two of a merge can
+be ahead of its build; the script says so, and works once the commit's `check` run has finished.
 
 Bootstrap refuses to run from a checkout anywhere else.
 [The storage record](decisions/2026-11-prod-us-east-2.md#the-checkout) says why the
@@ -1209,6 +1216,11 @@ working key has nothing to upload with.
 From here, changes reach the node by being merged. The node tracks whatever `FILONE_GIT_REF` in
 `/etc/fil-one/node.conf` names, which bootstrap writes as `main`.
 
+Every pass of `filone-reconcile.service` starts in `scripts/host/reconcile.sh`, which downloads and
+verifies the build of `filone-host` for the commit the node tracks before running it, so a merge
+brings its own build. `filone-host reconcile` run by hand skips that step and runs the build
+already installed.
+
 On prod/us-east-2, `node.conf` also holds `FILONE_MACHINE`, the machine within the node, which
 bootstrap writes as `a`. Alloy ships it as the `filone_machine` label, and the platform's
 `compose.yml` refuses to start without it. A prod host bootstrapped before the key existed needs it
@@ -1447,8 +1459,18 @@ project, as it always has.
 sed -i 's|^FILONE_GIT_REF=.*|FILONE_GIT_REF=my-branch|' /etc/fil-one/node.conf
 ```
 
+The node runs the build of the branch's newest commit, and CI builds only `main` on its own.
+Publish the branch's build, and again after each push to it:
+
+```sh
+gh workflow run check.yml --ref my-branch
+```
+
+Until that run has published, the node stays on the commit it has and its journal says
+`no build of <sha> is published yet`.
+
 Set it back to `main` before the branch is deleted. A node tracking a ref that no longer exists
-fails the reset, so reconcile stops and the deploy deadman goes stale.
+fails the pass, so reconcile stops and the deploy deadman goes stale.
 
 `/etc/fil-one/node.conf` is the only statement of the ref. Reconcile reads it on every pass, so an
 environment variable passed to a single run would be undone five minutes later. The timer units read
@@ -3143,6 +3165,37 @@ the repository and commit it could not read.
 an hour. `journalctl -u filone-reconcile.service -n 200` on the box shows which: a pass that never
 ran, a proving gate that has not opened, a deploy that failed, or a node pointed at another ref by
 `FILONE_GIT_REF` in `/etc/fil-one/node.conf`. The entries below cover each.
+
+*The node is waiting for a build.* The journal says `no build of <sha> is published yet; staying
+on <sha>`, and `host_binary_pending_since_timestamp` is not 0. The node runs each commit with the
+build of `filone-host` that the `host-binary` job of
+[`check.yml`](../.github/workflows/check.yml) publishes as the release `build-<sha>`, and that
+release does not exist. A minute or two after a merge that is normal. Past that, look at the
+commit's `check` run: a failed check means no build, and the fix is a new commit. So is a release
+someone deleted, because GitHub never lets an immutable release's tag be used again. The node keeps
+running passes on the commit it has meanwhile.
+
+*A build failed verification.* The pass fails with `the build in release build-<sha> is not one
+… made from <sha>`, and the deploy deadman goes stale. Do not install the build by hand. Check, in
+this order: that the release was published by the `check` workflow's run on that commit and not by a
+person; that `scripts/host/reconcile.sh` names the workflow file the `host-binary` job lives in;
+and whether every node fails on every new build, which means Sigstore has rotated its keys and the
+trusted root needs a refresh:
+
+```sh
+gh attestation trusted-root >scripts/host/sigstore-trusted-root.jsonl
+```
+
+Merge that, and the nodes verify the merge commit's build against the new root. To run the check
+by hand, with the three files of a release downloaded:
+
+```sh
+gh attestation verify filone-host-linux-amd64 --repo fil-forge/infra-nodes \
+  --signer-workflow fil-forge/infra-nodes/.github/workflows/check.yml --source-digest <sha> \
+  --bundle provenance.sigstore.jsonl --custom-trusted-root scripts/host/sigstore-trusted-root.jsonl
+```
+
+[The decision record](decisions/2026-12-host-binary-distribution.md) says what each flag pins.
 
 *The node failed its smoke test.* After a push, the node has the commit and is not serving what
 the commit pins, so suspect the image. After any other trigger, the node stopped serving what it

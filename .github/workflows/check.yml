@@ -4,9 +4,13 @@
 # minutes and runs the deploy scripts, so the thing CI protects is the branch
 # those nodes are about to run, not a pipeline that pushes to them.
 #
-# Every job runs one Makefile target and nothing else, so `make check` on a
-# laptop runs the same commands these jobs do. They stay separate jobs because
+# Every check job runs one Makefile target and nothing else, so `make check` on
+# a laptop runs the same commands these jobs do. They stay separate jobs because
 # they run in parallel and each says which check failed.
+#
+# The last job, host-binary, publishes the build of filone-host a node runs,
+# once every check has passed. A manual run on a branch publishes that branch's
+# build, for a node whose FILONE_GIT_REF points at it.
 
 name: check
 
@@ -14,6 +18,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   tofu:
@@ -131,3 +139,48 @@ jobs:
           restore-keys: go-build-${{ github.job }}-
 
       - run: make check-import-ca
+
+  # The build of filone-host a node downloads: one immutable release per
+  # commit, build-<sha>, holding the binary for each architecture and the
+  # attestation that this job built them from that commit.
+  # scripts/host/reconcile.sh verifies exactly that before it installs one, and
+  # names this workflow file as the signer, so moving this job to another file
+  # means changing SIGNER_WORKFLOW there in the same commit.
+  #
+  # Not on pull requests: a node never tracks a pull request's merge commit,
+  # and a fork's run could not sign.
+  host-binary:
+    if: github.event_name != 'pull_request'
+    needs: [tofu, shell, go, script-tests, compose, import-ca]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # To create the release.
+      contents: write
+      # To sign the attestation as this workflow run, and to store it.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - run: make build-release
+
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/filone-host-linux-*
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.sha }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" dist/provenance.sigstore.jsonl
+          scripts/ci/check/publish-host-binary.sh "$COMMIT" dist

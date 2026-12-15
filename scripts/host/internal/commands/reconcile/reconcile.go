@@ -44,6 +44,11 @@ import (
 // Name is the command's name, the script's without .sh.
 const Name = "reconcile"
 
+// CommitEnv names the variable scripts/host/reconcile.sh hands the pass the
+// commit to check out in. Without it, as when the command is run by hand, the
+// pass fetches and resolves FILONE_GIT_REF itself.
+const CommitEnv = "FILONE_RECONCILE_COMMIT"
+
 type pass struct {
 	*node.Node
 	after string
@@ -90,11 +95,20 @@ func Main(h *sys.Host, args []string) {
 	}
 
 	before := n.Out(p.git("rev-parse", "HEAD")...)
-	n.StreamOK(p.git("fetch", "--quiet", "--tags", "--force", "origin")...)
-	// origin/<ref> for a branch. A tag or a commit sha has no origin/ prefix,
-	// and the fetch above brought both local, so fall back to the bare ref.
-	if !n.Exec(sys.Cmd{Argv: p.git("reset", "--quiet", "--hard", "origin/"+ref), Stdout: n.Stdout, Stderr: io.Discard}).OK() {
-		n.StreamOK(p.git("reset", "--quiet", "--hard", ref)...)
+	if commit := h.Env.Get(CommitEnv); commit != "" {
+		// Started by scripts/host/reconcile.sh, which fetched, resolved the
+		// ref to this commit and verified that this binary was built from it.
+		// Resolving the ref again here could land on a later commit, one this
+		// binary was not built from.
+		n.StreamOK(p.git("reset", "--quiet", "--hard", commit)...)
+	} else {
+		n.StreamOK(p.git("fetch", "--quiet", "--tags", "--force", "origin")...)
+		// origin/<ref> for a branch. A tag or a commit sha has no origin/
+		// prefix, and the fetch above brought both local, so fall back to the
+		// bare ref.
+		if !n.Exec(sys.Cmd{Argv: p.git("reset", "--quiet", "--hard", "origin/"+ref), Stdout: n.Stdout, Stderr: io.Discard}).OK() {
+			n.StreamOK(p.git("reset", "--quiet", "--hard", ref)...)
+		}
 	}
 	p.after = n.Out(p.git("rev-parse", "HEAD")...)
 

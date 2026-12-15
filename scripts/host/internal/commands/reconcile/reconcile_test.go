@@ -655,3 +655,20 @@ func TestACommitDeploysWhatItTouches(t *testing.T) {
 			c.s.deploys[0] == "reload-staging-host-caddy" && c.s.deploys[1] == "deploy-platform")
 	})
 }
+
+// What scripts/host/reconcile.sh relies on: the pass checks out the commit it
+// is handed, the one its binary was verified against, and leaves the fetch to
+// the script.
+func TestHandedACommit(t *testing.T) {
+	t.Parallel()
+	c := newCase(t, "")
+	c.baoPut("ingot", "hilt_proof", "proof")
+	verified := c.s.git.commit("verified", "nodes/"+testNode+"/apps/compose.yml")
+	c.s.git.commit("merged after the binary was verified", "nodes/"+testNode+"/apps/compose.yml")
+	c.base.Set(CommitEnv, verified)
+	// A fetch would fail the pass, so a pass that succeeds did not fetch.
+	c.touch("origin-gone")
+	c.run()
+	c.check(t, "exits zero", c.succeeded())
+	c.check(t, "checks out that commit, not the ref's newest", c.s.git.commits[c.s.git.head] == verified)
+}

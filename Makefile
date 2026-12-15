@@ -33,7 +33,7 @@ check-tofu:
 .PHONY: check-shell
 check-shell:
 	find nodes -name '*.sh' -exec shellcheck {} +
-	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh $(SCRIPT_TESTS)
+	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh scripts/host/*.sh $(SCRIPT_TESTS)
 
 # The host commands are Go, in one program a node runs from bin/filone-host in
 # its checkout. Standard library only, so nothing is downloaded to build it.
@@ -42,6 +42,17 @@ GO_PACKAGES := ./scripts/host/...
 .PHONY: build
 build:
 	go build -o bin/filone-host ./scripts/host/cmd/filone-host
+
+# What CI publishes and a node downloads: one static binary per architecture,
+# in dist/. -trimpath keeps the runner's paths out of them.
+.PHONY: build-release
+build-release:
+	@set -euo pipefail; \
+	for arch in amd64 arm64; do \
+	  echo "building dist/filone-host-linux-$$arch"; \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath \
+	    -o dist/filone-host-linux-$$arch ./scripts/host/cmd/filone-host; \
+	done
 
 # The host commands run as root on a box nobody watches. gofmt and go vet are
 # the lint; the type check is the compile both of them and go test make.

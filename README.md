@@ -104,6 +104,11 @@ git.
 Merge it. `filone-reconcile.timer` fetches `origin/main` every five minutes, works out whether the
 new commits touch the platform project, the apps project or neither, and runs only those deploys.
 
+The host commands are one Go program, `filone-host`. CI publishes a build of it for every commit on
+`main` once the checks pass, and the node downloads the build of the commit it is about to run,
+after verifying that CI built it from that commit.
+[The decision record](docs/decisions/2026-12-host-binary-distribution.md) says how.
+
 An image bump starts in the service repository rather than here. When piri or ingot publishes a new
 `:main` image, its publish workflow dispatches the digest to
 [`bump-deployed-image.yml`](.github/workflows/bump-deployed-image.yml), which rewrites the one line
