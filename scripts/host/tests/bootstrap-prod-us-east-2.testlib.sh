@@ -458,16 +458,34 @@ write_ufw_status() { # write_ufw_status <rule line>...
   } >"$STATE/ufw-status"
 }
 
-run_bootstrap() {
+# node.conf as bootstrap writes it for the given machine, or without a
+# FILONE_MACHINE line when it is empty. Refreshes ROOT_BEFORE.
+write_node_conf() { # write_node_conf <machine>
+  mkdir -p "$ROOT/etc/fil-one"
+  {
+    echo FILONE_NODE=prod/us-east-2
+    [ -z "$1" ] || echo "FILONE_MACHINE=$1"
+    echo FILONE_CHECKOUT=/opt/fil-one/infra-nodes
+    echo FILONE_GIT_REF=main
+  } >"$ROOT/etc/fil-one/node.conf"
+  ROOT_BEFORE="$(root_tree)"
+}
+
+run_bootstrap() { # run_bootstrap [argument...]
   # The address the script reads, or -u to run it with none.
   local jump=("JUMP_HOST_ADDRESS=${JUMP_ADDRESS:-$JUMP}")
   [ -z "${JUMP_HOST_ADDRESS_UNSET:-}" ] || jump=(-u JUMP_HOST_ADDRESS)
+  # The script's arguments: machine a unless others are given, none at all
+  # when NO_ARGUMENTS is set.
+  local args=(a)
+  [ "$#" -eq 0 ] || args=("$@")
+  [ -z "${NO_ARGUMENTS:-}" ] || args=()
   set +e
   env "${jump[@]}" PATH="$BIN:$PATH" \
     STUB_STATE="$STATE" STUB_ROOT="$ROOT" TMPDIR="$CASE/tmp" \
     STUB_RUNNING_FROM="$(cd "$HERE/../../.." && pwd -P)" \
     REAL_CMP="$REAL_CMP" REAL_DIFF="$REAL_DIFF" REAL_RM="$REAL_RM" \
-    bash "$SCRIPT" >"$CASE/stdout" 2>"$CASE/stderr"
+    bash "$SCRIPT" "${args[@]}" >"$CASE/stdout" 2>"$CASE/stderr"
   status=$?
   set -e
 }
@@ -505,10 +523,12 @@ changed_nothing() { not_called "$CHANGES" && root_unchanged; }
 only_ufw_status() { ! grep -E '^ufw ' "$STATE/calls" | grep -qvx 'ufw status'; }
 
 # A verify failure: dies, names its check, and changes nothing.
-expect_check_failure() { # expect_check_failure <check name>
-  run_bootstrap
+expect_check_failure() { # expect_check_failure <check name> [argument...]
+  local name="$1"
+  shift
+  run_bootstrap "$@"
   check "exits non-zero" failed
-  check "names the check '$1'" said "check '$1' failed"
+  check "names the check '$name'" said "check '$name' failed"
   check "changes nothing" changed_nothing
   check "calls ufw only to read its status" only_ufw_status
 }

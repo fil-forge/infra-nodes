@@ -9,7 +9,12 @@
 # again whenever in doubt. A second run changes nothing:
 #
 #   cd /opt/fil-one/infra-nodes
-#   JUMP_HOST_ADDRESS=<jump host address> scripts/host/bootstrap-prod-us-east-2.sh
+#   JUMP_HOST_ADDRESS=<jump host address> scripts/host/bootstrap-prod-us-east-2.sh <a|b>
+#
+# The argument is the machine within the node, a or b, which node.conf records
+# as FILONE_MACHINE and every metric and log line carries as filone_machine.
+# Once node.conf records a machine, a run naming the other one is refused, so a
+# mistyped letter cannot relabel a live machine.
 #
 # The checkout is at /opt/fil-one/infra-nodes on the OS disk, as on the cloud
 # nodes, and section 1 refuses to run from anywhere else. It holds no state, so
@@ -44,7 +49,7 @@ CHECKOUT=/opt/fil-one/infra-nodes
 # Where this script runs from, which section 1 checks is $CHECKOUT.
 RUNNING_FROM="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
 NODE=prod/us-east-2
-MACHINE=a
+NODE_CONF=/etc/fil-one/node.conf
 POOL=data
 POOL_MOUNTPOINT=/mnt/data
 POOL_KEYLOCATION=file:///etc/zfs/keys/data.key
@@ -109,6 +114,15 @@ ipv4_to_int() { # prints the address as a number, or fails
     [ "$((10#$octet))" -le 255 ] || return 1
   done
   echo $(((10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d))
+}
+
+# The FILONE_MACHINE node.conf records, or nothing when it records none or does
+# not exist. diff against empty input prints every line of the file after
+# "> ". The last assignment wins, as when filone_init sources the file.
+recorded_machine() {
+  local lines
+  lines="$(printf '' | diff - "$NODE_CONF" 2>/dev/null)" || true
+  sed -n 's/^> FILONE_MACHINE=//p' <<<"$lines" | tail -n 1
 }
 
 # Whether an address is inside an address or network as UFW prints it.
@@ -196,6 +210,18 @@ toplevel="$(git -C "$RUNNING_FROM" rev-parse --show-toplevel)" ||
   fail "jump host address" "set JUMP_HOST_ADDRESS to the jump host's public IPv4 address"
 ipv4_to_int "$JUMP_HOST_ADDRESS" >/dev/null ||
   fail "jump host address" "JUMP_HOST_ADDRESS is '$JUMP_HOST_ADDRESS', not an IPv4 address"
+
+# The machine within the node. An argument rather than an environment variable,
+# so a value exported in the shell cannot pick it.
+[ "$#" -eq 1 ] ||
+  fail machine "pass the machine within the node, a or b, as the only argument"
+case "$1" in
+  a | b) MACHINE="$1" ;;
+  *) fail machine "the machine is '$1'; it must be a or b" ;;
+esac
+recorded="$(recorded_machine)"
+[ -z "$recorded" ] || [ "$recorded" = "$MACHINE" ] ||
+  fail machine "$NODE_CONF records this host as machine $recorded, not $MACHINE. Run bootstrap with $recorded, or correct $NODE_CONF by hand if the record is wrong"
 
 command -v docker >/dev/null || fail docker "docker is not installed"
 # Asked first, so that a later failed `docker network inspect` means the
@@ -613,7 +639,7 @@ docker network inspect filone >/dev/null 2>&1 ||
   fail "filone network" "could not create the filone network"
 
 # filone_init reads this and then nodes/$NODE/node.env.
-install_if_changed /etc/fil-one/node.conf <<CONF
+install_if_changed "$NODE_CONF" <<CONF
 FILONE_NODE=$NODE
 FILONE_MACHINE=$MACHINE
 FILONE_CHECKOUT=$CHECKOUT
