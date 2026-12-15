@@ -97,7 +97,7 @@ jobs:
           private-key: ${{ secrets.FORGE_BOT_PRIVATE_KEY }}
 
       # Arming a merge is not performing one: the required checks still gate it,
-      # and a pull request that fails tofu, shell or compose stays open.
+      # and a pull request that fails shell or compose stays open.
       # Squashed, so one bump is one commit in `main`.
       #
       # Revoking matters as much as arming. Dependabot rebases an open pull

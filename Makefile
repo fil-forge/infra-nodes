@@ -11,21 +11,8 @@
 SHELL := /bin/bash
 
 .PHONY: check
-check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-import-replicas \
+check: check-shell check-script-tests check-compose check-bind-mounts check-import-replicas \
   check-import-ca
-
-# -backend=false because validating a root does not need its state, and reaching
-# the state bucket would need credentials the CI job does not have.
-.PHONY: check-tofu
-check-tofu:
-	tofu fmt -check -recursive terraform/
-	@set -euo pipefail; \
-	for root in terraform/envs/*/ terraform/envs/*/*/; do \
-	  [ -f "$$root/versions.tofu" ] || continue; \
-	  echo "==> $$root"; \
-	  tofu -chdir="$$root" init -backend=false -input=false; \
-	  tofu -chdir="$$root" validate; \
-	done
 
 # The host scripts run as root on a box nobody watches, so a quoting mistake in
 # one of them is an outage rather than a typo.

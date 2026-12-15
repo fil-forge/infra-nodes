@@ -63,14 +63,6 @@ the host-owned Caddy proxies them; OpenBao is not on the Docker network.
 ## Repository layout
 
 ```
-terraform/
-  modules/
-    shared/constants/   account ids, the state bucket name
-    tfstate/            the state bucket, created by the bootstrap root
-  envs/
-    bootstrap/nonprod/  applied by hand, once per account
-    staging/
-      eu-central-3/     DNS records for the bare-metal staging appliance
 nodes/
   staging/
     eu-central-3/
@@ -151,22 +143,21 @@ nothing. Nothing secret is written to a disk that survives a reboot.
 
 ## Bringing up a node
 
-Six steps, in [docs/RUNBOOK.md](docs/RUNBOOK.md) with the commands:
+Five steps, in [docs/RUNBOOK.md](docs/RUNBOOK.md) with the commands:
 
-1. Apply `terraform/envs/bootstrap/nonprod` by hand, once per account.
-2. Prepare the host. For staging, apply the DNS-only `terraform/envs/staging/eu-central-3` root,
-   configure Caddy's public and Docker-only firewall rules, and run
+1. Prepare the host. For staging, add its DNS records in infra-central's
+   `terraform/envs/staging/platform` root, configure Caddy's public and Docker-only firewall rules, and run
    `scripts/host/bootstrap-staging-eu-central-3.sh` on the server. The staging runbook has the
    exact UFW rules. For prod, run `scripts/host/bootstrap-prod-us-east-2.sh` on the host.
-3. Have central mint the unseal token, which is bound to the host's fixed address, and on a node
+2. Have central mint the unseal token, which is bound to the host's fixed address, and on a node
    that takes backups the backup key, and send back the wrapping tokens that claim them.
-4. Run `provision-platform.sh` on the node: initialise OpenBao, store and check the backup key, install the
+3. Run `provision-platform.sh` on the node: initialise OpenBao, store and check the backup key, install the
    identity tooling, generate keys, start the platform.
-5. Run `onboarding-request.sh`, send what it prints to Forge Central, and install the delegation
+4. Run `onboarding-request.sh`, send what it prints to Forge Central, and install the delegation
    they return with `store-hilt-proof.sh`. Then run `provision-apps.sh`.
-6. Enable `filone-reconcile.timer` and `filone-seal-token-renew.timer`.
+5. Enable `filone-reconcile.timer` and `filone-seal-token-renew.timer`.
 
-Steps 3 and 5 are a conversation with Forge Central. Each side sends the other what it cannot
+Steps 2 and 4 are a conversation with Forge Central. Each side sends the other what it cannot
 produce itself, and neither needs a credential for the other's account.
 
 ## Before production
@@ -204,7 +195,7 @@ whichever way it goes.
 
 ## Development
 
-`tofu`, `docker`, `shellcheck`, and bash 4.4 or later first on `PATH`. The bash macOS ships
+`docker`, `shellcheck`, and bash 4.4 or later first on `PATH`. The bash macOS ships
 is 3.2, so on a Mac run `brew install bash`; the host scripts and their tests stop with an
 error under an older one. There is nothing to build.
 
@@ -212,7 +203,7 @@ error under an older one. There is nothing to build.
 make check
 ```
 
-That is `check-tofu`, `check-shell`, `check-script-tests`, `check-compose` and
+That is `check-shell`, `check-script-tests`, `check-compose` and
 `check-bind-mounts`, the targets the jobs in [`check.yml`](.github/workflows/check.yml) run; the
 jobs run nothing else, so CI checks what a laptop does. `check-script-tests` runs every
 `*.test.sh` in the repository, wherever it sits, and `check-shell` lints them.
@@ -222,16 +213,12 @@ prints a line as each starts and ends, and shows a file's output only when it fa
 runs them one after another, and `VERBOSE=1` shows every file's output. A single file runs on its
 own with `bash scripts/host/tests/<name>.test.sh`.
 
-Every OpenTofu root is OpenTofu-only, enforced by a `versions.tf` that no Terraform release
-satisfies. Running `terraform` in one of these directories stops at that constraint rather than
-writing a state file OpenTofu then refuses to read.
-
 ### Dependency updates
 
 Dependabot opens the pull requests, `.github/dependabot.yml` says which and how often, and
 [`auto-merge-dependabot.yml`](.github/workflows/auto-merge-dependabot.yml) merges the ones that are
 minor or patch bumps. The merge is squashed and armed through `fil-forge-bot`, so `main` moves only
-after `tofu`, `shell` and `compose` have passed, and the nodes pull it on the next reconcile like
+after `shell` and `compose` have passed, and the nodes pull it on the next reconcile like
 any other merge.
 
 A major bump stays open for someone to read. So does a group whose highest change is a major, and so
