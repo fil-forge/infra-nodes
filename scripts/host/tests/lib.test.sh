@@ -699,6 +699,22 @@ check "exports FILONE_MACHINE after it reads node.conf" \
   test "$(grep -nx '  \. /etc/fil-one/node.conf' "$SCRIPTS/lib.sh" | cut -d: -f1)" \
   -lt "$(grep -nx '  export FILONE_MACHINE' "$SCRIPTS/lib.sh" | cut -d: -f1)"
 
+echo "==> the filone_machine label"
+
+# Every Alloy that runs in compose labels both writers with the machine, and
+# its compose.yml refuses to start it without FILONE_MACHINE: sys.env gives ""
+# for an unset variable, and Alloy then drops the label without a word.
+for config in "$NODES"/*/*/platform/config/alloy/config.alloy; do
+  node="${config#"$NODES/"}"
+  node="${node%/platform/*}"
+  new_case "$node's Alloy"
+  check "both writers label filone_machine from FILONE_MACHINE" \
+    test "$(grep -c '^[[:space:]]*filone_machine = sys.env("FILONE_MACHINE"),$' "$config")" -eq 2
+  # shellcheck disable=SC2016 # the literal guard grep looks for
+  check "compose.yml refuses to start it without FILONE_MACHINE" \
+    grep -qF -- '- FILONE_MACHINE=${FILONE_MACHINE:?' "$NODES/$node/platform/compose.yml"
+done
+
 echo "==> node.env placeholders"
 
 # Each require_configured line in the deploy scripts, run against each node's

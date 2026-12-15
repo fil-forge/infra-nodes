@@ -323,6 +323,9 @@ remote scrape targets. The `appliance` label goes on the `prometheus.remote_writ
 component as `external_labels`, so every series from that machine carries it.
 The other labels belong on the FilOne components, and every rule below matches
 the Compose project, so those other workloads keep their own service names.
+The `filone_machine` label goes on both writers as `external_labels`; [Add a
+machine to a node](runbook/add-machine-to-node.md#a-machine-whose-host-owns-alloy)
+says how.
 
 Add the following rules to the existing Docker log relabel rules, after any
 generic `service_name` rule, and pass those rules to the existing
