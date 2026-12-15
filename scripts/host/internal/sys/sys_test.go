@@ -122,13 +122,13 @@ func TestFlockContendsWithFlock1(t *testing.T) {
 	if err := exec.Command("flock", "-n", path, "true").Run(); err != nil {
 		t.Error("flock(1) could not take a released lock:", err)
 	}
-	holder := exec.Command("flock", path, "sleep", "2")
+	holder := exec.Command("flock", path, "sleep", "0.5")
 	if err := holder.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer holder.Wait()
-	time.Sleep(200 * time.Millisecond)
-	if _, err := l.Lock(path, 300*time.Millisecond); err != sys.ErrLocked {
+	time.Sleep(100 * time.Millisecond)
+	if _, err := l.Lock(path, 150*time.Millisecond); err != sys.ErrLocked {
 		t.Errorf("Lock = %v while flock(1) holds it", err)
 	}
 }
