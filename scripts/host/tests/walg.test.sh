@@ -326,6 +326,12 @@ check "asks systemd nothing" not_called "^systemctl "
 check "renders nothing" test ! -e "$FILONE_WALG_DIR"
 check "leaves the metrics directory as it was" test -e "$FILONE_METRICS_DIR/postgres-archive.prom"
 
+setup "a machine without Postgres, an archive report left from before" v3.0.10 on
+touch "$FILONE_METRICS_DIR/postgres-archive.prom"
+FILONE_POSTGRES=false run stamp_postgres_archive
+check "removes the archive report" test ! -e "$FILONE_METRICS_DIR/postgres-archive.prom"
+check "asks Docker nothing" not_called "^docker "
+
 setup "WAL-G pinned, archiving off in versions.env" v3.0.10 off
 touch "$STUB_STATE/timer-enabled" "$FILONE_METRICS_DIR/postgres-archive.prom"
 run refresh_walg_config

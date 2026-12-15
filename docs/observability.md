@@ -2,9 +2,12 @@
 
 Every appliance ships its host journal, its container logs and its host metrics to the Filecoin
 Foundation Grafana Cloud stack through Grafana Alloy. On `prod/us-east-2`, Alloy is a platform
-container and its config is `nodes/prod/us-east-2/platform/config/alloy/config.alloy`. On the
-eu-central-3 appliance the host owns Alloy and its config lives outside this repository; the staging section of the [runbook](RUNBOOK.md) says what
-that config has to contain. This page says what arrives, under which labels, and the queries that
+container and its config is `nodes/prod/us-east-2/platform/config/alloy/config.alloy`. On
+`staging/eu-central-3`, machine `a`'s host owns Alloy and its config lives outside this repository;
+the staging section of the [runbook](RUNBOOK.md) says what that config has to contain. Machine `b`
+runs Alloy as a platform container with `nodes/staging/eu-central-3/platform/config/alloy/config.alloy`,
+which ships its journal, its containers' logs, its host and container metrics and its textfile
+directory. This page says what arrives, under which labels, and the queries that
 find it. Why the pipeline is shaped this way is in the [telemetry section of the initial
 design](decisions/2026-08-initial-design.md#telemetry).
 
@@ -63,15 +66,17 @@ A container started by hand with `docker run` has no Compose service, so its log
 
 `filone_machine` is not called `machine` because node exporter's `node_uname_info` already carries
 `machine="x86_64"`, and Alloy's `external_labels` never override a label a series already has. On
-prod it comes from `FILONE_MACHINE` in `/etc/fil-one/node.conf`, and the platform's `compose.yml`
-refuses to start Alloy without it. Traces do not carry it.
+prod and on staging's machine `b` it comes from `FILONE_MACHINE` in `/etc/fil-one/node.conf`, and
+the platform's `compose.yml` refuses to start Alloy without it. Staging's machine `a` sets it by hand
+in the host's Alloy; [Add a machine to a node](runbook/add-machine-to-node.md#a-machine-whose-host-owns-alloy)
+says where. Traces do not carry it.
 
 | Label          | Example                          | Meaning                                                                                                                                                        |
 | -------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `appliance`    | `staging-eu-central-3`           | `<stage>-<region>`. One matcher for everything the appliance ships. On staging it is also on the host's other metrics, since it sits on the metrics writer.   |
 | `node`         | `staging/eu-central-3`, `prod/us-east-2` | The box. `FILONE_NODE`, which is the node's path under `nodes/`.                                                                                                                          |
 | `region`       | `eu-central-3`, `us-east-2`      | `REGION_LABEL` in `node.env`.                                                                                                                                  |
-| `filone_machine` | `a`                            | The machine within the node that sent it. A node can run on more than one machine; `a` is the only one today, on prod and staging. |
+| `filone_machine` | `a`, `b`                       | The machine within the node that sent it, a letter. Prod runs on machine `a`; staging runs on `a` and `b`, and `b` runs only OpenBao and Alloy. Both machines of a node carry the same `node`, so this is what tells their host and container series apart. |
 | `service_name` | `appliance-staging-eu-central-3-piri` | `appliance-<stage>-<region>-<service>`. `<service>` is the Compose service name, or `host` for the journal and the host metrics. The Piris `piri-0` to `piri-2` all ship as `piri` and are told apart by `instance`. Two nodes in one stage and region share it and are told apart by `node`. Absent on a container started by hand; select that one by `container`. |
 
 ## Logs
