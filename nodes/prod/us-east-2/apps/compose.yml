@@ -57,8 +57,12 @@ x-piri-base: &piri-base
   # with 502s, so this node's Piri gets 16 of the host's 128 cores. At 16 GiB
   # it was OOM-killed eight times in one evening, each time when uploads that
   # failed together all retried at once; it holds in-flight blobs in memory.
+  # On 2026-12-15 it sat at 16 CPUs while uploads overlapped the CommP work
+  # of blobs accepted an hour before, Ingot's calls to the upload service
+  # went from 0.25 to 3.6 s at p99, and the host had 86 cores idle, so it
+  # gets 32 (Shortcut 2167).
   mem_limit: 32g
-  cpus: 16
+  cpus: 32
   restart: unless-stopped
   networks: [filone]
 
