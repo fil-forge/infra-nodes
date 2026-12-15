@@ -2944,6 +2944,64 @@ gives up on a batch, and its blobs wait until it is freed.
    2 again: `AddRoots transaction confirmed successfully` should appear. If AddRoots fails again,
    go back to step 3. The alert clears when the oldest waiting blob is under 10 minutes old again.
 
+### Piri Postgres pool is saturated
+
+**Act if uploads slowed.** The alert fires when more than 10% of the requests for a connection from
+Piri's PDP Postgres pool had to wait, over 15 minutes, for 30 minutes. The pool holds
+`pool_max_conns` connections, set in `PIRI_DB_POSTGRES_URL` in the node's apps `compose.yml`: 16 on
+every node. On prod/us-east-2 on 2026-12-15, Piri's CPU ran out before its connections did. In
+5-minute averages, the share of waits passed 15% where Piri used 11 to 16 of its 16 CPUs, mostly
+over 13.8, and stayed under 2% where it used 7.7 to 12.2. The time each request held a connection
+grew from about 2 ms to about 65 ms as Piri reached its limit, while Postgres stayed under 0.5 of
+its 16 CPUs and spent about 1.5 ms of CPU per request. A larger pool would only have let more work
+wait for the same CPUs.
+
+Piri holds an accepted blob for `pdp.aggregation.commp.delay`, 1 hour by default, then computes its
+CommP and aggregates it, and that work filled the CPU. A burst of uploads therefore loads Piri
+twice: while the uploads arrive, and an hour later. Uploads slow only where the two overlap; after
+that, PDP tasks wait for each other and nobody outside Piri notices.
+
+1. Read Piri's CPU against its limit, and the share of waits, for the alert's last two hours. Set
+   `node` and `name` to the alert's node and Piri:
+
+   ```promql
+   sum(rate(container_cpu_usage_seconds_total{node="prod/us-east-2", name="filone-piri-0", cpu="total"}[5m]))
+   sum(container_spec_cpu_quota{node="prod/us-east-2", name="filone-piri-0"}
+     / container_spec_cpu_period{node="prod/us-east-2", name="filone-piri-0"})
+   sum(rate(piri_pdp_db_pool_acquires_waited_total{instance="prod/us-east-2/piri-0"}[5m]))
+     / sum(rate(piri_pdp_db_pool_acquires_total{instance="prod/us-east-2/piri-0"}[5m]))
+   ```
+
+   - **The waits rise and fall with Piri's CPU near its limit:** CPU is the bottleneck. Leave
+     `pool_max_conns` alone and go to step 2.
+   - **The waits stay high while Piri is well below its limit:** connections are the bottleneck.
+     Go to step 3.
+2. Check whether uploads slowed. Piri serves `blob/accept` and its other UCAN invocations as
+   `POST /`:
+
+   ```promql
+   histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{instance="prod/us-east-2/piri-0", http_route="/", http_request_method="POST"}[5m])))
+   ```
+
+   When idle it answers in under 0.1 s at p99. If it took seconds, or returned 5xx, while Piri sat
+   at its limit, raise `cpus` for the Piri in the apps `compose.yml` if the host has idle cores
+   (`node_cpu_seconds_total{mode="idle"}`), and post both graphs in `#filone-eng`. The new limit
+   recreates the container but does not re-run init. If `POST /` stayed fast, the alert clears by
+   itself once the burst's PDP work is done.
+3. Raise `pool_max_conns` in `PIRI_DB_POSTGRES_URL`. Every pool on the node shares Postgres's
+   `max_connections`, 100 unless the platform's `compose.yml` passes `-c max_connections`. Prod's
+   Ingot sets no `pool_max_conns` in its DSN, so pgx lets its pool grow to one connection per host
+   CPU. Read the connections in use before choosing a size:
+
+   ```sh
+   docker exec filone-platform-postgres-1 psql -U admin -d admin -c 'SHOW max_connections' \
+     -c 'SELECT usename, state, count(*) FROM pg_stat_activity GROUP BY 1, 2 ORDER BY 1, 2'
+   ```
+
+   The entrypoint hashes `piri init`'s arguments, so a new URL re-runs init on the next start and
+   the redeploy restarts the Piri. `piri_pdp_db_pool_max_connections` reports the new size once it
+   is serving.
+
 ### Piri or Ingot uses too much memory
 
 Every Piri and Ingot on staging and prod serves Go's runtime profiles on `127.0.0.1:6060` inside its

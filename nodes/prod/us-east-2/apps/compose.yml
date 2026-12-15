@@ -75,7 +75,10 @@ services:
       PUBLIC_URL: https://piri-0.${PIRI_HOSTNAME_SUFFIX}
       # pool_max_conns sizes the PDP pipeline's connection pool, as on staging.
       # The entrypoint counts init's arguments among its inputs, so a change
-      # here re-runs init on the next start.
+      # here re-runs init on the next start. In the bursts behind Shortcut 1615
+      # and 2167, the pool's waits came with Piri at its CPU limit and Postgres
+      # nearly idle, so a larger pool would not have helped; "Piri Postgres
+      # pool is saturated" in docs/RUNBOOK.md says when one would.
       PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_0?sslmode=disable&pool_max_conns=16
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=${FILONE_NODE}/piri-0
     volumes:
