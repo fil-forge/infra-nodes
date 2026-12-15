@@ -31,10 +31,10 @@ piri_services="$(piri_services)"
 # shellcheck disable=SC2206 # one service name per word
 piris=($piri_services)
 
-# Checked here rather than left to the bao_get calls below, which sit inside the
-# command substitutions of a heredoc: a die in there kills only that subshell
-# and the value would come out blank. The delegations are read here for the
-# same reason, and kept for the request.
+# Checked here rather than left to the command substitutions of the heredocs
+# below: a die in there kills only that subshell and the value would come out
+# blank. The delegations are read here for the same reason, and kept for the
+# request.
 proofs=()
 for service in "${piris[@]}"; do
   bao_has "$service" did || die "no $service DID in OpenBao; run keygen.sh"
@@ -76,12 +76,14 @@ INFO
 done
 
 cat <<INFO
-Paste a block, or all of them, into a shell in the infra-central checkout. Each
-printf writes that Piri's delegation to the file its make command reads, one
-line with no trailing newline, so nothing is copied by hand. The delegation is
-not a secret: it is public and verifies itself against the Piri's key. It is the
-Piri authorising sprue to call it, the reverse of the ingot-proof.txt that
-central returns.
+Paste a block into a shell in the infra-central checkout. Each printf writes that
+Piri's delegation to the file its make command reads, one line with no trailing
+newline, so nothing is copied by hand. Each make shows what it will write and
+asks for "onboard": paste the next block after answering, because a shell that
+does not bracket pastes would take it as the answer. The delegation is not a
+secret: it is public and verifies itself against the Piri's key. It is the Piri
+authorising sprue to call it, the reverse of the ingot-proof.txt that central
+returns.
 
 Central derives the Ingot DID from the REGION. It should match the DID this node
 is configured with:

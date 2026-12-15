@@ -1086,10 +1086,12 @@ scripts/host/onboarding-request.sh
 
 It prints, for each Piri, a `printf` that writes the delegation the Piri signed with its own key to
 `<service>-proof.txt`, and under it the `make onboard-appliance` command that reads that file, with
-the Piri's DID (the did:web of its public URL) and that URL. Send that to whoever runs infra-central,
-who pastes the blocks into a shell in the infra-central checkout: no file is copied or named by
-hand, and `printf %s` leaves each file without a trailing newline. Central runs the command once
-per Piri, and records each Piri DID under the region, so hilt offers all of them to sprue.
+the Piri's DID (the did:web of its public URL) and that URL. Send that to whoever runs
+infra-central, who pastes the blocks into a shell in the infra-central checkout: no file is copied
+or named by hand, and `printf %s` leaves each file without a trailing newline. Paste one block at a
+time. Each `make` shows what it will write and asks for `onboard`, and a shell that does not
+bracket pastes would take the next block as the answer. Central runs each Piri's command once, and
+records each Piri DID under the region, so hilt offers all of them to sprue.
 
 The delegation is the Piri authorising sprue to call it, and central hands it to sprue when it
 registers the Piri. It is public and verifies itself against the Piri's key, so the printed
@@ -1098,10 +1100,10 @@ below. The script refuses to print a delegation that holds a single quote or a n
 goes inside single quotes.
 
 The Ingot identity is not in the request: central derives the same did:web from the stage's
-domain, so there is nothing to mistype. The script prints it anyway, because the node has to be configured with the
-matching string — `INGOT_DID` in `nodes/<node>/node.env`, which `deploy-apps.sh` renders into
-Ingot's `identity.service_id`. Central's delegation is addressed to that DID, and a mismatch shows
-up only when Ingot's first S3 call is refused.
+domain, so there is nothing to mistype. The script prints it anyway, because the node has to be
+configured with the matching string — `INGOT_DID` in `nodes/<node>/node.env`, which
+`deploy-apps.sh` renders into Ingot's `identity.service_id`. Central's delegation is addressed to
+that DID, and a mismatch shows up only when Ingot's first S3 call is refused.
 
 While central works on that, check each Piri's owner wallet. Every Piri has its own, because the
 provider registry allows one provider per address. A new Piri's wallet is empty: a Piri registers
@@ -1991,9 +1993,9 @@ Two steps differ on prod:
    scripts/host/onboarding-request.sh
    ```
 
-5. Send central the one `printf` and `make onboard-appliance` block for `piri-<n>`, and fund its owner wallet
-   as in [step 6](#6-onboarding-then-the-apps). Central adds it to the region's storage nodes and
-   returns the same Ingot delegation as before, so there is nothing to store.
+5. Send central the one `printf` and `make onboard-appliance` block for `piri-<n>`, and fund its
+   owner wallet as in [step 6](#6-onboarding-then-the-apps). Central adds it to the region's
+   storage nodes and returns the same Ingot delegation as before, so there is nothing to store.
 6. Deploy. Load the new site block with the node's Caddy command from the table, then run
    `provision-apps.sh`, the only way a Piri's first start may create its proof set. It skips the
    secrets OpenBao already holds and allows only `piri-<n>` to create a proof set, since the others
@@ -2299,9 +2301,9 @@ staging is going down, and hold these until step 7 passes:
    usually still funded; fund only those it marks ⚠️ or 🆕, as
    [Onboarding, then the apps](#6-onboarding-then-the-apps) describes. Have central run the
    `printf` and `make onboard-appliance` block that `sudo scripts/host/onboarding-request.sh` prints
-   for each Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store. Rerun
-   `provision-apps.sh` once every Piri is healthy, for its acceptance checks. Then reset FilOne's
-   tenants for `eu-central-3` and run `make smoke STAGE=staging` at central.
+   for each Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store.
+   Rerun `provision-apps.sh` once every Piri is healthy, for its acceptance checks. Then reset
+   FilOne's tenants for `eu-central-3` and run `make smoke STAGE=staging` at central.
 
 7. Turn reconcile back on, and test the node. The last two commands run from your machine:
 

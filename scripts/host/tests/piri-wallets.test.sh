@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for scripts/host/piri-wallets.sh and the wallet report
-# onboarding-request.sh prints, run from any machine:
+# Tests for scripts/host/piri-wallets.sh and for onboarding-request.sh, which
+# prints the wallet report and each Piri's proof file and make command, run from
+# any machine:
 #
 #   scripts/host/tests/piri-wallets.test.sh
 #
@@ -202,11 +203,11 @@ said() { grep -qF -- "$1" "$CASE/output"; }
 said_line() { grep -qE -- "$1" "$CASE/output"; }
 not_said() { ! grep -qF -- "$1" "$CASE/output"; }
 called() { grep -qF -- "$1" "$STUB_STATE/calls"; }
-# request_block <service>: the request's lines for one Piri, from its printf to
-# the last line of its make command.
 block_has() { # block_has <service> <line number> <the exact line>
   [ "$(request_block "$1" | sed -n "$2p")" = "$3" ]
 }
+# request_block <service>: the request's lines for one Piri, from its printf to
+# the last line of its make command.
 request_block() {
   awk -v s="$1" '
     $0 ~ "^  printf %s .* >" s "-proof\\.txt$" { on = 1 }
@@ -430,6 +431,8 @@ check "and piri-1's state" said_line "^  piri-1 .* +provider 13 .* +✅ ok$"
 check "tells the operator to fund what is marked" said "Fund the wallets marked"
 check "goes on to the hilt delegation" said "scripts/host/store-hilt-proof.sh -"
 for service in piri-0 piri-1; do
+  check "$service: its printf holds its own delegation and names its own file" \
+    block_has "$service" 1 "  printf %s 'proof-of-$service' >$service-proof.txt"
   check "$service: its make command is on the line under the printf of its file" \
     block_has "$service" 2 "  make onboard-appliance STAGE=test REGION=test-1 \\"
   check "$service: and names that file" \
@@ -438,6 +441,8 @@ done
 check "prints each delegation once, not again in a later section" \
   [ "$(grep -c 'proof-of-piri-' "$CASE/output")" -eq 2 ]
 check "no longer lists the proof files with a colon" not_said "-proof.txt:"
+check "warns that each make asks for onboard, so blocks are pasted one at a time" \
+  said 'asks for "onboard"'
 check "reads nothing but addresses and proofs, and sends nothing" read_only
 show_output_on_failure "$before"
 
