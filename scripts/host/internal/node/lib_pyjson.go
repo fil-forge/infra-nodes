@@ -304,6 +304,9 @@ func libPyStr(v any) string {
 		}
 		return "False"
 	case json.Number:
+		if str, ok := pyStr(x); ok {
+			return str
+		}
 		return libPyNumber(string(x))
 	}
 	return fmt.Sprint(v)
