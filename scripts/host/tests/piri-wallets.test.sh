@@ -441,8 +441,9 @@ done
 check "prints each delegation once, not again in a later section" \
   [ "$(grep -c 'proof-of-piri-' "$CASE/output")" -eq 2 ]
 check "no longer lists the proof files with a colon" not_said "-proof.txt:"
-check "warns that each make asks for onboard, so blocks are pasted one at a time" \
-  said 'asks for "onboard"'
+check "warns that each make asks for onboard" said 'asks for "onboard"'
+check "and says to paste one block at a time, without the blank line under it" \
+  said "Paste one block at a time into a shell in the infra-central checkout, without"
 check "reads nothing but addresses and proofs, and sends nothing" read_only
 show_output_on_failure "$before"
 

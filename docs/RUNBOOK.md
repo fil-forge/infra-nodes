@@ -1084,20 +1084,21 @@ On the node:
 scripts/host/onboarding-request.sh
 ```
 
-It prints, for each Piri, a `printf` that writes the delegation the Piri signed with its own key to
-`<service>-proof.txt`, and under it the `make onboard-appliance` command that reads that file, with
-the Piri's DID (the did:web of its public URL) and that URL. Send that to whoever runs
+It prints, for each Piri, a `printf` that writes the delegation the Piri signed with its own key
+to `<service>-proof.txt`, and under it the `make onboard-appliance` command that reads that file,
+with the Piri's DID (the did:web of its public URL) and that URL. Send that to whoever runs
 infra-central, who pastes the blocks into a shell in the infra-central checkout: no file is copied
-or named by hand, and `printf %s` leaves each file without a trailing newline. Paste one block at a
-time. Each `make` shows what it will write and asks for `onboard`, and a shell that does not
-bracket pastes would take the next block as the answer. Central runs each Piri's command once, and
-records each Piri DID under the region, so hilt offers all of them to sprue.
+or named by hand, and `printf %s` leaves each file without a trailing newline. Paste one block at
+a time, without the blank line under it. Each `make` shows what it will write and asks for
+`onboard`, and a shell that does not bracket pastes would take that blank line, or the next block,
+as the answer. Central runs each Piri's block once, and records each Piri DID under the region, so
+hilt offers all of them to sprue.
 
 The delegation is the Piri authorising sprue to call it, and central hands it to sprue when it
-registers the Piri. It is public and verifies itself against the Piri's key, so the printed
-commands are no secret. It runs the other way from `ingot-proof.txt`, which central returns,
-below. The script refuses to print a delegation that holds a single quote or a newline, since it
-goes inside single quotes.
+registers the Piri. It is public: it is addressed to sprue and useless without sprue's own key, so
+the printed commands are no secret. It runs the other way from `ingot-proof.txt`, which central
+returns, below. The script refuses to print a delegation that holds a single quote or a newline,
+since it goes inside single quotes.
 
 The Ingot identity is not in the request: central derives the same did:web from the stage's
 domain, so there is nothing to mistype. The script prints it anyway, because the node has to be
@@ -2034,7 +2035,7 @@ bring the apps back:
 ```sh
 scripts/host/keygen.sh
 scripts/host/onboarding-request.sh
-# central pastes the printf and make onboard-appliance blocks it prints
+# central pastes the blocks the script prints
 scripts/host/provision-apps.sh
 systemctl enable --now filone-reconcile.timer
 ```

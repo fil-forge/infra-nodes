@@ -20,10 +20,10 @@
 # starts them. To bring them back, the operator runs keygen.sh, which reissues
 # a Piri's delegation to sprue if SPRUE_DID changed, and onboarding-request.sh,
 # which prints a printf and make onboard-appliance block for each Piri. Once
-# central has run those, provision-apps.sh starts the apps; it is the only script that lets
-# a Piri create a proof set, so a plain deploy-apps.sh leaves every Piri
-# refusing to start. Last, the operator enables the timer. infra-central's
-# docs/reset-apps.md covers central's side of the reset.
+# central has run those, provision-apps.sh starts the apps; it is the only
+# script that lets a Piri create a proof set, so a plain deploy-apps.sh leaves
+# every Piri refusing to start. Last, the operator enables the timer.
+# infra-central's docs/reset-apps.md covers central's side of the reset.
 #
 # On a node whose Ingot keeps its catalog log on a filesystem of its own, bound
 # over the data directory's segments folder, that filesystem is not emptied. The

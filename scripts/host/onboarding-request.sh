@@ -76,14 +76,14 @@ INFO
 done
 
 cat <<INFO
-Paste a block into a shell in the infra-central checkout. Each printf writes that
-Piri's delegation to the file its make command reads, one line with no trailing
-newline, so nothing is copied by hand. Each make shows what it will write and
-asks for "onboard": paste the next block after answering, because a shell that
-does not bracket pastes would take it as the answer. The delegation is not a
-secret: it is public and verifies itself against the Piri's key. It is the Piri
-authorising sprue to call it, the reverse of the ingot-proof.txt that central
-returns.
+Paste one block at a time into a shell in the infra-central checkout, without
+the blank line under it. Each printf writes that Piri's delegation to the file
+its make command reads, one line with no trailing newline, so nothing is copied
+by hand. Each make shows what it will write and asks for "onboard", and a shell
+that does not bracket pastes would take that blank line, or the next block, as
+the answer. The delegations are not secrets: each is public, addressed to sprue,
+and useless without sprue's own key. A delegation is the Piri authorising sprue
+to call it, the reverse of the ingot-proof.txt that central returns.
 
 Central derives the Ingot DID from the REGION. It should match the DID this node
 is configured with:
