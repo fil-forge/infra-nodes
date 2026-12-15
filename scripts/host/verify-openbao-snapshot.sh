@@ -73,9 +73,25 @@ echo "[1/3] Starting $VERIFY_CONTAINER from $image"
 # The same bao.hcl as the node's OpenBao. Its raft node_id has to match the one
 # recorded in the snapshot, and its seal stanza names the transit key that
 # unwraps the snapshot's root key. Run as root, as compose.yml runs the node's.
+#
+# On a machine on the peer link, bao.hcl takes the node id and both addresses
+# from the environment and serves its TLS listener with the machine's key and
+# certificate. The node id and the files go in as compose gives them to the
+# node's OpenBao. The addresses are loopback ones, since OpenBao refuses to
+# start Raft without a cluster address and the throwaway server must not
+# advertise the machine's own. The listener stays inside the container, which
+# publishes no ports.
+peer_link_args=()
+if openbao_peer_link; then
+  printf '%s\n' "BAO_RAFT_NODE_ID=$OPENBAO_NODE_ID" \
+    "BAO_API_ADDR=https://127.0.0.1:$FILONE_OPENBAO_API_PORT" \
+    "BAO_CLUSTER_ADDR=https://127.0.0.1:$FILONE_OPENBAO_CLUSTER_PORT" >>"$scratch/seal.env"
+  peer_link_args=(--volume "$(openbao_tls_dir):/etc/openbao/tls:ro")
+fi
 docker run -d --name "$VERIFY_CONTAINER" \
   --user 0:0 \
   --env-file "$scratch/seal.env" \
+  ${peer_link_args[@]+"${peer_link_args[@]}"} \
   --volume "$FILONE_NODE_DIR/platform/config/openbao/bao.hcl:/etc/openbao/bao.hcl:ro" \
   --volume "$scratch/file:/openbao/file" \
   --volume "$scratch/logs:/openbao/logs" \

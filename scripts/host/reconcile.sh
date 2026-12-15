@@ -100,6 +100,28 @@ if [ "${FILONE_HOST_CADDY:-false}" = true ] && [ "$before" != "$after" ] &&
   "$FILONE_CHECKOUT/scripts/host/reload-staging-host-caddy.sh"
 fi
 
+# On a machine on the OpenBao peer link, load the firewall table in front of its
+# peer ports and install the peers' pins, both from the checkout just updated,
+# so a peer added in git is admitted on this pass. Read from the checkout and not
+# from the machine.env this script loaded before the update, so the pass that
+# brings a machine onto the link prepares it before deploy-platform.sh checks.
+# Every pass, so a table flushed by hand is loaded again. A failure fails the
+# pass at the end, and deploy-platform.sh refuses to start or recreate OpenBao
+# while the table is not loaded.
+peer_link_failed=0
+if [ -n "$FILONE_MACHINE_DIR" ] &&
+  [ -n "$(machine_setting "$FILONE_NODE_DIR" "$FILONE_MACHINE" OPENBAO_ADDRESS)" ]; then
+  echo "==> OpenBao peer link"
+  if ! "$FILONE_CHECKOUT/scripts/host/openbao-firewall.sh"; then
+    echo "WARNING: the OpenBao peer firewall table could not be loaded; openbao-firewall.sh status says what is loaded. See above." >&2
+    peer_link_failed=1
+  fi
+  if ! "$FILONE_CHECKOUT/scripts/host/openbao-peer-cert.sh" install; then
+    echo "WARNING: the OpenBao peers' pins could not be installed. See above." >&2
+    peer_link_failed=1
+  fi
+fi
+
 # --- 3. Work out what changed ----------------------------------------------
 
 # Per project, against the revision that project was last deployed from rather
@@ -349,6 +371,7 @@ if [ "$import_deployed" -eq 1 ] && ! "$FILONE_CHECKOUT/scripts/host/import-firew
 fi
 
 [ "$platform_failed" -eq 0 ] || die "the platform deploy failed; its output above says why"
+[ "$peer_link_failed" -eq 0 ] || die "the OpenBao peer link could not be prepared; its output above says why"
 
 # Stamped on every pass that gets this far, including a pass that deployed
 # nothing. That is what makes it a deadman: the metric goes stale when the node
