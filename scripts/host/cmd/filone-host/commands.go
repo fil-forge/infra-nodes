@@ -2,6 +2,13 @@
 
 package main
 
-import "github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
+import (
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/importfirewall"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/reportpoolhealth"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
+)
 
-var commands = map[string]func(*sys.Host, []string){}
+var commands = map[string]func(*sys.Host, []string){
+	importfirewall.Name:   importfirewall.Main,
+	reportpoolhealth.Name: reportpoolhealth.Main,
+}
