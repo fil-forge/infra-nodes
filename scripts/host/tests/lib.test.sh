@@ -647,6 +647,100 @@ volume_case "a source naming another variable" '${SOMEWHERE}/alloy'
 # shellcheck disable=SC2016 # literal text for the case, expanded by it
 check "refuses, naming it" eval '[ "$status" -ne 0 ] && said "names SOMEWHERE"'
 
+echo "==> the OpenBao peer link"
+
+# A node with machines a, b and c: a and b on the link, c not, and b's
+# address set twice, as an edit that appends a line leaves it.
+peer_node() {
+  NODE_DIR="$CASE/node"
+  "$REAL_MKDIR" -p "$NODE_DIR/machines/a" "$NODE_DIR/machines/b" "$NODE_DIR/machines/c"
+  printf '%s\n' OPENBAO_ADDRESS=192.0.2.10 >"$NODE_DIR/machines/a/machine.env"
+  printf '%s\n' OPENBAO_ADDRESS=198.51.100.1 OPENBAO_ADDRESS=198.51.100.20 \
+    >"$NODE_DIR/machines/b/machine.env"
+  printf '%s\n' OPENBAO_NODE_ID=c >"$NODE_DIR/machines/c/machine.env"
+}
+
+new_case "machine_setting"
+peer_node
+check "reads the last line for the setting" \
+  test "$(machine_setting "$NODE_DIR" b OPENBAO_ADDRESS)" = 198.51.100.20
+check "prints nothing for a setting the file lacks" \
+  test -z "$(machine_setting "$NODE_DIR" c OPENBAO_ADDRESS)"
+check "prints nothing for a machine the node lacks" \
+  test -z "$(machine_setting "$NODE_DIR" d OPENBAO_ADDRESS)"
+
+new_case "openbao_peers"
+peer_node
+check "lists the other machines on the link" test "$(openbao_peers "$NODE_DIR" a)" = "b 198.51.100.20"
+check "lists them for a machine off the link too" \
+  test "$(openbao_peers "$NODE_DIR" c)" = "$(printf '%s\n' "a 192.0.2.10" "b 198.51.100.20")"
+"$REAL_MKDIR" -p "$CASE/plain"
+check "lists nothing on a node without machines" test -z "$(openbao_peers "$CASE/plain" a)"
+
+# require_openbao_peer_link_ready on machine a with the given files in its TLS
+# directory, and a firewall script that says the table is loaded when the file
+# table-loaded is in the stub state.
+peer_ready() { # peer_ready <file>...
+  local file
+  "$REAL_MKDIR" -p "$CONTROL/openbao-tls" "$CASE/checkout/scripts/host"
+  for file in "$@"; do echo pem >"$CONTROL/openbao-tls/$file"; done
+  # shellcheck disable=SC2016 # expanded by the stub, not here
+  printf '#!/usr/bin/env bash
+[ "$1" = loaded ] && [ -e "%s" ]
+' "$STUB_STATE/table-loaded" \
+    >"$CASE/checkout/scripts/host/openbao-firewall.sh"
+  "$REAL_CHMOD" +x "$CASE/checkout/scripts/host/openbao-firewall.sh"
+  run env_peer_ready
+}
+env_peer_ready() {
+  FILONE_MACHINE=a FILONE_MACHINE_DIR="$CASE/node/machines/a" OPENBAO_ADDRESS=192.0.2.10 \
+    FILONE_CHECKOUT="$CASE/checkout" require_openbao_peer_link_ready
+}
+
+new_case "require_openbao_peer_link_ready, off the link"
+run require_openbao_peer_link_ready
+check "passes" test "$status" -eq 0
+
+# description | files in the TLS directory | table loaded | what the refusal says, or nothing
+while IFS='|' read -r description files loaded refused; do
+  new_case "require_openbao_peer_link_ready, $description"
+  [ "$loaded" != yes ] || touch "$STUB_STATE/table-loaded"
+  # shellcheck disable=SC2086 # one file name per word
+  peer_ready $files
+  if [ -z "$refused" ]; then
+    check "passes" test "$status" -eq 0
+  else
+    # shellcheck disable=SC2016 # expanded by eval
+    check "refuses, saying '$refused'" eval '[ "$status" -ne 0 ] && said "$refused"'
+  fi
+done <<'CASES'
+ready|openbao.key openbao.crt peers.crt|yes|
+no key|openbao.crt peers.crt|yes|Run openbao-peer-cert.sh init
+no certificate|openbao.key peers.crt|yes|Run openbao-peer-cert.sh init
+no peers.crt|openbao.key openbao.crt|yes|Run openbao-peer-cert.sh install
+no firewall table|openbao.key openbao.crt peers.crt|no|Run openbao-firewall.sh
+CASES
+
+new_case "start_openbao on the peer link without its key"
+peer_ready openbao.crt peers.crt
+touch "$STUB_STATE/table-loaded"
+status=0
+(
+  # Stubs for what start_openbao calls around the check under test.
+  # shellcheck disable=SC2329 # invoked by start_openbao
+  write_openbao_env() { :; }
+  # shellcheck disable=SC2329
+  compose_platform() { echo "compose $*" >>"$STUB_STATE/calls"; }
+  # shellcheck disable=SC2329
+  wait_for_bao() { :; }
+  FILONE_CONTROL_DIR="$CONTROL"
+  FILONE_MACHINE=a FILONE_MACHINE_DIR="$CASE/node/machines/a" OPENBAO_ADDRESS=192.0.2.10 \
+    FILONE_CHECKOUT="$CASE/checkout" start_openbao
+) 2>"$CASE/stderr" || status=$?
+# shellcheck disable=SC2016 # expanded by eval
+check "refuses, saying 'Run openbao-peer-cert.sh init'" eval '[ "$status" -ne 0 ] && said "Run openbao-peer-cert.sh init"'
+check "before it starts OpenBao" not_called "^compose "
+
 echo "==> the state directory's mount"
 
 # description | FILONE_STATE_DIR_IS_MOUNT, or - to leave it unset | the state

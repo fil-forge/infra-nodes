@@ -182,6 +182,31 @@ require_postgres_machine() {
        so it runs no apps. $(basename "$0") is for the node's machine that runs them."
 }
 
+# A setting in a machine's machine.env, read without sourcing the file, so a
+# script on one machine can read another's without taking on its settings.
+# Prints the value of the file's last line for the setting, or nothing when the
+# file or the line is missing. Values in machine.env are unquoted.
+machine_setting() { # machine_setting <node dir> <letter> <NAME>
+  local file="$1/machines/$2/machine.env"
+  [ -r "$file" ] || return 0
+  sed -n "s/^$3=//p" "$file" | tail -n 1
+}
+
+# The node's other machines that run OpenBao on the peer link, one
+# "<letter> <address>" line each: every machine but the given one whose
+# machine.env sets OPENBAO_ADDRESS. Nothing on a node without machines/.
+openbao_peers() { # openbao_peers <node dir> <own letter>
+  local env letter address
+  for env in "$1"/machines/*/machine.env; do
+    [ -r "$env" ] || continue
+    letter="${env%/machine.env}"
+    letter="${letter##*/}"
+    [ "$letter" != "$2" ] || continue
+    address="$(machine_setting "$1" "$letter" OPENBAO_ADDRESS)"
+    [ -z "$address" ] || echo "$letter $address"
+  done
+}
+
 # Whether a directory exists on a filesystem other than the root one. fstab
 # mounts the volumes nofail, so a volume that does not attach leaves an empty
 # directory on the root disk, and a service started there runs on no data: an

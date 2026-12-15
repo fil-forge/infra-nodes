@@ -1,0 +1,19 @@
+[Unit]
+# Write the state of this machine's OpenBao on the node's peer link for Alloy's
+# textfile collector: its own certificate's expiry, whether each peer serves
+# its pinned certificate, and the Raft voter count. Started by
+# filone-openbao-peer.timer, which is enabled by hand on a machine on the peer
+# link. On any other machine it writes nothing.
+Description=FilOne node OpenBao peer link report
+# It reads OpenBao through docker exec.
+After=docker.service
+
+[Service]
+Type=oneshot
+# The checkout lives where /etc/fil-one/node.conf says. systemd will not take a
+# variable as the program itself, hence bash in front.
+EnvironmentFile=/etc/fil-one/node.conf
+ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/report-openbao-peer.sh
+# Each peer gets ten seconds, and OpenBao a client timeout of 90. A run that
+# hangs gives up rather than pile up behind the timer.
+TimeoutStartSec=180

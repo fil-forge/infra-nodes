@@ -730,6 +730,48 @@ it carries the `-host` service name with the unit on the `unit` label, as on pro
 {service_name="appliance-staging-eu-central-3-host", unit="filone-openbao-snapshot.service"}
 ```
 
+### The OpenBao peer link
+
+On a node whose machines each run OpenBao, joined into one Raft cluster over the peer link that
+`scripts/host/lib/openbao.sh` describes, `scripts/host/report-openbao-peer.sh` writes three
+families to `openbao_peer.prom` in the textfile collector every five minutes, from
+`filone-openbao-peer.timer`. Each machine reports its own view, and Alloy adds its
+`filone_machine` label. A machine off the link gets no file.
+
+| Metric | Value |
+|---|---|
+| `openbao_peer_tls_not_after_timestamp_seconds` | when the machine's own peer certificate, in `openbao-tls/openbao.crt` on the control volume, expires, as Unix time |
+| `openbao_peer_pin_match{peer}` | 1 when the peer's API port, 8210, serves the certificate committed as `nodes/<node>/machines/<peer>/openbao.crt`, else 0. A peer with no committed certificate, or one that does not answer within ten seconds, counts as 0 |
+| `openbao_raft_voters` | the voters in the Raft configuration the machine's OpenBao holds, read with the host token |
+
+The machine that runs the apps is the node's only voter, so any other count means a machine
+joined as a voter or the leader was removed. A pin that does not match means a joining machine
+would refuse the peer, and a client a standby redirects there would too; replication between
+machines already joined goes on, on OpenBao's own cluster certificates. When OpenBao cannot be
+read, the run leaves `openbao_raft_voters` out, writes the rest and fails. A machine with no peer
+on the link yet reports no `openbao_peer_pin_match`.
+
+A certificate that expires within 30 days:
+
+```promql
+openbao_peer_tls_not_after_timestamp_seconds - time() < 30 * 86400
+```
+
+A peer that does not serve its pin, and a node whose voter count is wrong:
+
+```promql
+openbao_peer_pin_match == 0
+openbao_raft_voters != 1
+```
+
+Each run logs to the journal of `filone-openbao-peer.service`, and the firewall table's load at
+boot to that of `filone-openbao-firewall.service`. Staging's machine a ships both with the
+`-host` service name, through the journal sources the [runbook](RUNBOOK.md) lists:
+
+```logql
+{service_name="appliance-staging-eu-central-3-host", unit=~"filone-openbao-(peer|firewall).service"}
+```
+
 ### Postgres's WAL rate
 
 Two series measure what archiving Postgres's WAL would cost before archiving is turned on: how fast

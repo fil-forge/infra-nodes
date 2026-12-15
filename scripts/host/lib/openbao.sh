@@ -176,6 +176,7 @@ print(token)
 # answers.
 start_openbao() {
   write_openbao_env
+  require_openbao_peer_link_ready
   compose_platform up -d openbao
   wait_for_bao "$FILONE_BAO_CONTAINER"
 }
@@ -215,6 +216,74 @@ bao_is_initialised() {
     False) return 1 ;;
     *) die "cannot tell whether OpenBao is initialised; check 'docker logs $container'" ;;
   esac
+}
+
+# --- The peer link ---------------------------------------------------------
+
+# A node whose machines each run OpenBao joins them into one Raft cluster: the
+# machine that runs the apps is its only voter and leader, and each other
+# machine a non-voter that replicates the store. A machine takes part when its
+# machine.env sets OPENBAO_ADDRESS, its public IPv4 address, where compose
+# publishes two ports of OpenBao's TLS listener:
+#
+#   8210  the API. A joining machine's challenge goes here, trusting only the
+#         leader's pinned certificate, and so does a client a standby redirects
+#         when it cannot forward a request.
+#   8201  Raft and request forwarding, on certificates OpenBao issues itself
+#         once the join has passed the pin.
+#
+# openbao-firewall.sh drops both ports to every address but the peers'.
+# The machine's key and self-signed certificate are in openbao_tls_dir, made by
+# openbao-peer-cert.sh init, and the certificate is committed as
+# machines/<letter>/openbao.crt: the pin its peers trust. peers.crt beside them
+# holds every peer's committed pin, for a join run inside the container.
+FILONE_OPENBAO_API_PORT=8210
+FILONE_OPENBAO_CLUSTER_PORT=8201
+# The openbao group of the pinned image, which has to read the key. The
+# entrypoint changes no ownership outside /openbao.
+FILONE_OPENBAO_GID=1000
+
+# Whether this machine is on the peer link.
+openbao_peer_link() {
+  [ -n "${FILONE_MACHINE_DIR:-}" ] && [ -n "${OPENBAO_ADDRESS:-}" ]
+}
+
+openbao_tls_dir() {
+  echo "$FILONE_CONTROL_DIR/openbao-tls"
+}
+
+# Stop before OpenBao is started or recreated on a machine on the peer link that
+# lacks its key, its certificate or its firewall table. Without the first two
+# OpenBao does not start; without the table both ports are open to every
+# address.
+require_openbao_peer_link_ready() {
+  openbao_peer_link || return 0
+  local dir
+  dir="$(openbao_tls_dir)"
+  [ -s "$dir/openbao.key" ] && [ -s "$dir/openbao.crt" ] ||
+    die "machines/$FILONE_MACHINE/machine.env puts this machine on the OpenBao peer link, and
+       $dir holds no key and certificate. Run openbao-peer-cert.sh init."
+  [ -f "$dir/peers.crt" ] ||
+    die "$dir/peers.crt is missing. Run openbao-peer-cert.sh install."
+  "$FILONE_CHECKOUT/scripts/host/openbao-firewall.sh" loaded ||
+    die "the nftables table that limits OpenBao's published ports to the peers is not loaded,
+       so they would be open to every address. Run openbao-firewall.sh."
+}
+
+# Wait up to 90 seconds for this machine's OpenBao to be active, or to name an
+# active node when it is a standby. A leader restarted next to a peer takes 15
+# to 30 seconds to win its election, and until then it is unsealed and answers
+# every write with "local node not active but active cluster node not found".
+# sys/leader needs no token.
+wait_for_bao_active() {
+  local leader
+  for _ in $(seq 1 45); do
+    leader="$(docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 "$FILONE_BAO_CONTAINER" \
+      bao read -field=leader_address sys/leader </dev/null 2>/dev/null)" || leader=""
+    [ -z "$leader" ] || return 0
+    sleep 2
+  done
+  return 1
 }
 
 # --- Tokens ----------------------------------------------------------------
@@ -276,6 +345,9 @@ renew_ingot_regionkey_token() {
 # server certificate run out. Nothing here signs or issues: a box certificate
 # takes the separate issuer token, and the server's the root token.
 #
+# The Raft configuration is readable so report-openbao-peer.sh can count its
+# voters. It names the machines and their cluster addresses, nothing secret.
+#
 # Written by provision_host_token, and by import-ca.sh init so a node gains the
 # capture CA lines without a new host token. A policy change applies to tokens
 # already minted under it.
@@ -288,6 +360,9 @@ path "$FILONE_BAO_MOUNT/metadata/*" {
   capabilities = ["read", "list"]
 }
 path "sys/storage/raft/snapshot" {
+  capabilities = ["read"]
+}
+path "sys/storage/raft/configuration" {
   capabilities = ["read"]
 }
 path "sys/generate-root-token/attempt" {
@@ -612,10 +687,15 @@ stamp_openbao_snapshot_success() {
 # Run the bao CLI in a given container under the token in BAO_TOKEN, which goes
 # in by name so its value never appears in docker's argv. Callers set it for the
 # one call: `BAO_TOKEN="$token" bao_in <container> ...`.
+#
+# A 90-second client timeout, set here rather than left to the CLI's default:
+# on a node with a peer, a write can wait out the 15 to 30 seconds a restarted
+# leader takes to win its election, or travel from a standby to the leader.
 bao_in() {
   local container="$1"
   shift
-  docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN "$container" bao "$@"
+  docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_CLIENT_TIMEOUT=90s -e BAO_TOKEN \
+    "$container" bao "$@"
 }
 
 # Disable the node's timers and wait for a deploy in flight to finish, so
