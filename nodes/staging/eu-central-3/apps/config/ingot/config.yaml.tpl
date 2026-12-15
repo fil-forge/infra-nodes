@@ -9,6 +9,14 @@ log_level: info
 # Piri has its own hostname and so its own limit; sprue picks the Piri for
 # each blob.
 blob_max_idle_conns_per_host: 64
+# The region's erasure coding scheme: Reed-Solomon 4 data and 2 parity pieces,
+# one piece per Piri across staging's six, each its own failure domain. Bodies
+# of 5 MiB or more are coded; smaller ones are stored as three full copies.
+# Needs the region's routing policy to have a level and every Piri a path, or
+# sprue refuses every /stripe/add (infra-central's appliance-onboarding.md,
+# "Failure domains").
+stripe_k: 4
+stripe_m: 2
 cors_allowed_origins:
   - "https://staging.fil.one"
   - "https://staging.filone.ai"
