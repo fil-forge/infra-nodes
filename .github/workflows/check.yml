@@ -69,13 +69,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The Go version go.mod names. The build cache is kept between runs,
-      # keyed on go.mod since the module has no dependencies and so no go.sum,
-      # which is what keeps a run from compiling the standard library again.
+      # The Go version go.mod names, and this job's build cache: saved under
+      # the hash of the Go sources, so it holds what the last change built,
+      # and restored from this job's latest when the sources have changed.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ github.job }}-${{ hashFiles('go.mod', 'scripts/host/**/*.go') }}
+          restore-keys: go-build-${{ github.job }}-
 
       # gofmt and go vet, which also type-check the commands, side by side
       # with the tests.
@@ -97,7 +102,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ github.job }}-${{ hashFiles('go.mod', 'scripts/host/**/*.go') }}
+          restore-keys: go-build-${{ github.job }}-
 
       - run: make check-compose
 
@@ -113,6 +123,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ github.job }}-${{ hashFiles('go.mod', 'scripts/host/**/*.go') }}
+          restore-keys: go-build-${{ github.job }}-
 
       - run: make check-import-ca
