@@ -301,15 +301,24 @@ func (n *Node) EnsureAppDatabase(service string) {
 	// By label rather than through ComposePlatform: after a reboot reconcile
 	// runs the apps deploy alone, and the platform's env files on the tmpfs
 	// are gone.
-	container := n.Out("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=filone-platform",
-		"--filter", "label=com.docker.compose.service=postgres")
+	// The password reaches the one docker exec below, as PGPASSWORD, and no
+	// other process.
+	env := n.Env.Clone()
+	password := env.Get("POSTGRES_ADMIN_PASSWORD")
+	env.Unset("POSTGRES_ADMIN_PASSWORD")
+	ps := n.Exec(sys.Cmd{Argv: []string{"docker", "ps", "-q", "--filter", "label=com.docker.compose.project=filone-platform",
+		"--filter", "label=com.docker.compose.service=postgres"}, Env: env.Environ(), Stderr: n.Stderr})
+	if !ps.OK() {
+		n.Exit(ps.Code)
+	}
+	container := ps.Out()
 	if container == "" {
 		n.Die("Postgres is not running; deploy the platform first")
 	}
 	sql := "SELECT 'CREATE DATABASE \"" + database + "\" OWNER \"" + owner + "\"' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '" + database + "')\n\\gexec\n"
 	r := n.Exec(sys.Cmd{
 		Argv:   []string{"docker", "exec", "-i", "-e", "PGPASSWORD", container, "psql", "-h", "127.0.0.1", "-U", "admin", "-d", "admin", "-v", "ON_ERROR_STOP=1", "--quiet"},
-		Env:    n.Env.With("PGPASSWORD=" + n.Getenv("POSTGRES_ADMIN_PASSWORD")),
+		Env:    env.With("PGPASSWORD=" + password),
 		Stdin:  []byte(sql),
 		Stdout: n.Stdout, Stderr: n.Stderr,
 	})
