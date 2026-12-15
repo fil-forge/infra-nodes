@@ -605,7 +605,7 @@ check "nothing for a Piri without one" \
   test -z "$(piri_failure_domain_of piri-3 PIRI_4_FAILURE_DOMAIN=any-region,any-site,piri-4,any-disk)"
 # Each is not four non-empty fields, or still the committed placeholder.
 for path in any-region,any-site,piri-3 any-region,any-site,piri-3,any-disk,extra \
-  any-region,,piri-3,any-disk 'any-region,any site,piri-3,any-disk' any-region,PLACEHOLDER,piri-3,any-disk; do
+  any-region,,piri-3,any-disk 'any-region,any site,piri-3,any-disk'; do
   result=pass
   piri_failure_domain_of piri-3 "PIRI_3_FAILURE_DOMAIN=$path" >/dev/null || result=refuse
   check "$path: refuse" test "$result" = refuse

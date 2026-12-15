@@ -1994,8 +1994,7 @@ new Piri. After steps 1 to 3, on the host:
    `PIRI_PATH`, its failure domain path from `node.env`. Send central every Piri's command, not
    only the new ones: for a Piri already onboarded the run only records its path. Central then runs
    once more with `LEVEL=2`, which sends hilt every path and the level (infra-central's
-   `docs/appliance-onboarding.md`, "Failure domains"). The script refuses a path that still holds
-   `PLACEHOLDER`.
+   `docs/appliance-onboarding.md`, "Failure domains").
 4. `provision-apps.sh` creates each new Piri's database and starts them one after another, each
    once the one before it is healthy, each creating its proof set.
 

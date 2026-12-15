@@ -1229,8 +1229,6 @@ piri_failure_domain() {
   [ -n "${!name:-}" ] || return 0
   [[ "${!name}" =~ ^[^,[:space:]]+(,[^,[:space:]]+){3}$ ]] ||
     die "$name in nodes/$FILONE_NODE/node.env is '${!name}', not region,site,enclosure,disk"
-  [[ "${!name}" != *PLACEHOLDER* ]] ||
-    die "$name in nodes/$FILONE_NODE/node.env still has a PLACEHOLDER; commit the real value"
   printf '%s' "${!name}"
 }
 
