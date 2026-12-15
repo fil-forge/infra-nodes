@@ -18,6 +18,9 @@ type Cmd struct {
 	Env []string
 	// Stdin is the command's input; nil means none.
 	Stdin []byte
+	// Input, when set, is the command's input in place of Stdin: the Host's
+	// own stdin, say, so a child can prompt the operator at the terminal.
+	Input io.Reader
 	// Dir is the working directory; empty means the caller's.
 	Dir string
 	// Timeout kills the command after this long, as timeout(1) does, and the
@@ -82,6 +85,9 @@ func (ExecRunner) Run(c Cmd) Result {
 	cmd.Dir = c.Dir
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
+	}
+	if c.Input != nil {
+		cmd.Stdin = c.Input
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
@@ -328,7 +329,9 @@ func isTerminal(fd uintptr) bool {
 }
 
 // noEcho turns off a terminal's echo, as read -s does, and returns what turns
-// it back on.
+// it back on. A SIGINT, SIGTERM or SIGHUP while it is off turns it back on
+// first, as read -s does, and is then raised again, so it ends the process,
+// or reaches the command's own handler when it has one.
 func noEcho(fd uintptr) func() {
 	var old syscall.Termios
 	if !termios(fd, syscall.TCGETS, &old) {
@@ -336,8 +339,24 @@ func noEcho(fd uintptr) func() {
 	}
 	t := old
 	t.Lflag &^= syscall.ECHO
+	signals := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	termios(fd, syscall.TCSETS, &t)
-	return func() { termios(fd, syscall.TCSETS, &old) }
+	go func() {
+		select {
+		case sig := <-signals:
+			termios(fd, syscall.TCSETS, &old)
+			signal.Stop(signals)
+			_ = syscall.Kill(os.Getpid(), sig.(syscall.Signal))
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(signals)
+		close(done)
+		termios(fd, syscall.TCSETS, &old)
+	}
 }
 
 // StartOpenbao is start_openbao: start the OpenBao container with the seal

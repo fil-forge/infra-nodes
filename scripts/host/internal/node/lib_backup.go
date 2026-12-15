@@ -99,7 +99,7 @@ func (n *Node) S3PutFile(file, objectKey, contentType string) bool {
 	config := fmt.Sprintf("user = \"%s:%s\"\n", t.AccessKeyID, t.SecretAccessKey)
 	r := n.Exec(sys.Cmd{Argv: []string{"curl", "-sS", "--max-time", "300", "--config", "-",
 		"--aws-sigv4", "aws:amz:" + t.AWSRegion + ":s3",
-		"--upload-file", file,
+		"--upload-file", n.Files.Path(file),
 		"--header", "Content-Type: " + contentType,
 		"--header", "Content-MD5: " + md,
 		"--header", "x-amz-content-sha256: " + sha,

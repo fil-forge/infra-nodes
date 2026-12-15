@@ -212,15 +212,13 @@ func asRoot(n *node.Node, step func()) {
 	n.Env.Unset("BAO_TOKEN")
 }
 
-// runProvisionBackups runs provision-backups as the script ran it, a child
-// with an environment of its own, but in this process: it asks the operator
-// for the backup key's wrapping token, and a child process gets no terminal
-// to read it from. Its exit ends this command with the same status, as
-// errexit did.
+// runProvisionBackups runs provision-backups as a child, as the script ran
+// it. It asks the operator for the backup key's wrapping token, so it reads
+// this command's own stdin, the terminal. Its failure ends this command with
+// the same status, as errexit did.
 func runProvisionBackups(h *sys.Host) {
-	child := *h
-	child.Env = h.Env.Clone()
-	if code := sys.Catch(func() { provisionbackups.Main(&child, nil) }); code != 0 {
-		h.Exit(code)
+	r := h.Exec(sys.Cmd{Argv: []string{h.Self, provisionbackups.Name}, Input: h.Stdin, Stdout: h.Stdout, Stderr: h.Stderr})
+	if !r.OK() {
+		h.Exit(r.Code)
 	}
 }

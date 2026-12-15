@@ -61,7 +61,7 @@ func Main(h *sys.Host, args []string) {
 
 	// curl reads the file, so it gets the path on this machine, which
 	// differs from the node's under a test root.
-	putOK := n.S3PutFile(h.Files.Path(bodyFile), objectKey, "text/plain")
+	putOK := n.S3PutFile(bodyFile, objectKey, "text/plain")
 	n.Backup.SecretAccessKey = ""
 
 	if putOK {

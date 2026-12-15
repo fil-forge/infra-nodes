@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/provisionbackups"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/restoreopenbao/baofake"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/node"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
@@ -19,7 +20,7 @@ const grafana = "GRAFANA_LOGS_URL=l\nGRAFANA_LOGS_USER=1\nGRAFANA_METRICS_URL=m\
 // token, an OpenBao that is not initialised, no secrets.
 func newNode(t *testing.T) *baofake.Node {
 	t.Helper()
-	f := baofake.New(t)
+	f := withProvisionBackups(baofake.New(t))
 	f.Files.Remove(node.SealTokenFile)
 	f.Files.Remove(node.BaoTokenFile)
 	f.Files.RemoveAll(baofake.RaftDir)
@@ -51,7 +52,7 @@ func newNode(t *testing.T) *baofake.Node {
 // onboarded.
 func provisioned(t *testing.T) *baofake.Node {
 	t.Helper()
-	f := baofake.New(t)
+	f := withProvisionBackups(baofake.New(t))
 	f.BackupTarget()
 	for _, name := range []string{"piri-0", "piri-1", "ingot"} {
 		f.KV[name] = map[string]string{"did": "did:key:" + name}
@@ -243,4 +244,20 @@ func TestLeavesTheAppsToProvisionApps(t *testing.T) {
 			t.Errorf("provision-platform.sh: leaves the apps' inputs and secrets to provision-apps.sh (it names %s)", s)
 		}
 	}
+}
+
+// withProvisionBackups runs the provision-backups child in-process on the
+// same fakes, reading the operator's answers from the input it was handed, so
+// a test drives both commands through one stdin.
+func withProvisionBackups(f *baofake.Node) *baofake.Node {
+	f.Env.Run.Handle(func(c sys.Cmd) (sys.Result, bool) {
+		if len(c.Argv) != 2 || c.Argv[0] != self || c.Argv[1] != provisionbackups.Name {
+			return sys.Result{}, false
+		}
+		child := *f.Env.Host
+		child.Env = sys.NewEnv(c.Env...)
+		child.Stdin = c.Input
+		return sys.Result{Code: sys.Main(func() { provisionbackups.Main(&child, nil) })}, true
+	})
+	return f
 }

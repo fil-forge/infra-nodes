@@ -58,6 +58,8 @@ type Runner struct {
 
 // Run records c and answers it.
 func (r *Runner) Run(c sys.Cmd) sys.Result {
+	// Input is left to the handler to read, as much as the command would:
+	// a child that prompts reads a line, not the rest of the terminal.
 	r.mu.Lock()
 	r.calls = append(r.calls, Call{Argv: append([]string(nil), c.Argv...), Env: c.Env, Stdin: c.Stdin, Dir: c.Dir, Timeout: c.Timeout})
 	handlers := append([]Handler(nil), r.handlers...)

@@ -142,7 +142,7 @@ func snapshot(n *node.Node, pending, claimed string, hostFile *string, release *
 
 	// curl reads the file, so it gets the path on this machine, which
 	// differs from the node's under a test root.
-	putOK := n.S3PutFile(h.Files.Path(*hostFile), objectKey, "application/octet-stream")
+	putOK := n.S3PutFile(*hostFile, objectKey, "application/octet-stream")
 	n.Backup.SecretAccessKey = ""
 
 	if !putOK {
