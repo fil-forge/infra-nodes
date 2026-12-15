@@ -69,6 +69,10 @@ them.
 - **Membership.** A new machine joins with `raft join -non-voter`, from `join-openbao.sh`, which
   fails unless the Raft configuration lists it as a non-voter. A non-voter never counts towards
   the quorum, so a standby that is down does not take the node's OpenBao with it.
+  `openbao_raft_voters` stays 1 on every machine as long as that holds. In a rehearsal with a
+  Shamir seal, OpenBao 2.7.3's autopilot promoted a non-voter to a voter within half a minute; under
+  staging's transit seal it did not, before or after a restart. The voter-count alert catches it if
+  it ever does.
 
 A pinned certificate has limits:
 
