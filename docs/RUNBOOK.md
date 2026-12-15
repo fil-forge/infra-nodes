@@ -1084,15 +1084,27 @@ On the node:
 scripts/host/onboarding-request.sh
 ```
 
-It prints, for each Piri, its DID (the did:web of its public URL), that URL and the delegation it
-signed with its own key, as one `make onboard-appliance` command per Piri. Send that to whoever runs infra-central: central
-runs the command once per Piri, and records each Piri DID under the region, so hilt offers all of
-them to sprue. The
-Ingot identity is not in it: central derives the same did:web from the stage's domain, so there is
-nothing to mistype. The script prints it anyway, because the node has to be configured with the
-matching string — `INGOT_DID` in `nodes/<node>/node.env`, which `deploy-apps.sh` renders into
-Ingot's `identity.service_id`. Central's delegation is addressed to that DID, and a mismatch shows
-up only when Ingot's first S3 call is refused.
+It prints, for each Piri, a `printf` that writes the delegation the Piri signed with its own key
+to `<service>-proof.txt`, and under it the `make onboard-appliance` command that reads that file,
+with the Piri's DID (the did:web of its public URL) and that URL. Send that to whoever runs
+infra-central, who pastes the blocks into a shell in the infra-central checkout: no file is copied
+or named by hand, and `printf %s` leaves each file without a trailing newline. Paste one block at
+a time, without the blank line under it. Each `make` shows what it will write and asks for
+`onboard`, and a shell that does not bracket pastes would take that blank line, or the next block,
+as the answer. Central runs each Piri's block once, and records each Piri DID under the region, so
+hilt offers all of them to sprue.
+
+The delegation is the Piri authorising sprue to call it, and central hands it to sprue when it
+registers the Piri. It is public: it is addressed to sprue and useless without sprue's own key, so
+the printed commands are no secret. It runs the other way from `ingot-proof.txt`, which central
+returns, below. The script refuses to print a delegation that holds a single quote or a newline,
+since it goes inside single quotes.
+
+The Ingot identity is not in the request: central derives the same did:web from the stage's
+domain, so there is nothing to mistype. The script prints it anyway, because the node has to be
+configured with the matching string — `INGOT_DID` in `nodes/<node>/node.env`, which
+`deploy-apps.sh` renders into Ingot's `identity.service_id`. Central's delegation is addressed to
+that DID, and a mismatch shows up only when Ingot's first S3 call is refused.
 
 While central works on that, check each Piri's owner wallet. Every Piri has its own, because the
 provider registry allows one provider per address. A new Piri's wallet is empty: a Piri registers
@@ -1982,9 +1994,9 @@ Two steps differ on prod:
    scripts/host/onboarding-request.sh
    ```
 
-5. Send central the one `make onboard-appliance` command for `piri-<n>`, and fund its owner wallet
-   as in [step 6](#6-onboarding-then-the-apps). Central adds it to the region's storage nodes and
-   returns the same Ingot delegation as before, so there is nothing to store.
+5. Send central the one `printf` and `make onboard-appliance` block for `piri-<n>`, and fund its
+   owner wallet as in [step 6](#6-onboarding-then-the-apps). Central adds it to the region's
+   storage nodes and returns the same Ingot delegation as before, so there is nothing to store.
 6. Deploy. Load the new site block with the node's Caddy command from the table, then run
    `provision-apps.sh`, the only way a Piri's first start may create its proof set. It skips the
    secrets OpenBao already holds and allows only `piri-<n>` to create a proof set, since the others
@@ -2023,7 +2035,7 @@ bring the apps back:
 ```sh
 scripts/host/keygen.sh
 scripts/host/onboarding-request.sh
-# central runs the make onboard-appliance commands it prints
+# central pastes the blocks the script prints
 scripts/host/provision-apps.sh
 systemctl enable --now filone-reconcile.timer
 ```
@@ -2289,10 +2301,10 @@ staging is going down, and hold these until step 7 passes:
    the Piri wallets with `sudo scripts/host/piri-wallets.sh`. `keygen.sh` keeps them, so they are
    usually still funded; fund only those it marks ⚠️ or 🆕, as
    [Onboarding, then the apps](#6-onboarding-then-the-apps) describes. Have central run the
-   `make onboard-appliance` command that `sudo scripts/host/onboarding-request.sh` prints for each
-   Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store. Rerun
-   `provision-apps.sh` once every Piri is healthy, for its acceptance checks. Then reset FilOne's
-   tenants for `eu-central-3` and run `make smoke STAGE=staging` at central.
+   `printf` and `make onboard-appliance` block that `sudo scripts/host/onboarding-request.sh` prints
+   for each Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store.
+   Rerun `provision-apps.sh` once every Piri is healthy, for its acceptance checks. Then reset
+   FilOne's tenants for `eu-central-3` and run `make smoke STAGE=staging` at central.
 
 7. Turn reconcile back on, and test the node. The last two commands run from your machine:
 
