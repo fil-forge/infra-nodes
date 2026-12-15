@@ -142,30 +142,29 @@ func TestDecodeFails(t *testing.T) {
 	f.Check(f.Exists(pending), "marks OpenBao written")
 }
 
-func TestJQ(t *testing.T) {
+func TestBaoAnswer(t *testing.T) {
 	t.Parallel()
 	e := systest.New(t)
 	for _, c := range []struct {
 		in, field string
-		orEmpty   bool
-		out       string
+		want      any
 		code      int
 	}{
-		{`{"started": false}`, "started", false, "false", 0},
-		{`{"started": "false"}`, "started", false, "false", 0},
-		{`{}`, "started", false, "null", 0},
-		{``, "started", false, "", 0},
-		{`null`, "started", false, "null", 0},
-		{`{"a":1} {"started": true}`, "started", false, "null\ntrue", 0},
-		{`[1]`, "started", false, "", 5},
-		{`nope`, "started", false, "", 2},
-		{`{"encoded_token": null}`, "encoded_token", true, "", 0},
-		{`{"encoded_token": "x"}`, "encoded_token", true, "x", 0},
-		{`{"n": 1.50}`, "n", false, "1.50", 0},
+		{`{"started": false}`, "started", false, 0},
+		{`{"started": "false"}`, "started", "false", 0},
+		{`{}`, "started", nil, 0},
+		{``, "started", nil, 0},
+		{`null`, "started", nil, 0},
+		{`{"a":1} {"started": true}`, "started", nil, 2},
+		{`[1]`, "started", nil, 5},
+		{`nope`, "started", nil, 2},
+		{`{"encoded_token": null}`, "encoded_token", nil, 0},
+		{`{"encoded_token": "x"}`, "encoded_token", "x", 0},
+		{`{"n": 1.50}`, "n", 1.5, 0},
 	} {
-		out, code := jqRaw(e.Host, c.in, c.field, c.orEmpty)
-		if out != c.out || code != c.code {
-			t.Errorf("jq .%s on %q: got %q %d, want %q %d", c.field, c.in, out, code, c.out, c.code)
+		answer, code := baoAnswer(e.Host, []byte(c.in))
+		if got := answer[c.field]; got != c.want || code != c.code {
+			t.Errorf(".%s of %q: got %v %d, want %v %d", c.field, c.in, got, code, c.want, c.code)
 		}
 	}
 }

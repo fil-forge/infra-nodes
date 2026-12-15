@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -86,19 +91,21 @@ func (n *Node) StoppedServices(project string, services ...string) (string, bool
 	}
 	states := sys.TrimNewlines(string(ps.Stdout))
 
-	doc, err := libPyDecodeJSON(append(r.Stdout, '\n'))
-	if err != nil {
-		n.Warn("json.decoder.JSONDecodeError: %v", err)
+	var config composeConfig
+	if err := json.Unmarshal(r.Stdout, &config); err != nil {
+		n.Warn("could not read the compose definition as JSON: %v", err)
 		return "", false
 	}
-	defined, ok := libJsonObject(doc)["services"].(map[string]any)
-	if !ok {
-		n.Warn("KeyError: 'services'")
+	if config.Services == nil {
+		n.Warn("the compose definition has no services")
 		return "", false
 	}
 	up := func(s string) bool { return s == "running" || s == "restarting" }
 	seen := map[string]string{}
-	for _, line := range libPySplitlines(states) {
+	for _, line := range strings.Split(states, "\n") {
+		if line == "" {
+			continue
+		}
 		name, state, _ := strings.Cut(line, " ")
 		if prev, ok := seen[name]; !ok || !up(prev) {
 			seen[name] = state
@@ -106,17 +113,16 @@ func (n *Node) StoppedServices(project string, services ...string) (string, bool
 	}
 	wanted := services
 	if len(wanted) == 0 {
-		wanted = libSortedKeys(defined)
+		wanted = slices.Sorted(maps.Keys(config.Services))
 	}
 	var out []string
 	for _, name := range wanted {
-		svc, ok := defined[name]
+		svc, ok := config.Services[name]
 		if !ok {
-			n.Warn("KeyError: %s", libPyRepr(name))
+			n.Warn("the compose definition has no service %q", name)
 			return strings.Join(out, "\n"), false
 		}
-		restart, has := libJsonObject(svc)["restart"]
-		if !has || restart == "no" {
+		if svc.Restart == "" || svc.Restart == "no" {
 			continue
 		}
 		state, ok := seen[name]
@@ -164,8 +170,7 @@ func (n *Node) Mark(flag *bool, changed bool) {
 // With scope "definition", the bind-mounted files are left out, so the hash
 // changes only when the service definition itself does.
 //
-// The hash is the one lib.sh's Python program printed, byte for byte: the
-// SHA-256 of json.dumps({"config": ..., "mounted": ...}, sort_keys=True).
+// The hash is the SHA-256 of {"config": ..., "mounted": ...} as JSON.
 // A failure stops the run, as `x="$(compose_config_hash ...)"` does under
 // set -e.
 func (n *Node) ComposeConfigHash(compose ComposeFunc, service, scope string) string {
@@ -186,14 +191,14 @@ func (n *Node) ComposeConfigHashOK(compose ComposeFunc, service, scope string) (
 
 func (n *Node) libComposeConfigHash(compose ComposeFunc, service, scope string) (string, int) {
 	r := n.Exec(sys.Cmd{Argv: compose("config", "--format", "json"), Stderr: n.Stderr})
-	doc, err := libPyDecodeJSON(r.Stdout)
+	doc, err := decodeComposeDocument(r.Stdout)
 	if err != nil {
-		n.Warn("json.decoder.JSONDecodeError: %v", err)
+		n.Warn("%v", err)
 		return "", 1
 	}
-	h, msg := libComposeHash(n.Files, n.NodeDir, doc, service, scope)
-	if msg != "" {
-		n.Warn("%s", msg)
+	h, err := libComposeHash(n.Files, n.NodeDir, doc, service, scope)
+	if err != nil {
+		n.Warn("%v", err)
 		return "", 1
 	}
 	if !r.OK() {
@@ -203,28 +208,45 @@ func (n *Node) libComposeConfigHash(compose ComposeFunc, service, scope string) 
 	return h, 0
 }
 
-// libComposeHash is compose_config_hash's Python program on a decoded
-// definition. A non-empty second value is the error it died with.
-func libComposeHash(files *sys.Files, nodeDir string, doc any, service, scope string) (string, string) {
-	document, ok := doc.(map[string]any)
-	if !ok {
-		return "", "AttributeError: the compose definition is not an object"
+// decodeComposeDocument decodes the whole of compose config's JSON, numbers
+// kept as written so that the hash sees exactly what compose printed.
+func decodeComposeDocument(data []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var doc map[string]any
+	err := dec.Decode(&doc)
+	if err == nil {
+		if _, next := dec.Token(); next != io.EOF {
+			err = errors.New("more data follows the JSON document")
+		}
 	}
+	if err != nil {
+		return nil, fmt.Errorf("could not read the compose definition as JSON: %v", err)
+	}
+	if doc == nil {
+		return nil, errors.New("the compose definition is not a JSON object")
+	}
+	return doc, nil
+}
+
+// libComposeHash is the hash of a decoded definition, as ComposeConfigHash
+// describes it.
+func libComposeHash(files *sys.Files, nodeDir string, document map[string]any, service, scope string) (string, error) {
 	var services map[string]any
 	var config any
 	if service != "" {
 		all, ok := document["services"].(map[string]any)
 		if !ok {
-			return "", "KeyError: 'services'"
+			return "", errors.New("the compose definition has no services")
 		}
 		svc, ok := all[service]
 		if !ok {
-			return "", "KeyError: " + libPyRepr(service)
+			return "", fmt.Errorf("the compose definition has no service %q", service)
 		}
 		services = map[string]any{service: svc}
-		ref, msg := libComposeReferenced(document, libJsonObject(svc))
-		if msg != "" {
-			return "", msg
+		ref, err := libComposeReferenced(document, libJsonObject(svc))
+		if err != nil {
+			return "", err
 		}
 		config = map[string]any{"service": svc, "referenced": ref}
 	} else {
@@ -233,9 +255,9 @@ func libComposeHash(files *sys.Files, nodeDir string, doc any, service, scope st
 	}
 
 	root := libRealPath(files.Path(nodeDir)) + "/"
-	mounted := map[string]any{}
+	mounted := map[string]string{}
 	if scope != "definition" {
-		for _, name := range libSortedKeys(services) {
+		for _, name := range slices.Sorted(maps.Keys(services)) {
 			vols, _ := libJsonObject(services[name])["volumes"].([]any)
 			for _, v := range vols {
 				vol, ok := v.(map[string]any)
@@ -263,7 +285,7 @@ func libComposeHash(files *sys.Files, nodeDir string, doc any, service, scope st
 					}
 					data, err := files.Read(p)
 					if err != nil {
-						return "", "PermissionError: " + err.Error()
+						return "", fmt.Errorf("could not read a bind-mounted file: %v", err)
 					}
 					sum := sha256.Sum256(data)
 					mounted[files.Unroot(p)] = hex.EncodeToString(sum[:])
@@ -271,28 +293,33 @@ func libComposeHash(files *sys.Files, nodeDir string, doc any, service, scope st
 			}
 		}
 	}
-	payload := map[string]any{"config": config, "mounted": mounted}
-	sum := sha256.Sum256([]byte(libPyDumpsSorted(payload)))
-	return hex.EncodeToString(sum[:]), ""
+	// Encoded by Go's encoding/json, so the hash differs from the bash version's.
+	payload, err := json.Marshal(map[string]any{"config": config, "mounted": mounted})
+	if err != nil {
+		return "", fmt.Errorf("could not encode the compose definition: %v", err)
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
 }
 
-// libComposeReferenced is the program's referenced(service): the top-level
-// networks, volumes, secrets and configs a service names.
-func libComposeReferenced(document, service map[string]any) (map[string]any, string) {
+// libComposeReferenced is the top-level networks, volumes, secrets and
+// configs a service names, each with its definition, or null for one the
+// definition does not hold.
+func libComposeReferenced(document, service map[string]any) (map[string]any, error) {
 	var networks []string
 	switch x := service["networks"].(type) {
 	case map[string]any:
-		networks = libSortedKeys(x)
+		networks = slices.Sorted(maps.Keys(x))
 	case []any:
 		for _, e := range x {
 			s, ok := e.(string)
 			if !ok {
-				return nil, "TypeError: unhashable type"
+				return nil, errors.New("the compose definition names a network that is not a string")
 			}
 			networks = append(networks, s)
 		}
 	}
-	sources := func(key string, onlyVolumes bool) ([]string, string) {
+	sources := func(key string, onlyVolumes bool) ([]string, error) {
 		var out []string
 		list, _ := service[key].([]any)
 		for _, e := range list {
@@ -302,21 +329,21 @@ func libComposeReferenced(document, service map[string]any) (map[string]any, str
 			}
 			src, ok := m["source"]
 			if !ok {
-				return nil, "KeyError: 'source'"
+				return nil, fmt.Errorf("the compose definition has one of a service's %s with no source", key)
 			}
 			s, ok := src.(string)
 			if !ok {
-				return nil, "TypeError: unhashable type"
+				return nil, fmt.Errorf("the compose definition has one of a service's %s with a source that is not a string", key)
 			}
 			out = append(out, s)
 		}
-		return out, ""
+		return out, nil
 	}
 	kinds := map[string][]string{"networks": networks}
 	for _, k := range []string{"volumes", "secrets", "configs"} {
-		names, msg := sources(k, k == "volumes")
-		if msg != "" {
-			return nil, msg
+		names, err := sources(k, k == "volumes")
+		if err != nil {
+			return nil, err
 		}
 		kinds[k] = names
 	}
@@ -332,11 +359,11 @@ func libComposeReferenced(document, service map[string]any) (map[string]any, str
 		}
 		out[kind] = m
 	}
-	return out, ""
+	return out, nil
 }
 
-// libRealPath is os.path.realpath: symlinks resolved, and the path left as it
-// is, made absolute, when it cannot be.
+// libRealPath is p made absolute with its symlinks resolved, or only made
+// absolute when they cannot be.
 func libRealPath(p string) string {
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -348,9 +375,8 @@ func libRealPath(p string) string {
 	return filepath.Clean(abs)
 }
 
-// libWalkFiles is os.walk's file names under dir, joined to their directory:
-// every entry that is not a directory, a symlink to one counting as one, and
-// the walk going into real directories only.
+// libWalkFiles is every entry under dir that is not a directory, a symlink to
+// one counting as one, going down into real directories only.
 func libWalkFiles(files *sys.Files, dir string) []string {
 	var out []string
 	names, _ := files.ReadDir(dir)
@@ -366,6 +392,43 @@ func libWalkFiles(files *sys.Files, dir string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// composeConfig is what this package reads of `docker compose config
+// --format json`.
+type composeConfig struct {
+	Services map[string]composeService `json:"services"`
+}
+
+type composeService struct {
+	Image   string          `json:"image"`
+	Restart string          `json:"restart"`
+	Volumes []composeVolume `json:"volumes"`
+}
+
+// composeVolume is one of a service's volumes. compose config writes each in
+// its long form, an object; an entry in any other form decodes with Long
+// false and nothing else set.
+type composeVolume struct {
+	Long   bool    `json:"-"`
+	Type   string  `json:"type"`
+	Source *string `json:"source"`
+	Target string  `json:"target"`
+}
+
+func (v *composeVolume) UnmarshalJSON(data []byte) error {
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		*v = composeVolume{}
+		return nil
+	}
+	type long composeVolume // without this method
+	var l long
+	if err := json.Unmarshal(data, &l); err != nil {
+		return err
+	}
+	*v = composeVolume(l)
+	v.Long = true
+	return nil
 }
 
 // ConfigChanged is config_changed: compare a hash against the one the last
@@ -418,14 +481,15 @@ func (n *Node) ImageDiffers(compose ComposeFunc, service string) bool {
 
 	image := ""
 	r := n.Exec(sys.Cmd{Argv: compose("config", "--format", "json"), Stderr: n.Stderr})
-	if doc, err := libPyDecodeJSON(r.Stdout); err != nil {
-		n.Warn("json.decoder.JSONDecodeError: %v", err)
-	} else if svc, ok := libJsonObject(libJsonObject(doc)["services"])[service]; !ok {
-		n.Warn("KeyError: %s", libPyRepr(service))
-	} else if img, ok := libJsonObject(svc)["image"]; !ok {
-		n.Warn("KeyError: 'image'")
+	var config composeConfig
+	if err := json.Unmarshal(r.Stdout, &config); err != nil {
+		n.Warn("could not read the compose definition as JSON: %v", err)
+	} else if svc, ok := config.Services[service]; !ok {
+		n.Warn("the compose definition has no service %q", service)
+	} else if svc.Image == "" {
+		n.Warn("the compose definition names no image for %s", service)
 	} else {
-		image = libPyStr(img)
+		image = svc.Image
 	}
 	running := libOrEcho(n.Cmd("docker", "inspect", "-f", "{{.Image}}", container), "none")
 	desired := libOrEcho(n.Cmd("docker", "image", "inspect", "-f", "{{.Id}}", image), "unknown")

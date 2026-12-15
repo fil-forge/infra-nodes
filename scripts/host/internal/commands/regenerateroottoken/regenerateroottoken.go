@@ -6,11 +6,10 @@ package regenerateroottoken
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -75,8 +74,8 @@ func Main(h *sys.Host, args []string) {
      token minted before its policy allowed root generation is refused; only
      provision-host-token.sh, which takes a root token, grants it.`)
 	}
-	started, _ := jqRaw(h, sys.TrimNewlines(string(r.Stdout)), "started", false)
-	if started != "false" {
+	status, _ := baoAnswer(h, r.Stdout)
+	if status["started"] != false {
 		n.Die(`a root generation attempt is already in
      progress, and this script did not start it. Do not give it the recovery key.
      Find out who started it before cancelling it with
@@ -104,10 +103,11 @@ func Main(h *sys.Host, args []string) {
 	defer stop()
 
 	r = gen(nil, nil, "-init", "-otp="+otp, "-format=json")
-	nonce, jqCode := jqRaw(h, string(r.Stdout), "nonce", false)
-	if code := pipeStatus(r.Code, jqCode); code != 0 {
+	attempt, code := baoAnswer(h, r.Stdout)
+	if code := pipeStatus(r.Code, code); code != 0 {
 		h.Exit(code)
 	}
+	nonce, _ := attempt["nonce"].(string)
 	if nonce == "" {
 		n.Die("OpenBao started no attempt")
 	}
@@ -126,10 +126,11 @@ func Main(h *sys.Host, args []string) {
 	// process.
 	r = gen([]byte(recoveryKey), nil, "-nonce="+nonce, "-format=json", "-")
 	recoveryKey = ""
-	encoded, jqCode := jqRaw(h, string(r.Stdout), "encoded_token", true)
-	if code := pipeStatus(r.Code, jqCode); code != 0 {
+	progress, code := baoAnswer(h, r.Stdout)
+	if code := pipeStatus(r.Code, code); code != 0 {
 		h.Exit(code)
 	}
+	encoded, _ := progress["encoded_token"].(string)
 	if encoded == "" {
 		n.Die("OpenBao returned no token; check that the key is this node's recovery key")
 	}
@@ -151,8 +152,8 @@ func Main(h *sys.Host, args []string) {
 	n.RequestOpenbaoSnapshot()
 }
 
-// pipeStatus is a two-command pipeline's status under pipefail: the last
-// command's that failed.
+// pipeStatus is the status of a bao call and the read of its answer: the
+// read's when it failed, else the call's.
 func pipeStatus(first, last int) int {
 	if last != 0 {
 		return last
@@ -160,71 +161,25 @@ func pipeStatus(first, last int) int {
 	return first
 }
 
-// jqRaw is `jq -r .<field>`, or with orEmpty `jq -r '.<field> // empty'`, on
-// input: each JSON value's field on a line of its own, and jq's status: 0, 2
-// when the input is not JSON, 5 when a value cannot be indexed. Errors go to
-// stderr as jq writes them.
-func jqRaw(h *sys.Host, input, field string, orEmpty bool) (string, int) {
-	dec := json.NewDecoder(strings.NewReader(input))
-	dec.UseNumber()
-	var out []string
-	for {
-		var v any
-		err := dec.Decode(&v)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			fmt.Fprintf(h.Stderr, "jq: error (at <stdin>:%d): Cannot parse the input as JSON: %v\n", strings.Count(input, "\n"), err)
-			return sys.TrimNewlines(strings.Join(out, "\n")), 2
-		}
-		var x any
-		switch obj := v.(type) {
-		case map[string]any:
-			x = obj[field]
-		case nil:
-		default:
-			fmt.Fprintf(h.Stderr, "jq: error (at <stdin>:%d): Cannot index %s with \"%s\"\n", strings.Count(input, "\n"), jqType(v), field)
-			return sys.TrimNewlines(strings.Join(out, "\n")), 5
-		}
-		if orEmpty && (x == nil || x == false) {
-			continue
-		}
-		out = append(out, jqString(x))
+// baoAnswer decodes the JSON object bao printed. Empty output is an object
+// with no fields. On anything else it says why on stderr and returns the
+// status the run exits with: 2 for output that is not JSON, 5 for JSON that
+// is not an object.
+func baoAnswer(h *sys.Host, out []byte) (map[string]any, int) {
+	var answer map[string]any
+	if len(bytes.TrimSpace(out)) == 0 {
+		return answer, 0
 	}
-	return sys.TrimNewlines(strings.Join(out, "\n")), 0
-}
-
-func jqType(v any) string {
-	switch v.(type) {
-	case string:
-		return "string"
-	case bool:
-		return "boolean"
-	case json.Number:
-		return "number"
-	case []any:
-		return "array"
+	if err := json.Unmarshal(out, &answer); err != nil {
+		var notObject *json.UnmarshalTypeError
+		if errors.As(err, &notObject) {
+			h.Warn("OpenBao's answer is not a JSON object")
+			return nil, 5
+		}
+		h.Warn("OpenBao's answer is not JSON: %v", err)
+		return nil, 2
 	}
-	return "object"
-}
-
-// jqString is a value as jq -r prints it: a string raw, anything else as
-// compact JSON.
-func jqString(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return "null"
-	case string:
-		return x
-	case json.Number:
-		return x.String()
-	}
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	enc.Encode(v)
-	return strings.TrimSuffix(b.String(), "\n")
+	return answer, 0
 }
 
 // onSignal is `trap 'exit 130' INT TERM HUP` with the EXIT trap's cleanup:

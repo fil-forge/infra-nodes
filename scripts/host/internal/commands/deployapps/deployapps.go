@@ -393,28 +393,27 @@ func mustGet(n *node.Node, name string) string {
 	return v
 }
 
-// unpinnedImages is deploy-apps.sh's Python program over
-// `compose_apps config --format json`: one line, indented seven spaces, per
+// unpinnedImages reads `compose_apps config --format json`: one line, indented seven spaces, per
 // core service whose image is not pinned by digest. A definition it cannot
-// read stops the run, as the failed pipeline did under set -e.
+// read stops the run.
 func unpinnedImages(n *node.Node, services []string) string {
 	r := n.Exec(sys.Cmd{Argv: n.ComposeApps("config", "--format", "json"), Stderr: n.Stderr})
 	var doc struct {
 		Services map[string]json.RawMessage `json:"services"`
 	}
 	if err := json.Unmarshal(r.Stdout, &doc); err != nil {
-		n.Warn("json.decoder.JSONDecodeError: %v", err)
+		n.Warn("could not read the compose definition as JSON: %v", err)
 		n.Exit(1)
 	}
 	if doc.Services == nil {
-		n.Warn("KeyError: 'services'")
+		n.Warn("the compose definition has no services")
 		n.Exit(1)
 	}
 	var lines []string
 	for _, name := range services {
 		raw, ok := doc.Services[name]
 		if !ok {
-			n.Warn("KeyError: '%s'", name)
+			n.Warn("the compose definition has no service %q", name)
 			n.Exit(1)
 		}
 		var svc struct {
@@ -430,7 +429,7 @@ func unpinnedImages(n *node.Node, services []string) string {
 		}
 	}
 	if !r.OK() {
-		// pipefail: docker's status, once Python has done.
+		// docker's status, once the definition has been read.
 		n.Exit(r.Code)
 	}
 	return strings.Join(lines, "\n")

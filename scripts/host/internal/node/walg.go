@@ -17,6 +17,7 @@ package node
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math/rand"
 	"regexp"
@@ -256,36 +257,27 @@ func (n *Node) LoadWalgPgpKey() (string, bool) {
 	return key, true
 }
 
-// pgpKeyOf is the Python load_walg_pgp_key ran on `bao kv get -format=json`:
-// data.data.pgp_public_key, or empty when it is absent. The value is the
-// variable $(...) assigned, trailing newlines stripped.
+// pgpKeyOf is data.data.pgp_public_key of `bao kv get -format=json`, without
+// trailing newlines, or empty when the field is absent. A value that is not a
+// string comes back as its JSON text, which no PGP key check accepts.
 func pgpKeyOf(doc string) (string, bool) {
-	v, ok := pyLoad([]byte(doc))
-	if !ok {
+	var secret struct {
+		Data *struct {
+			Data map[string]json.RawMessage `json:"data"`
+		} `json:"data"`
+	}
+	if json.Unmarshal([]byte(doc), &secret) != nil || secret.Data == nil || secret.Data.Data == nil {
 		return "", false
 	}
-	for _, k := range []string{"data", "data"} {
-		obj, isObj := v.(map[string]any)
-		if !isObj {
-			return "", false
-		}
-		if v, ok = obj[k]; !ok {
-			return "", false
-		}
-	}
-	obj, isObj := v.(map[string]any)
-	if !isObj {
-		return "", false
-	}
-	field, has := obj["pgp_public_key"]
+	raw, has := secret.Data.Data["pgp_public_key"]
 	if !has {
 		return "", true
 	}
-	s, ok := pyStr(field)
-	if !ok {
-		return "", false
+	var key string
+	if json.Unmarshal(raw, &key) != nil {
+		return string(raw), true
 	}
-	return sys.TrimNewlines(s), true
+	return sys.TrimNewlines(key), true
 }
 
 // WalgArchiveName is walg_archive_name: the archive a cluster's WAL and base
@@ -310,19 +302,13 @@ func (n *Node) WalgConfigArchive(sysid string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	v, ok := pyLoad(data)
-	if !ok {
+	var config struct {
+		Prefix *string `json:"WALG_S3_PREFIX"`
+	}
+	if json.Unmarshal(data, &config) != nil || config.Prefix == nil {
 		return "", false
 	}
-	obj, isObj := v.(map[string]any)
-	if !isObj {
-		return "", false
-	}
-	prefix, isString := obj["WALG_S3_PREFIX"].(string)
-	if !isString {
-		return "", false
-	}
-	prefix = strings.TrimRight(prefix, "/")
+	prefix := strings.TrimRight(*config.Prefix, "/")
 	i := strings.LastIndex(prefix, "/")
 	if i < 0 {
 		return "", false
@@ -330,16 +316,14 @@ func (n *Node) WalgConfigArchive(sysid string) (string, bool) {
 	return sys.TrimNewlines(prefix[i+1:]), true
 }
 
-// RenderWalgConfig is the Python write_walg_config ran: WAL-G's config as
-// JSON, from the backup target and the archive, without the trailing newline
-// the command substitution stripped. The values arrive as the lines Python
-// read from stdin, so a value with a newline in it shifts the ones after it
-// as it did there.
+// RenderWalgConfig is WAL-G's config as JSON, from the backup target and the
+// archive, without a trailing newline. The values are passed as lines, so a
+// value with a newline in it shifts the ones after it.
 func RenderWalgConfig(t BackupTarget, archive, pgpKey string) string {
 	input := strings.Join([]string{t.Bucket, t.KeyPrefix, archive, t.AWSRegion, t.AccessKeyID, t.SecretAccessKey, pgpKey}, "\n") + "\n"
 	lines := strings.Split(input, "\n")
 	bucket, prefix, archive, region, keyID, secret := lines[0], lines[1], lines[2], lines[3], lines[4], lines[5]
-	key := pyStrip(strings.Join(lines[6:], "\n"))
+	key := strings.TrimFunc(strings.Join(lines[6:], "\n"), isSpace)
 	config := map[string]string{
 		"WALG_S3_PREFIX":        "s3://" + bucket + "/" + prefix + "postgres/" + archive,
 		"AWS_REGION":            region,
@@ -360,11 +344,12 @@ func RenderWalgConfig(t BackupTarget, archive, pgpKey string) string {
 	if key != "" {
 		config["WALG_PGP_KEY"] = key + "\n"
 	}
-	keys := make([]string, 0, len(config))
-	for k := range config {
-		keys = append(keys, k)
-	}
-	return pyDumpObject(keys, config, true)
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(config) // a map of strings always encodes
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // WriteWalgConfig is write_walg_config: render WAL-G's config from

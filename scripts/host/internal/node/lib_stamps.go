@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"encoding/json"
 	"io/fs"
 	"regexp"
 	"strconv"
@@ -213,52 +214,44 @@ func (n *Node) PostgresWALUnreported(reason string) {
 // a mismatch instead of as agreement with itself.
 //
 // Public and unauthenticated, and it carries nothing else: a commit SHA from
-// a public repository and digests of public images. The document is the one
-// lib.sh's jq printed, byte for byte.
+// a public repository and digests of public images.
 func (n *Node) PublishNodeStatus() {
 	// Everything StampDeploySuccess has recorded, rather than a list here
 	// that would go stale the next time a project or a pass is added.
-	var projects []string // "name": {...}, in order
-	seen := map[string]int{}
+	type project struct {
+		Revision  string `json:"revision"`
+		StampedAt *int64 `json:"stamped_at"`
+	}
+	var projects orderedObject
 	for _, file := range n.libVisible(n.RevisionsDir + "/*") {
 		if !n.Files.IsFile(file) {
 			continue
 		}
-		project := libShellBasename(file)
+		name := libShellBasename(file)
 		revision, _ := n.Files.ReadString(file)
 		if revision == "" {
 			continue
 		}
-		stampedAt := "null"
-		if stamp := n.StateDir + "/deploys/" + project; n.Files.IsFile(stamp) {
+		p := project{Revision: revision}
+		if stamp := n.StateDir + "/deploys/" + name; n.Files.IsFile(stamp) {
 			s, _ := n.Files.ReadString(stamp)
 			if s != "" {
-				num, ok := libJQNumber(s)
-				if !ok {
-					n.Warn("jq: error (at <unknown>): Cannot parse '%s' as JSON", s)
+				seconds, err := strconv.ParseInt(s, 10, 64)
+				if err != nil || strings.Trim(s, "0123456789") != "" {
+					n.Warn("the deploy stamp %s holds %q, not a Unix time", stamp, s)
 					n.Exit(5)
 				}
-				stampedAt = num
+				p.StampedAt = &seconds
 			}
 		}
-		entry := "    " + libJqString(project) + ": {\n" +
-			"      \"revision\": " + libJqString(revision) + ",\n" +
-			"      \"stamped_at\": " + stampedAt + "\n" +
-			"    }"
-		if i, ok := seen[project]; ok {
-			projects[i] = entry
-		} else {
-			seen[project] = len(projects)
-			projects = append(projects, entry)
-		}
+		projects.set(name, p)
 	}
 
 	// Absent rather than fatal when a container is not there. A platform
 	// deploy stamps too, and platform is provisioned before apps exist. Each
 	// Piri is listed under its own service name, so a Piri left on an old
 	// image shows up as one mismatch rather than hiding behind the others.
-	var images []string
-	seenImage := map[string]int{}
+	var images orderedObject
 	piris := strings.ReplaceAll(strings.Join(n.PiriContainers(), "\n"), "filone-", "")
 	for _, service := range append(sys.Fields(piris), "ingot") {
 		// Two hops: the container carries an image ID, the image carries the
@@ -269,46 +262,65 @@ func (n *Node) PublishNodeStatus() {
 		if imageID != "" {
 			digest = n.Cmd("docker", "image", "inspect", "--format", "{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}", imageID).Out()
 		}
-		value := "null"
+		var value *string
 		if digest != "" {
-			value = libJqString(digest)
+			value = &digest
 		}
-		entry := "    " + libJqString(service) + ": " + value
-		if i, ok := seenImage[service]; ok {
-			images[i] = entry
-		} else {
-			seenImage[service] = len(images)
-			images = append(images, entry)
-		}
+		images.set(service, value)
 	}
 
-	object := func(entries []string, indent string) string {
-		if len(entries) == 0 {
-			return "{}"
-		}
-		return "{\n" + strings.Join(entries, ",\n") + "\n" + indent + "}"
+	status := struct {
+		Node        string        `json:"node"`
+		Stage       string        `json:"stage"`
+		PublishedAt string        `json:"published_at"`
+		Projects    orderedObject `json:"projects"`
+		Images      orderedObject `json:"images"`
+	}{n.Name, n.Getenv("STAGE"), n.Now().UTC().Format("2006-01-02T15:04:05Z"), projects, images}
+	var doc bytes.Buffer
+	enc := json.NewEncoder(&doc)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(status); err != nil {
+		n.Warn("could not encode the node status: %v", err)
+		n.Exit(1)
 	}
-	doc := "{\n" +
-		"  \"node\": " + libJqString(n.Name) + ",\n" +
-		"  \"stage\": " + libJqString(n.Getenv("STAGE")) + ",\n" +
-		"  \"published_at\": " + libJqString(n.Now().UTC().Format("2006-01-02T15:04:05Z")) + ",\n" +
-		"  \"projects\": " + object(projects, "  ") + ",\n" +
-		"  \"images\": " + object(images, "  ") + "\n" +
-		"}\n"
 	// Written aside and moved, as deploy.prom is: Caddy serves this file to
 	// the public and must never see a half-written one.
-	n.libWriteOrExit(n.StateDir+"/filone-node-status.json", []byte(doc), 0o644)
+	n.libWriteOrExit(n.StateDir+"/filone-node-status.json", doc.Bytes(), 0o644)
 }
 
-// libJQNumber is `tonumber` on a deploy stamp, as jq prints the number: a
-// whole number of seconds prints as itself, without leading zeros.
-func libJQNumber(s string) (string, bool) {
-	if s == "" || strings.Trim(s, "0123456789") != "" || len(s) > 17 {
-		return "", false
+// orderedObject is a JSON object that keeps its members in the order they
+// were set, a name set again keeping its first place.
+type orderedObject struct {
+	names  []string
+	values map[string]any
+}
+
+func (o *orderedObject) set(name string, value any) {
+	if o.values == nil {
+		o.values = map[string]any{}
 	}
-	v, err := strconv.ParseInt(s, 10, 64)
-	if err != nil {
-		return "", false
+	if _, seen := o.values[name]; !seen {
+		o.names = append(o.names, name)
 	}
-	return strconv.FormatInt(v, 10), true
+	o.values[name] = value
+}
+
+func (o orderedObject) MarshalJSON() ([]byte, error) {
+	b := []byte{'{'}
+	for i, name := range o.names {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		k, err := json.Marshal(name)
+		if err != nil {
+			return nil, err
+		}
+		v, err := json.Marshal(o.values[name])
+		if err != nil {
+			return nil, err
+		}
+		b = append(append(append(b, k...), ':'), v...)
+	}
+	return append(b, '}'), nil
 }

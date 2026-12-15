@@ -1,7 +1,10 @@
 package node
 
 import (
+	"encoding/json"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,25 +179,23 @@ func (n *Node) PiriDataDir(service string) string {
 	return dir
 }
 
-// dataDirsOf reads a compose definition the way lib.sh's small Python
-// programs do: for each service target picks, the source of every volume
-// mounted at the target it names. With only set, that service alone, which
-// must exist; otherwise every service in name order.
+// libDataDirsOf reads a compose definition: for each service target picks,
+// the source of every volume mounted at the target it names. With only set,
+// that service alone, which must exist; otherwise every service in name order.
 func (n *Node) libDataDirsOf(definition []byte, target func(name string) (string, bool), only string) ([]string, bool) {
-	doc, err := libPyDecodeJSON(definition)
-	if err != nil {
-		n.Warn("json.decoder.JSONDecodeError: %v", err)
+	var config composeConfig
+	if err := json.Unmarshal(definition, &config); err != nil {
+		n.Warn("could not read the compose definition as JSON: %v", err)
 		return nil, false
 	}
-	services, ok := libJsonObject(doc)["services"].(map[string]any)
-	if !ok {
-		n.Warn("KeyError: 'services'")
+	if config.Services == nil {
+		n.Warn("the compose definition has no services")
 		return nil, false
 	}
-	names := libSortedKeys(services)
+	names := slices.Sorted(maps.Keys(config.Services))
 	if only != "" {
-		if _, ok := services[only]; !ok {
-			n.Warn("KeyError: %s", libPyRepr(only))
+		if _, ok := config.Services[only]; !ok {
+			n.Warn("the compose definition has no service %q", only)
 			return nil, false
 		}
 		names = []string{only}
@@ -205,18 +206,15 @@ func (n *Node) libDataDirsOf(definition []byte, target func(name string) (string
 		if !ok {
 			continue
 		}
-		vols, _ := libJsonObject(services[name])["volumes"].([]any)
-		for _, v := range vols {
-			vol, ok := v.(map[string]any)
-			if !ok || vol["target"] != want {
+		for _, vol := range config.Services[name].Volumes {
+			if !vol.Long || vol.Target != want {
 				continue
 			}
-			src, ok := vol["source"]
-			if !ok {
-				n.Warn("KeyError: 'source'")
+			if vol.Source == nil {
+				n.Warn("the compose definition mounts a volume at %s in %s with no source", want, name)
 				return out, false
 			}
-			out = append(out, libPyStr(src))
+			out = append(out, *vol.Source)
 		}
 	}
 	return out, true

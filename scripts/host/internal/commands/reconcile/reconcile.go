@@ -402,7 +402,7 @@ func (p *pass) projectIsStale(project, pattern string) bool {
 }
 
 // stoppedServices is $(stopped_services ...) under set -e: a failure ends the
-// pass with the status Python's traceback left.
+// pass with status 1.
 func (p *pass) stoppedServices(project string, services ...string) string {
 	stopped, ok := p.StoppedServices(project, services...)
 	if !ok {

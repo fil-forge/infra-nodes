@@ -21,10 +21,9 @@ var libTemplateName = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // Only the exact form ${NAME} is replaced; a bare $ is left alone, and a name
 // with no value in the environment is an error rather than an empty string,
 // because an empty password renders a config that starts and then fails
-// somewhere far away. lib.sh did this in Python, never with an eval'd heredoc
-// that would let a `$(...)` inside a secret run as root; this is the same
-// substitution, including Python's reading the template in text mode, which
-// turns \r\n and a lone \r into \n.
+// somewhere far away. Never through a shell, which would let a `$(...)`
+// inside a secret run as root. Line endings are normalised: \r\n and a lone
+// \r become \n.
 func (n *Node) RenderTemplate(template, destination string) bool {
 	data, err := n.Files.Read(template)
 	if err != nil {
@@ -38,11 +37,11 @@ func (n *Node) RenderTemplate(template, destination string) bool {
 	return n.libReplaceSecret(destination, []byte(rendered))
 }
 
-// renderText is render_template's Python program: the substitution, or the
-// complaint it exits with.
+// libRenderText is the substitution, or false after saying on stderr why
+// there is none.
 func (n *Node) libRenderText(data []byte) (string, bool) {
 	if !utf8.Valid(data) {
-		n.Warn("UnicodeDecodeError: 'utf-8' codec can't decode the template")
+		n.Warn("the template is not UTF-8")
 		return "", false
 	}
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
@@ -71,9 +70,7 @@ func (n *Node) libRenderText(data []byte) (string, bool) {
 		return "", false
 	}
 	if invalid {
-		// Python takes a value that is not UTF-8 in with surrogateescape and
-		// cannot write it back out as UTF-8.
-		n.Warn("UnicodeEncodeError: 'utf-8' codec can't encode a value: surrogates not allowed")
+		n.Warn("a value the template names is not UTF-8")
 		return "", false
 	}
 	return rendered, true
@@ -115,33 +112,27 @@ func (n *Node) WriteSecretFile(destination, content string) bool {
 // {"Type":"delegated","PrivateKey":"<base64 raw key>"}, hex again on the
 // outside: piri reads the file, hex-decodes it and unmarshals the JSON.
 // OpenBao holds the bare key, so the wrapping happens here. The key never
-// reaches a command line: lib.sh piped it into Python, and this needs no
-// process at all.
+// reaches a command line: this needs no process at all.
 //
 // A key that is not hex stops the run with status 1, as the failed $(...)
 // did under set -e.
 func (n *Node) PiriWalletHex(rawKey string) string {
 	out, err := libPiriWalletHex(rawKey)
 	if err != "" {
-		n.Warn("binascii.Error: %s", err)
+		n.Warn("the Piri wallet key %s", err)
 		n.Exit(1)
 	}
 	return out
 }
 
 func libPiriWalletHex(rawKey string) (string, string) {
-	key := libPyStrip(rawKey)
-	for i := 0; i < len(key); i++ {
-		if key[i] >= 0x80 {
-			return "", "string argument should contain only ASCII characters"
-		}
-	}
+	key := strings.TrimFunc(rawKey, isSpace)
 	if len(key)%2 != 0 {
-		return "", "Odd-length string"
+		return "", "has an odd number of hex digits"
 	}
 	raw, decodeErr := hex.DecodeString(key)
 	if decodeErr != nil {
-		return "", "Non-hexadecimal digit found"
+		return "", "is not hex"
 	}
 	record := `{"Type":"delegated","PrivateKey":"` + base64.StdEncoding.EncodeToString(raw) + `"}`
 	return hex.EncodeToString([]byte(record)), ""

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
 )
@@ -150,8 +151,8 @@ func (n *Node) RestartUnhealthy(service string, ids ...string) bool {
 // deploy-import.sh gives the service on the filone network: the last usable
 // one of the network's subnet, which Docker's allocator, counting up from the
 // bottom, reaches last. False, with the reason on stderr, on anything but an
-// IPv4 network with room for it. lib.sh asked Python's ipaddress; this reads
-// a network the way ip_network(strict=True) does.
+// IPv4 network with room for it. The network's host bits must be zero, and
+// its prefix may be a length or a netmask or hostmask in dotted form.
 func (n *Node) ImportServiceAddress(subnet string) (string, bool) {
 	addr, msg := libImportServiceAddress(subnet)
 	if msg != "" {
@@ -171,7 +172,7 @@ func libImportServiceAddress(subnet string) (string, string) {
 		bits := 32
 		if hasMask {
 			var ok bool
-			if bits, ok = libPyIPv4Prefix(maskText); !ok {
+			if bits, ok = ipv4PrefixLength(maskText); !ok {
 				return "", notNetwork
 			}
 		}
@@ -203,9 +204,9 @@ func libImportServiceAddress(subnet string) (string, string) {
 	return "", "not an IPv4 network with room for a container: " + p.String()
 }
 
-// libPyIPv4Prefix is the prefix length ipaddress reads after the slash: decimal
+// ipv4PrefixLength is the prefix length after a network's slash: decimal
 // digits from 0 to 32, or a netmask or hostmask in dotted form.
-func libPyIPv4Prefix(s string) (int, bool) {
+func ipv4PrefixLength(s string) (int, bool) {
 	if s != "" && strings.Trim(s, "0123456789") == "" {
 		bits, err := strconv.Atoi(s)
 		if err != nil || bits > 32 {
@@ -253,9 +254,8 @@ func (n *Node) ImportPgpassLine(password string) string {
 // holds, the secret as base64 of exactly 32 bytes, followed by a newline. The
 // service strips the surrounding whitespace, decodes the rest as strict
 // base64 and refuses any other length, so a value it would refuse stops the
-// run here, with a message naming label and never the value, and the check
-// is the service's own: Python's strict decoder on the stripped bytes. A hex
-// secret is refused too, since its 64 characters are base64 of 48 bytes.
+// run here, with a message naming label and never the value. A hex secret is
+// refused too, since its 64 characters are base64 of 48 bytes.
 func (n *Node) ImportSiteSecretFile(label, destination, value string) bool {
 	n.libRequireSecretsDir(".write")
 	text, status := libSiteSecretText(value)
@@ -269,9 +269,8 @@ func (n *Node) ImportSiteSecretFile(label, destination, value string) bool {
 	return n.libReplaceSecret(destination, []byte(text))
 }
 
-// libSiteSecretText is import_site_secret_file's Python check: the file's text
-// and 0, or the status it exits with: 3 for anything
-// base64.b64decode(validate=True) refuses, 4 for a length other than 32.
+// libSiteSecretText is the file's text and 0, or 3 for a value that is not
+// strict base64, or 4 for one that does not decode to 32 bytes.
 func libSiteSecretText(value string) (string, int) {
 	text := strings.Trim(value, " \t\n\r\v\f")
 	if strings.Trim(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != "" {
@@ -291,7 +290,7 @@ var libHexPairs = regexp.MustCompile(`^([0-9a-fA-F]{2})+$`)
 
 // ImportRecoveryKeyIsHex is import_recovery_key_is_hex: whether a recovery
 // public key is one the import service can decode: hex, two digits a byte,
-// as Python's bytes.fromhex reads it. An odd number of digits stops the
+// as the service decodes it. An odd number of digits stops the
 // service at start. The key's length is the service's to check.
 func (n *Node) ImportRecoveryKeyIsHex(key string) bool { return libHexPairs.MatchString(key) }
 
@@ -349,6 +348,12 @@ var (
 	libDsnDigits  = regexp.MustCompile(`^[0-9]+$`)
 )
 
+// isSpace is what separates the DSN's keywords and the Piri wallet key's
+// surroundings: Unicode white space and the ASCII separators \x1c to \x1f.
+func isSpace(r rune) bool {
+	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
+}
+
 func libLedgerDSNFields(dsn string) ([]string, string) {
 	if strings.Contains(dsn, "://") {
 		return nil, "is a URI; store it in keyword form, host=... dbname=... user=... sslmode=verify-full"
@@ -361,7 +366,7 @@ func libLedgerDSNFields(dsn string) ([]string, string) {
 	var order []string
 	rest := dsn
 	for {
-		rest = strings.TrimLeftFunc(rest, libPyIsSpace)
+		rest = strings.TrimLeftFunc(rest, isSpace)
 		if rest == "" {
 			break
 		}
@@ -374,12 +379,12 @@ func libLedgerDSNFields(dsn string) ([]string, string) {
 			return nil, "is not in keyword form"
 		}
 		name := rest[:i]
-		after := strings.TrimLeftFunc(rest[i:], libPyIsSpace)
+		after := strings.TrimLeftFunc(rest[i:], isSpace)
 		if !strings.HasPrefix(after, "=") {
 			return nil, "is not in keyword form"
 		}
-		after = strings.TrimLeftFunc(after[1:], libPyIsSpace)
-		end := strings.IndexFunc(after, libPyIsSpace)
+		after = strings.TrimLeftFunc(after[1:], isSpace)
+		end := strings.IndexFunc(after, isSpace)
 		if end < 0 {
 			end = len(after)
 		}
@@ -420,7 +425,7 @@ func libLedgerDSNFields(dsn string) ([]string, string) {
 			value = def
 		}
 		if !libDsnDigits.MatchString(value) || !libAtLeast(value, low) {
-			refusal = fmt.Sprintf("sets %s to %s, not a whole number from %d", name, libPyRepr(value), low)
+			refusal = fmt.Sprintf("sets %s to %q, not a whole number from %d", name, value, low)
 		}
 		return value
 	}
@@ -463,8 +468,8 @@ func libLedgerDSNFields(dsn string) ([]string, string) {
 	return lines, ""
 }
 
-// libAtLeast and libAtMost compare a string of decimal digits of any length with
-// a small number, as Python's int does.
+// libAtLeast and libAtMost compare a string of decimal digits of any length
+// with a small number.
 func libAtLeast(digits string, low int) bool {
 	d := strings.TrimLeft(digits, "0")
 	if len(d) > 9 {

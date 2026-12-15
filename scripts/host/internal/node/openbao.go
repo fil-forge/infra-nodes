@@ -7,6 +7,7 @@ package node
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -228,8 +228,17 @@ func (n *Node) ClaimSealToken() {
 	// Assert the one path the credential comes back on rather than searching
 	// for it. A response shaped any other way is worth stopping on: the
 	// alternative is storing an empty file and finding out at the unseal.
-	sealToken, ok := n.pyTokenAt(body, "the unwrapped response carries no auth.client_token", "auth", "client_token")
-	if !ok {
+	var unwrapped struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		} `json:"auth"`
+	}
+	if json.Unmarshal([]byte(body), &unwrapped) != nil {
+		n.Die("central returned something other than a wrapped token; nothing was stored")
+	}
+	sealToken := sys.TrimNewlines(unwrapped.Auth.ClientToken)
+	if sealToken == "" {
+		n.Warn("the unwrapped response carries no auth.client_token")
 		n.Die("central returned something other than a wrapped token; nothing was stored")
 	}
 
@@ -238,56 +247,6 @@ func (n *Node) ClaimSealToken() {
 		n.Exit(1)
 	}
 	n.Say("  stored in %s", SealTokenFile)
-}
-
-// pyTokenAt is the Python both token reads ran: the token at keys[0] (and,
-// for claim_seal_token, keys[1] under it, an absent or empty object read as
-// {}), printed, or the message on stderr and a failure when it is missing or
-// empty.
-func (n *Node) pyTokenAt(body, missing string, keys ...string) (string, bool) {
-	v, ok := pyLoad([]byte(body))
-	if !ok {
-		return "", false
-	}
-	for i, k := range keys {
-		obj, isObj := v.(map[string]any)
-		if !isObj {
-			return "", false
-		}
-		v = obj[k]
-		if i < len(keys)-1 && pyFalsy(v) {
-			v = map[string]any{}
-		}
-	}
-	if pyFalsy(v) {
-		n.Warn("%s", missing)
-		return "", false
-	}
-	s, ok := pyStr(v)
-	if !ok {
-		return "", false
-	}
-	return sys.TrimNewlines(s), true
-}
-
-// pyFalsy is Python's `not value` for a decoded JSON value.
-func pyFalsy(v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return true
-	case string:
-		return x == ""
-	case bool:
-		return !x
-	case map[string]any:
-		return len(x) == 0
-	case []any:
-		return len(x) == 0
-	case interface{ String() string }:
-		f, err := strconv.ParseFloat(x.String(), 64)
-		return err == nil && f == 0
-	}
-	return false
 }
 
 // ReadSecret is `read -rsp <prompt> var`: a line from stdin, with the prompt
@@ -392,21 +351,11 @@ func (n *Node) BaoIsInitialised(container string) bool {
 	// `bao status` exits 2 on a sealed server, which an uninitialised one is,
 	// so its status is ignored and only its output parsed.
 	r := n.Exec(sys.Cmd{Argv: []string{"docker", "exec", "-i", "-e", "BAO_ADDR=http://127.0.0.1:8200", container, "bao", "status", "-format=json"}})
-	initialised := "unknown"
-	if v, ok := pyLoad([]byte(sys.TrimNewlines(string(r.Stdout)))); ok {
-		if obj, isObj := v.(map[string]any); isObj {
-			if field, has := obj["initialized"]; has {
-				if s, ok := pyStr(field); ok {
-					initialised = sys.TrimNewlines(s)
-				}
-			}
-		}
+	var status struct {
+		Initialized *bool `json:"initialized"`
 	}
-	switch initialised {
-	case "True":
-		return true
-	case "False":
-		return false
+	if json.Unmarshal(r.Stdout, &status) == nil && status.Initialized != nil {
+		return *status.Initialized
 	}
 	n.Die("cannot tell whether OpenBao is initialised; check 'docker logs %s'", container)
 	return false
@@ -753,24 +702,23 @@ func (n *Node) BaoWriteFields(path string, fieldValues ...string) {
 	n.MarkOpenbaoWritten()
 }
 
-// BaoFieldsJSON is bao_fields_json: field/value pairs as a JSON object,
-// encoded as Python's json.dump encoded them. A name given twice keeps its
-// first place and its last value. ok is false for a name or value that is
-// not UTF-8, which Python's decode refused.
+// BaoFieldsJSON is bao_fields_json: field/value pairs as a JSON object. A
+// name given twice keeps its first place and its last value. ok is false for
+// a name or value that is not UTF-8.
 func BaoFieldsJSON(fieldValues ...string) (string, bool) {
-	var keys []string
-	values := map[string]string{}
+	var fields orderedObject
 	for i := 0; i+1 < len(fieldValues); i += 2 {
 		name, value := fieldValues[i], fieldValues[i+1]
 		if !utf8.ValidString(name) || !utf8.ValidString(value) {
 			return "", false
 		}
-		if _, seen := values[name]; !seen {
-			keys = append(keys, name)
-		}
-		values[name] = value
+		fields.set(name, value)
 	}
-	return pyDumpObject(keys, values, false), true
+	js, err := json.Marshal(fields)
+	if err != nil {
+		return "", false
+	}
+	return string(js), true
 }
 
 // BaoFieldNames is bao_field_names: the field names of field/value pairs,
@@ -1047,8 +995,15 @@ func (n *Node) RestoreBaoSnapshot(container, snapshotName string) {
 	if !r.OK() {
 		n.Die("could not initialise the empty OpenBao in %s", container)
 	}
-	throwawayRoot, ok := n.pyTokenAt(r.Out(), "the init response carries no root_token", "root_token")
-	if !ok {
+	var initResponse struct {
+		RootToken string `json:"root_token"`
+	}
+	if json.Unmarshal(r.Stdout, &initResponse) != nil {
+		n.Die("could not read the root token of the store just initialised in %s", container)
+	}
+	throwawayRoot := sys.TrimNewlines(initResponse.RootToken)
+	if throwawayRoot == "" {
+		n.Warn("the init response carries no root_token")
 		n.Die("could not read the root token of the store just initialised in %s", container)
 	}
 

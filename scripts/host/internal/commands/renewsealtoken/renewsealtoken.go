@@ -4,9 +4,6 @@ package renewsealtoken
 
 import (
 	"encoding/json"
-	"math"
-	"math/big"
-	"strconv"
 	"strings"
 
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/node"
@@ -78,98 +75,16 @@ func Main(h *sys.Host, args []string) {
 	}
 }
 
-// leaseDuration is what
-//
-//	python3 -c 'import json,sys; print(json.load(sys.stdin)["auth"]["lease_duration"])' 2>/dev/null || echo unknown
-//
-// printed: the value as Python's str gives it, or "unknown" when the body is
-// not JSON or holds no auth.lease_duration.
+// leaseDuration is the renewal response's auth.lease_duration, or "unknown"
+// when the body is not JSON or holds no number there.
 func leaseDuration(body string) string {
-	dec := json.NewDecoder(strings.NewReader(body))
-	dec.UseNumber()
-	var doc any
-	if err := dec.Decode(&doc); err != nil {
+	var renewal struct {
+		Auth *struct {
+			LeaseDuration *json.Number `json:"lease_duration"`
+		} `json:"auth"`
+	}
+	if json.Unmarshal([]byte(body), &renewal) != nil || renewal.Auth == nil || renewal.Auth.LeaseDuration == nil {
 		return "unknown"
 	}
-	// json.load refuses anything but whitespace after the document.
-	if rest := strings.TrimLeft(body[dec.InputOffset():], " \t\n\r"); rest != "" {
-		return "unknown"
-	}
-	top, ok := doc.(map[string]any)
-	if !ok {
-		return "unknown"
-	}
-	auth, ok := top["auth"].(map[string]any)
-	if !ok {
-		return "unknown"
-	}
-	v, ok := auth["lease_duration"]
-	if !ok {
-		return "unknown"
-	}
-	s, ok := pyStr(v)
-	if !ok {
-		return "unknown"
-	}
-	return sys.TrimNewlines(s)
-}
-
-// pyStr is Python's str() of a decoded JSON scalar. ok is false for an object
-// or array, whose repr this does not reproduce.
-func pyStr(v any) (string, bool) {
-	switch x := v.(type) {
-	case nil:
-		return "None", true
-	case bool:
-		if x {
-			return "True", true
-		}
-		return "False", true
-	case string:
-		return x, true
-	case json.Number:
-		lit := x.String()
-		if !strings.ContainsAny(lit, ".eE") {
-			i, ok := new(big.Int).SetString(lit, 10)
-			if !ok {
-				return "", false
-			}
-			return i.String(), true
-		}
-		f, err := strconv.ParseFloat(lit, 64)
-		if err != nil && !math.IsInf(f, 0) {
-			return "", false
-		}
-		return pyFloatRepr(f), true
-	}
-	return "", false
-}
-
-// pyFloatRepr is Python's repr of a float: the shortest round-tripping
-// digits, in exponent form below 1e-4 and from 1e16 up.
-func pyFloatRepr(f float64) string {
-	switch {
-	case math.IsInf(f, 1):
-		return "inf"
-	case math.IsInf(f, -1):
-		return "-inf"
-	case math.IsNaN(f):
-		return "nan"
-	}
-	abs := math.Abs(f)
-	if abs != 0 && (abs < 1e-4 || abs >= 1e16) {
-		s := strconv.FormatFloat(f, 'e', -1, 64)
-		mant, exp, _ := strings.Cut(s, "e")
-		sign := exp[0]
-		digits := strings.TrimLeft(exp[1:], "0")
-		if len(digits) < 2 {
-			digits = strings.Repeat("0", 2-len(digits)) + digits
-		}
-		return mant + "e" + string(sign) + digits
-	}
-	s := strconv.FormatFloat(f, 'f', -1, 64)
-	if !strings.Contains(s, ".") {
-		s += ".0"
-	}
-	return s
+	return renewal.Auth.LeaseDuration.String()
 }

@@ -141,8 +141,7 @@ func Main(h *sys.Host, args []string) {
 	list := n.Bao("list", "-format=json", PKIMount+"/certs")
 	switch {
 	case list.OK():
-		var ok bool
-		if serials, ok = jqEach(list.Stdout); !ok {
+		if json.Unmarshal(list.Stdout, &serials) != nil {
 			h.Die("could not read the list of %s certificates as JSON", PKIMount)
 		}
 	case isEmptyObject(list.Stdout):
@@ -180,7 +179,7 @@ func Main(h *sys.Host, args []string) {
 		if !ok {
 			h.Die("could not read certificate %s from OpenBao's %s as JSON", serial, PKIMount)
 		}
-		if revoked != "0" {
+		if revoked {
 			continue
 		}
 		label := "OpenBao's " + PKIMount + "/cert/" + serial
@@ -310,11 +309,11 @@ func certLines(n *node.Node, label string, data []byte) []string {
 			if cn == "" {
 				cn = subject
 			}
-			times, ok := jqDates(dates.Out())
+			notBefore, notAfter, ok := certDates(dates.Out())
 			if !ok {
 				n.Die("could not read a certificate's dates in %s", label)
 			}
-			out = append(out, times[0]+"\t"+times[1]+"\t"+cn)
+			out = append(out, fmt.Sprintf("%d\t%d\t%s", notBefore, notAfter, cn))
 		default:
 			if inCert {
 				block += line + "\n"
@@ -332,36 +331,29 @@ func readLines(data []byte) []string {
 
 var notPrefix = regexp.MustCompile(`^not(Before|After)=`)
 
-// jqDates is what
-//
-//	jq -nRr '[inputs] | map(sub("^not(Before|After)="; "")
-//	        | strptime("%b %d %H:%M:%S %Y GMT") | mktime)'
-//
-// made of openssl's two lines: each date as Unix time. It indexes .[0] and
-// .[1], which are null, printed as "null", when openssl printed fewer.
-func jqDates(text string) ([2]string, bool) {
-	out := [2]string{"null", "null"}
-	for i, line := range sys.Lines(text + "\n") {
-		s := notPrefix.ReplaceAllString(line, "")
-		t, err := strptime(s)
+// certDates is the notBefore and notAfter openssl printed, as Unix time.
+func certDates(text string) (notBefore, notAfter int64, ok bool) {
+	var times []int64
+	for _, line := range sys.Lines(text + "\n") {
+		t, err := strptime(notPrefix.ReplaceAllString(line, ""))
 		if err != nil {
-			return out, false
+			return 0, 0, false
 		}
-		if i < 2 {
-			out[i] = strconv.FormatInt(t.Unix(), 10)
-		}
+		times = append(times, t.Unix())
 	}
-	return out, true
+	if len(times) < 2 {
+		return 0, 0, false
+	}
+	return times[0], times[1], true
 }
 
-// strptime is glibc's strptime with "%b %d %H:%M:%S %Y GMT" in the C locale,
-// for the dates openssl prints: "Jun  3 00:00:00 2027 GMT".
+// strptime reads a date as openssl prints it: "Jun  3 00:00:00 2027 GMT".
 func strptime(s string) (time.Time, error) {
 	return time.Parse("Jan _2 15:04:05 2006 GMT", normalise(s))
 }
 
-// normalise puts the single spaces strptime's format reads as "any blanks"
-// back where openssl pads the day with a second one.
+// normalise puts single spaces between the fields, and pads a one-digit day
+// with a second space as the layout expects.
 func normalise(s string) string {
 	f := strings.Fields(s)
 	if len(f) != 5 {
@@ -373,117 +365,38 @@ func normalise(s string) string {
 	return strings.Join(f, " ")
 }
 
-// jqEach is jq -r '.[]' of the list OpenBao printed: each element of an
-// array, or each value of an object, raw when a string. False where jq
-// fails: on anything else, or on what is not JSON.
-func jqEach(data []byte) ([]string, bool) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var out []string
-	for {
-		t, err := dec.Token()
-		if err == io.EOF {
-			return out, true
-		}
-		if err != nil {
-			return nil, false
-		}
-		d, ok := t.(json.Delim)
-		if !ok || (d != '[' && d != '{') {
-			return nil, false
-		}
-		for dec.More() {
-			if d == '{' {
-				if _, err := dec.Token(); err != nil {
-					return nil, false
-				}
-			}
-			var v any
-			if err := dec.Decode(&v); err != nil {
-				return nil, false
-			}
-			out = append(out, jqRaw(v))
-		}
-		if _, err := dec.Token(); err != nil {
-			return nil, false
-		}
-	}
-}
-
-// jqRaw is a value as jq -r prints it: a string raw, anything else as
-// compact JSON.
-func jqRaw(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	b, _ := json.Marshal(v)
-	return string(b)
-}
-
-// isEmptyObject is [ "$(jq -c . <file>)" = "{}" ]: the output is one empty
-// JSON object.
+// isEmptyObject is whether the output is one empty JSON object.
 func isEmptyObject(data []byte) bool {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return false
-	}
-	if m, ok := v.(map[string]any); !ok || len(m) != 0 {
-		return false
-	}
-	var more any
-	return dec.Decode(&more) == io.EOF
+	var m map[string]any
+	return json.Unmarshal(data, &m) == nil && m != nil && len(m) == 0
 }
 
-// certRecord reads `bao read -format=json <mount>/cert/<serial>`: what
-// jq -r '.data.revocation_time // 0' and jq -r '.data.certificate' printed,
-// the second with jq's newline. False where jq would fail.
-func certRecord(data []byte) (revoked string, pem []byte, ok bool) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var doc any
-	if err := dec.Decode(&doc); err != nil {
-		return "", nil, false
+// certRecord reads `bao read -format=json <mount>/cert/<serial>`: whether
+// the certificate is revoked, and its PEM. False for a response that is not
+// such JSON.
+func certRecord(data []byte) (revoked bool, pem []byte, ok bool) {
+	var record struct {
+		Data *struct {
+			RevocationTime any    `json:"revocation_time"`
+			Certificate    string `json:"certificate"`
+		} `json:"data"`
 	}
-	index := func(v any, k string) (any, bool) {
-		switch x := v.(type) {
-		case nil:
-			return nil, true
-		case map[string]any:
-			return x[k], true
-		}
-		return nil, false
+	if json.Unmarshal(data, &record) != nil {
+		return false, nil, false
 	}
-	d, ok := index(doc, "data")
-	if !ok {
-		return "", nil, false
+	if record.Data == nil {
+		return false, nil, true
 	}
-	rt, ok := index(d, "revocation_time")
-	if !ok {
-		return "", nil, false
-	}
-	switch x := rt.(type) {
+	switch t := record.Data.RevocationTime.(type) {
 	case nil:
-		revoked = "0"
 	case bool:
-		revoked = "0"
-		if x {
-			revoked = "true"
-		}
-	case json.Number:
-		if f, err := strconv.ParseFloat(x.String(), 64); err == nil && f == 0 {
-			revoked = "0"
-		} else {
-			revoked = x.String()
-		}
+		revoked = t
+	case float64:
+		revoked = t != 0
 	default:
-		revoked = jqRaw(x)
+		revoked = true
 	}
-	c, _ := index(d, "certificate")
-	if c == nil {
-		return revoked, []byte("null\n"), true
-	}
-	return revoked, []byte(jqRaw(c) + "\n"), true
+	return revoked, []byte(record.Data.Certificate + "\n"), true
 }
 
 // key is one sort -k<field>,<field>[n][r] key.

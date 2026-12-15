@@ -248,12 +248,12 @@ func (c *ca) readLine() string {
 }
 
 // jsonDataField is json_data_field: one field of the JSON object's "data",
-// which must be a non-empty string. False, having said so on stderr as
-// Python's sys.exit did, otherwise.
+// which must be a non-empty string. False, having said why on stderr,
+// otherwise.
 func (c *ca) jsonDataField(response, field string) (string, bool) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(response), &doc); err != nil {
-		c.h.Warn("json.decoder.JSONDecodeError: %v", err)
+		c.h.Warn("the response is not a JSON object: %v", err)
 		return "", false
 	}
 	data, _ := doc["data"].(map[string]any)
@@ -441,12 +441,18 @@ func (c *ca) init(args []string) {
 	if !ok {
 		h.Die("could not mint the issuer token")
 	}
-	token, ok := authField(created, "client_token")
-	if !ok {
+	var minted struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+			Accessor    string `json:"accessor"`
+		} `json:"auth"`
+	}
+	decoded := json.Unmarshal([]byte(created), &minted) == nil
+	token, accessor := minted.Auth.ClientToken, minted.Auth.Accessor
+	if !decoded || token == "" {
 		h.Die("the token response carries no client_token")
 	}
-	accessor, ok := authField(created, "accessor")
-	if !ok {
+	if accessor == "" {
 		h.Die("the token response carries no accessor")
 	}
 	// Printed as soon as it is the only one, so a failure below cannot lose
@@ -465,19 +471,6 @@ func (c *ca) init(args []string) {
 	c.toStderr().RequestOpenbaoSnapshot()
 }
 
-// authField is $(... | python3 -c 'print(json.load(sys.stdin)["auth"][<field>])'):
-// the field of the token response, a string. False where Python failed.
-func authField(response, field string) (string, bool) {
-	var doc struct {
-		Auth map[string]any `json:"auth"`
-	}
-	if json.Unmarshal([]byte(response), &doc) != nil || doc.Auth == nil {
-		return "", false
-	}
-	v, ok := doc.Auth[field].(string)
-	return v, ok
-}
-
 // revokeOtherIssuerTokens is revoke_other_issuer_tokens: revoke every issuer
 // token but the one just minted, so a re-run of init replaces the token
 // rather than adding one. By accessor, so no other token's value is ever
@@ -485,10 +478,7 @@ func authField(response, field string) (string, bool) {
 func (c *ca) revokeOtherIssuerTokens(keep string) {
 	listed, ok := c.out("", nil, "list", "-format=json", "auth/token/accessors")
 	var accessors []string
-	if ok {
-		accessors, ok = jsonStrings(listed)
-	}
-	if !ok {
+	if !ok || json.Unmarshal([]byte(listed), &accessors) != nil {
 		c.h.Die("could not list token accessors")
 	}
 	for _, accessor := range accessors {
@@ -513,78 +503,18 @@ func (c *ca) revokeOtherIssuerTokens(keep string) {
 	}
 }
 
-// jsonStrings is python3 -c 'print("\n".join(json.load(sys.stdin)))' as the
-// loop read it: the strings of a JSON list, or the keys of an object, split
-// into lines.
-func jsonStrings(text string) ([]string, bool) {
-	dec := json.NewDecoder(strings.NewReader(text))
-	t, err := dec.Token()
-	if err != nil {
-		return nil, false
-	}
-	d, _ := t.(json.Delim)
-	if d != '[' && d != '{' {
-		return nil, false
-	}
-	var items []string
-	for dec.More() {
-		if d == '{' {
-			k, err := dec.Token()
-			if err != nil {
-				return nil, false
-			}
-			items = append(items, k.(string))
-			var skip json.RawMessage
-			if dec.Decode(&skip) != nil {
-				return nil, false
-			}
-			continue
-		}
-		var s any
-		if dec.Decode(&s) != nil {
-			return nil, false
-		}
-		str, ok := s.(string)
-		if !ok {
-			return nil, false
-		}
-		items = append(items, str)
-	}
-	if _, err := dec.Token(); err != nil {
-		return nil, false
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, false
-	}
-	return sys.Lines(strings.Join(items, "\n") + "\n"), true
-}
-
-// tokenPolicies is the token lookup's data.policies joined by spaces, as
-// python3 printed them. False where Python failed.
+// tokenPolicies is the token lookup's data.policies joined by spaces. False
+// for a response that is not a token lookup's JSON.
 func tokenPolicies(data []byte) (string, bool) {
-	var doc struct {
-		Data map[string]any `json:"data"`
+	var lookup struct {
+		Data *struct {
+			Policies []string `json:"policies"`
+		} `json:"data"`
 	}
-	if json.Unmarshal(data, &doc) != nil || doc.Data == nil {
+	if json.Unmarshal(data, &lookup) != nil || lookup.Data == nil {
 		return "", false
 	}
-	raw := doc.Data["policies"]
-	if raw == nil {
-		return "", true
-	}
-	list, ok := raw.([]any)
-	if !ok {
-		return "", false
-	}
-	var out []string
-	for _, p := range list {
-		s, ok := p.(string)
-		if !ok {
-			return "", false
-		}
-		out = append(out, s)
-	}
-	return strings.Join(out, " "), true
+	return strings.Join(lookup.Data.Policies, " "), true
 }
 
 // --- sign --------------------------------------------------------------------
@@ -754,9 +684,8 @@ func (c *ca) server(args []string) {
 	h.Warn("Next: scripts/host/deploy-import.sh renders it and recreates the service.")
 }
 
-// isIPAddress is Python's ipaddress.ip_address on a string: an IPv4 address
-// in dotted decimal with no leading zeros, or an IPv6 address, with a scope
-// as Python 3.9 takes one.
+// isIPAddress is whether s is an IPv4 address in dotted decimal with no
+// leading zeros, or an IPv6 address, optionally with a zone.
 func isIPAddress(s string) bool {
 	_, err := netip.ParseAddr(s)
 	return err == nil

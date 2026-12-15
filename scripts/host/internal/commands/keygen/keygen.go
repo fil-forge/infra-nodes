@@ -17,11 +17,9 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"io"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/node"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
@@ -242,16 +240,17 @@ func (k *keygen) adoptSinglePiri() {
 		k.Say("  piri-0 already in OpenBao (%s); leaving piri alone", subst(func() string { return k.BaoGet("piri-0", "did") }))
 		return
 	}
-	// bao kv get ... | jq -c '.data.data' | bao kv put ... piri-0 -, under
-	// pipefail: each stage runs, and a failure of any of them fails it.
+	// Read piri, hand its data to a put of piri-0 over stdin, and fail if
+	// either step does. The put runs even after a failed read, as it did in
+	// the bash version's pipeline.
 	token := k.BaoToken()
 	get := k.bao(token, nil, k.Stderr, "kv", "get", "-mount="+node.BaoMount, "-format=json", "piri")
-	data, jqOK := jqDataData(get.Stdout)
-	if !jqOK {
-		k.Warn("jq: error (at <stdin>:0): Cannot parse the input as JSON")
+	data, err := kvData(get.Stdout)
+	if err != nil {
+		k.Warn("could not read %s/piri as JSON: %v", node.BaoMount, err)
 	}
 	put := k.bao(token, data, nil, "kv", "put", "-mount="+node.BaoMount, "piri-0", "-")
-	if !get.OK() || !jqOK || !put.OK() {
+	if !get.OK() || err != nil || !put.OK() {
 		k.Die("could not copy %s/piri to %s/piri-0", node.BaoMount, node.BaoMount)
 	}
 	k.MarkOpenbaoWritten()
@@ -386,150 +385,30 @@ func (k *keygen) generatePassword(path, field string) {
 	k.BaoPutIfAbsent(path, field, r.Out())
 }
 
-// --- jq -c '.data.data' ----------------------------------------------------------
+// --- The KV data ---------------------------------------------------------------
 
-// jqDataData is `jq -c '.data.data'` on bao's JSON: the KV data object,
-// keys in their order, as jq prints it, followed by a newline. Empty input
-// gives no output, as jq does; input that is not JSON fails.
-func jqDataData(input []byte) ([]byte, bool) {
-	dec := json.NewDecoder(bytes.NewReader(input))
-	dec.UseNumber()
-	var out bytes.Buffer
-	for {
-		v, err := decodeOrdered(dec)
-		if err == io.EOF {
-			return out.Bytes(), true
-		}
-		if err != nil {
-			return out.Bytes(), false
-		}
-		v = field(field(v, "data"), "data")
-		writeJQ(&out, v)
-		out.WriteByte('\n')
+// kvData is the data of `bao kv get -format=json`, the secret's fields, as
+// JSON followed by a newline: nothing for empty input, and null for a
+// response that holds none.
+func kvData(input []byte) ([]byte, error) {
+	if len(bytes.TrimSpace(input)) == 0 {
+		return nil, nil
 	}
-}
-
-// object is a JSON object with its keys in input order, as jq keeps them.
-type object struct {
-	keys   []string
-	values map[string]any
-}
-
-func field(v any, name string) any {
-	if o, ok := v.(*object); ok {
-		return o.values[name]
+	var secret struct {
+		Data *struct {
+			Data map[string]any `json:"data"`
+		} `json:"data"`
 	}
-	return nil
-}
-
-func decodeOrdered(dec *json.Decoder) (any, error) {
-	t, err := dec.Token()
+	if err := json.Unmarshal(input, &secret); err != nil {
+		return nil, err
+	}
+	var fields map[string]any
+	if secret.Data != nil {
+		fields = secret.Data.Data
+	}
+	out, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}
-	switch d := t.(type) {
-	case json.Delim:
-		switch d {
-		case '{':
-			o := &object{values: map[string]any{}}
-			for dec.More() {
-				kt, err := dec.Token()
-				if err != nil {
-					return nil, err
-				}
-				key, _ := kt.(string)
-				v, err := decodeOrdered(dec)
-				if err != nil {
-					return nil, err
-				}
-				if _, seen := o.values[key]; !seen {
-					o.keys = append(o.keys, key)
-				}
-				o.values[key] = v
-			}
-			_, err := dec.Token()
-			return o, err
-		case '[':
-			var a []any
-			for dec.More() {
-				v, err := decodeOrdered(dec)
-				if err != nil {
-					return nil, err
-				}
-				a = append(a, v)
-			}
-			_, err := dec.Token()
-			if a == nil {
-				a = []any{}
-			}
-			return a, err
-		}
-	}
-	return t, nil
-}
-
-// writeJQ writes v as jq -c does: no spaces, non-ASCII as UTF-8, control
-// characters and DEL escaped.
-func writeJQ(b *bytes.Buffer, v any) {
-	switch x := v.(type) {
-	case nil:
-		b.WriteString("null")
-	case bool:
-		fmt.Fprint(b, x)
-	case json.Number:
-		b.WriteString(x.String())
-	case string:
-		writeJQString(b, x)
-	case []any:
-		b.WriteByte('[')
-		for i, e := range x {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			writeJQ(b, e)
-		}
-		b.WriteByte(']')
-	case *object:
-		b.WriteByte('{')
-		for i, key := range x.keys {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			writeJQString(b, key)
-			b.WriteByte(':')
-			writeJQ(b, x.values[key])
-		}
-		b.WriteByte('}')
-	}
-}
-
-func writeJQString(b *bytes.Buffer, s string) {
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\b':
-			b.WriteString(`\b`)
-		case '\f':
-			b.WriteString(`\f`)
-		default:
-			if r < 0x20 || r == 0x7f {
-				fmt.Fprintf(b, `\u%04x`, r)
-			} else if r == utf8.RuneError {
-				b.WriteString("�")
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('"')
+	return append(out, '\n'), nil
 }

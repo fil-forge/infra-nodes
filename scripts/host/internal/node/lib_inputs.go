@@ -1,7 +1,10 @@
 package node
 
 import (
+	"encoding/json"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
@@ -28,42 +31,31 @@ func (n *Node) CreateVolumeDirs(projectDir string) {
 	}
 	fail := func() { n.Die("could not read the bind mounts in %s/compose.yml", projectDir) }
 	r := n.Exec(sys.Cmd{Argv: []string{"docker", "compose", "--project-directory", projectDir, "config", "--no-interpolate", "--format", "json"}, Stderr: n.Stderr})
-	doc, err := libPyDecodeJSON(r.Stdout)
-	if err != nil {
-		n.Warn("jq: error (at <stdin>:0): Cannot parse the compose definition: %v", err)
+	var config composeConfig
+	if err := json.Unmarshal(r.Stdout, &config); err != nil {
+		n.Warn("could not read the compose definition as JSON: %v", err)
 		fail()
 	}
-	if !r.OK() {
+	if !r.OK() || config.Services == nil {
 		fail()
 	}
-	// .services[].volumes // [] | .[] | select(.type == "bind" and .target
-	// != "/data/piri") | .source, when it starts with a mounted root.
+	// The source of every bind mount but a Piri's data directory, when it
+	// is under a mounted root.
 	var dirs []string
-	services, ok := libJsonObject(doc)["services"].(map[string]any)
-	if !ok {
-		fail()
-	}
-	for _, name := range libSortedKeys(services) {
-		svc, ok := services[name].(map[string]any)
-		if !ok {
-			fail()
-		}
-		vols, _ := svc["volumes"].([]any)
-		for _, v := range vols {
-			vol, ok := v.(map[string]any)
-			if !ok {
+	for _, name := range slices.Sorted(maps.Keys(config.Services)) {
+		for _, vol := range config.Services[name].Volumes {
+			if !vol.Long {
 				fail()
 			}
-			if vol["type"] != "bind" || vol["target"] == "/data/piri" {
+			if vol.Type != "bind" || vol.Target == "/data/piri" {
 				continue
 			}
-			source, ok := vol["source"].(string)
-			if !ok {
+			if vol.Source == nil {
 				fail()
 			}
 			for _, root := range roots {
-				if strings.HasPrefix(source, root) {
-					dirs = append(dirs, source)
+				if strings.HasPrefix(*vol.Source, root) {
+					dirs = append(dirs, *vol.Source)
 					break
 				}
 			}

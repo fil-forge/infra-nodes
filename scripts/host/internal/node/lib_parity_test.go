@@ -2,8 +2,10 @@ package node
 
 // TestLibPythonParity runs lib.sh's Python programs (lib_pyprograms_test.go)
 // and their Go ports on the same inputs and compares what they print, write
-// and exit with. One python3 process runs every case, through a harness that
-// executes each program as `python3 -c` would. Skipped without python3.
+// and exit with, apart from the compose config hash, which Go computes over
+// its own encoding, and the quoting of a value in a message. One python3
+// process runs every case, through a harness that executes each program as
+// `python3 -c` would. Skipped without python3.
 
 import (
 	"encoding/base64"
@@ -12,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -103,6 +106,11 @@ type laPyCheck struct {
 	// compare reports how the Go port's answer differs from Python's, or "".
 	compare func(r laPyResult) string
 }
+
+var (
+	laHexHash   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	laReprValue = regexp.MustCompile(`to '([^'\\]*)', not`)
+)
 
 func TestLibPythonParity(t *testing.T) {
 	t.Parallel()
@@ -238,14 +246,15 @@ func TestLibPythonParity(t *testing.T) {
 			laPyCase{Program: laPyComposeConfigHash, Argv: argv, Stdin: laB64(document),
 				Env: map[string]string{"FILONE_HASH_ROOT": root, "FILONE_HASH_SCOPE": c.scope}},
 			func(r laPyResult) string {
-				doc, err := libPyDecodeJSON([]byte(document))
+				// The Go hash is over Go's encoding of the definition, so only
+				// the decision to hash at all is Python's.
+				doc, err := decodeComposeDocument([]byte(document))
 				if err != nil {
 					return err.Error()
 				}
-				got, msg := libComposeHash(&sys.Files{UID: -1, GID: -1}, root, doc, c.service, c.scope)
-				want := sys.TrimNewlines(r.Stdout)
-				if (msg == "") != (r.Status == 0) || got != want {
-					return fmt.Sprintf("Go %q (%q), Python %q status %d: %s", got, msg, want, r.Status, r.Stderr)
+				got, err := libComposeHash(&sys.Files{UID: -1, GID: -1}, root, doc, c.service, c.scope)
+				if (err == nil) != (r.Status == 0) || (err == nil && !laHexHash.MatchString(got)) {
+					return fmt.Sprintf("Go %q (%v), Python status %d: %s", got, err, r.Status, r.Stderr)
 				}
 				return ""
 			}})
@@ -312,7 +321,9 @@ func TestLibPythonParity(t *testing.T) {
 				} else {
 					gotErr = "the ledger DSN " + msg + "\n"
 				}
-				if (msg == "") != (r.Status == 0) || gotOut != r.Stdout || gotErr != r.Stderr {
+				// Python quoted a refused value as repr does, Go as %q does.
+				wantErr := laReprValue.ReplaceAllString(r.Stderr, `to "$1", not`)
+				if (msg == "") != (r.Status == 0) || gotOut != r.Stdout || gotErr != wantErr {
 					return fmt.Sprintf("Go %q %q, Python %q %q status %d", gotOut, gotErr, r.Stdout, r.Stderr, r.Status)
 				}
 				return ""

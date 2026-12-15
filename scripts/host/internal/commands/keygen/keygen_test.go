@@ -210,8 +210,8 @@ func TestKeygen(t *testing.T) {
 				put = c
 			}
 		}
-		k.Check(string(put.Stdin) == `{"identity_pem":"OLDPEM\nline \"2\"","did":"did:key:zOld","owner_wallet_key":"OLDKEY","owner_wallet_address":"0xOLD"}`+"\n",
-			"sends the data as jq -c prints it, over stdin: %q", put.Stdin)
+		k.Check(string(put.Stdin) == `{"did":"did:key:zOld","identity_pem":"OLDPEM\nline \"2\"","owner_wallet_address":"0xOLD","owner_wallet_key":"OLDKEY"}`+"\n",
+			"sends the data as JSON over stdin: %q", put.Stdin)
 		_, kept := k.Get("piri", "did")
 		k.Check(kept, "leaves piri where it was")
 		walletKey, _ := k.Get("piri-0", "owner_wallet_key")

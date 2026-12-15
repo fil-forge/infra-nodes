@@ -5,6 +5,7 @@ package provisionbackups
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"regexp"
 	"strings"
@@ -137,8 +138,7 @@ var (
 	awsRegion  = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
 )
 
-// unwrappedFields is the Python provision-backups.sh ran on the unwrapped
-// response: the five fields central wraps, the key pair and the target it may
+// unwrappedFields reads the unwrapped response: the five fields central wraps, the key pair and the target it may
 // write to, as name/value pairs with access_key_id first, because it is the
 // field BaoPutIfAbsent looks up. A response that lacks one, or holds one this
 // node must not use, is reported on stderr and gives no pairs.
@@ -152,24 +152,20 @@ func unwrappedFields(h *sys.Host, body string) []string {
 		h.Warn("%s", msg)
 		return nil
 	}
-	dec := json.NewDecoder(strings.NewReader(body))
-	var doc any
-	if err := dec.Decode(&doc); err != nil {
-		return fail("json.decoder.JSONDecodeError: " + err.Error())
+	var unwrapped struct {
+		Data map[string]any `json:"data"`
 	}
-	if rest := strings.TrimLeft(body[dec.InputOffset():], " \t\n\r"); rest != "" {
-		return fail("json.decoder.JSONDecodeError: Extra data")
+	if err := json.Unmarshal([]byte(body), &unwrapped); err != nil {
+		var wrongType *json.UnmarshalTypeError
+		switch {
+		case errors.As(err, &wrongType) && wrongType.Field == "data":
+			return fail("the unwrapped response's data is not a JSON object")
+		case errors.As(err, &wrongType):
+			return fail("the unwrapped response is not a JSON object")
+		}
+		return fail("the unwrapped response is not JSON: " + err.Error())
 	}
-	top, ok := doc.(map[string]any)
-	if !ok {
-		return fail("AttributeError: the unwrapped response is not a JSON object")
-	}
-	data, _ := top["data"].(map[string]any)
-	if pyFalsy(top["data"]) {
-		data = map[string]any{}
-	} else if data == nil {
-		return fail("AttributeError: the unwrapped response's data is not a JSON object")
-	}
+	data := unwrapped.Data
 
 	names := []string{"access_key_id", "secret_access_key", "bucket", "key_prefix", "aws_region"}
 	values := map[string]string{}
@@ -198,8 +194,7 @@ func unwrappedFields(h *sys.Host, body string) []string {
 		return fail("central sent an AWS region that is not one: " + values["aws_region"])
 	}
 
-	// NUL separated on the way out of Python, so a value holding a NUL split
-	// into more fields than ten, and nothing was stored.
+	// A value holding a NUL is refused, and nothing is stored.
 	var fields []string
 	for _, name := range names {
 		v := values[name]
@@ -209,23 +204,4 @@ func unwrappedFields(h *sys.Host, body string) []string {
 		fields = append(fields, name, v)
 	}
 	return fields
-}
-
-// pyFalsy is Python's `not value` for a decoded JSON value.
-func pyFalsy(v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return true
-	case string:
-		return x == ""
-	case bool:
-		return !x
-	case float64:
-		return x == 0
-	case map[string]any:
-		return len(x) == 0
-	case []any:
-		return len(x) == 0
-	}
-	return false
 }

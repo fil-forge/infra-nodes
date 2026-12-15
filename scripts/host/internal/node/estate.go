@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -120,26 +119,23 @@ func (n *Node) EstateAdminKeyRead(file string) (EstateAdminKey, bool) {
 		k.Problem = file + " does not read"
 		return k, false
 	}
-	// One field a line, in a fixed order, with the permissions last on one
-	// line, as the jq program printed them.
+	var created struct {
+		AccessKeyID     string   `json:"accessKeyId"`
+		SecretAccessKey string   `json:"secretAccessKey"`
+		ExpiresAt       string   `json:"expiresAt"`
+		PrincipalID     string   `json:"principalId"`
+		Permissions     []string `json:"permissions"`
+	}
 	data, err := n.Files.Read(file)
-	var fields string
-	if err == nil {
-		fields, err = jqAdminKeyFields(data)
+	if err == nil && len(bytes.TrimSpace(data)) > 0 {
+		err = json.Unmarshal(data, &created)
 	}
 	if err != nil {
 		k.Problem = file + " is not the JSON Hilt prints for a new key"
 		return k, false
 	}
-	lines := strings.Split(fields+"\n", "\n")
-	get := func(i int) string {
-		if i < len(lines) {
-			return lines[i]
-		}
-		return ""
-	}
-	k.ID, k.Secret, k.Expires = get(0), get(1), get(2)
-	principal, permissions := get(3), get(4)
+	k.ID, k.Secret, k.Expires = created.AccessKeyID, created.SecretAccessKey, created.ExpiresAt
+	principal, permissions := created.PrincipalID, strings.Join(created.Permissions, " ")
 	if k.ID == "" || k.Secret == "" {
 		k.Problem = file + " holds no key pair; Hilt prints the secret only when it creates the key"
 		return k, false
@@ -163,235 +159,6 @@ func (n *Node) EstateAdminKeyRead(file string) (EstateAdminKey, bool) {
 		return k, false
 	}
 	return k, true
-}
-
-// jqAdminKeyFields is what
-//
-//	jq -r '[ (.accessKeyId // ""), (.secretAccessKey // ""), (.expiresAt // ""),
-//	         (.principalId // ""), ((.permissions // []) | join(" ")) ] | .[]'
-//
-// printed, as $(...) held it: five lines for each JSON value in the input.
-func jqAdminKeyFields(data []byte) (string, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var out []string
-	for {
-		v, err := jqDecode(dec)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return "", err
-		}
-		obj, isObj := v.(*jqObject)
-		if v != nil && !isObj {
-			return "", fmt.Errorf("cannot index %T", v)
-		}
-		field := func(k string) any {
-			if obj == nil {
-				return nil
-			}
-			return obj.values[k]
-		}
-		for _, k := range []string{"accessKeyId", "secretAccessKey", "expiresAt", "principalId"} {
-			out = append(out, jqRaw(jqAlt(field(k), "")))
-		}
-		joined, err := jqJoin(jqAlt(field("permissions"), []any{}))
-		if err != nil {
-			return "", err
-		}
-		out = append(out, joined)
-	}
-	if len(out) == 0 {
-		return "", nil
-	}
-	return sys.TrimNewlines(strings.Join(out, "\n") + "\n"), nil
-}
-
-// jqObject is a JSON object with its keys in their order, as jq keeps them.
-type jqObject struct {
-	keys   []string
-	values map[string]any
-}
-
-// jqDecode reads one JSON value, objects as *jqObject.
-func jqDecode(dec *json.Decoder) (any, error) {
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	switch t := tok.(type) {
-	case json.Delim:
-		switch t {
-		case '{':
-			o := &jqObject{values: map[string]any{}}
-			for dec.More() {
-				kt, err := dec.Token()
-				if err != nil {
-					return nil, err
-				}
-				k := kt.(string)
-				v, err := jqDecode(dec)
-				if err != nil {
-					return nil, err
-				}
-				if _, seen := o.values[k]; !seen {
-					o.keys = append(o.keys, k)
-				}
-				o.values[k] = v
-			}
-			_, err := dec.Token()
-			return o, err
-		case '[':
-			a := []any{}
-			for dec.More() {
-				v, err := jqDecode(dec)
-				if err != nil {
-					return nil, err
-				}
-				a = append(a, v)
-			}
-			_, err := dec.Token()
-			return a, err
-		}
-		return nil, fmt.Errorf("unexpected %v", t)
-	}
-	return tok, nil
-}
-
-// jqAlt is `v // alt`: alt when v is null or false.
-func jqAlt(v, alt any) any {
-	if v == nil || v == false {
-		return alt
-	}
-	return v
-}
-
-// jqRaw is how jq -r prints a value: a string raw, anything else as JSON,
-// objects and arrays indented.
-func jqRaw(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return jqJSON(v, "")
-}
-
-// jqJSON is jq's JSON for v, pretty printed with two spaces when indent is
-// not "" ... and compact (tojson) when it is called with indent "-".
-func jqJSON(v any, indent string) string {
-	pretty := indent != "-"
-	if !pretty {
-		indent = ""
-	}
-	switch x := v.(type) {
-	case nil:
-		return "null"
-	case bool:
-		if x {
-			return "true"
-		}
-		return "false"
-	case json.Number:
-		return string(x)
-	case string:
-		return jqString(x)
-	case []any:
-		if len(x) == 0 {
-			return "[]"
-		}
-		var parts []string
-		for _, e := range x {
-			if pretty {
-				parts = append(parts, indent+"  "+jqJSON(e, indent+"  "))
-			} else {
-				parts = append(parts, jqJSON(e, "-"))
-			}
-		}
-		if pretty {
-			return "[\n" + strings.Join(parts, ",\n") + "\n" + indent + "]"
-		}
-		return "[" + strings.Join(parts, ",") + "]"
-	case *jqObject:
-		if len(x.keys) == 0 {
-			return "{}"
-		}
-		var parts []string
-		for _, k := range x.keys {
-			if pretty {
-				parts = append(parts, indent+"  "+jqJSON(k, "-")+": "+jqJSON(x.values[k], indent+"  "))
-			} else {
-				parts = append(parts, jqJSON(k, "-")+":"+jqJSON(x.values[k], "-"))
-			}
-		}
-		if pretty {
-			return "{\n" + strings.Join(parts, ",\n") + "\n" + indent + "}"
-		}
-		return "{" + strings.Join(parts, ",") + "}"
-	}
-	return ""
-}
-
-// jqString is a string as jq writes it in JSON.
-func jqString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch {
-		case r == '"':
-			b.WriteString(`\"`)
-		case r == '\\':
-			b.WriteString(`\\`)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\t':
-			b.WriteString(`\t`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r == '\b':
-			b.WriteString(`\b`)
-		case r == '\f':
-			b.WriteString(`\f`)
-		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&b, `\u%04x`, r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-// jqJoin is jq 1.7's join(" "): over an array's elements or an object's
-// values, null as "", strings as they are, numbers and booleans as JSON, and
-// an error for an object or an array, or for input that cannot be iterated.
-func jqJoin(v any) (string, error) {
-	var elems []any
-	switch x := v.(type) {
-	case []any:
-		elems = x
-	case *jqObject:
-		for _, k := range x.keys {
-			elems = append(elems, x.values[k])
-		}
-	default:
-		return "", fmt.Errorf("cannot iterate over %T", v)
-	}
-	var b strings.Builder
-	for i, e := range elems {
-		if i > 0 {
-			b.WriteString(" ")
-		}
-		switch x := e.(type) {
-		case nil:
-		case string:
-			b.WriteString(x)
-		case bool, json.Number:
-			b.WriteString(jqJSON(x, "-"))
-		default:
-			return "", fmt.Errorf("cannot add %T", e)
-		}
-	}
-	return b.String(), nil
 }
 
 // EstateS3 is estate_s3: run EstateS3Program in a throwaway container of the
