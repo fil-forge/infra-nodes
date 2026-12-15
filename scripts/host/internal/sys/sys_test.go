@@ -180,3 +180,22 @@ func TestGlobSkipsDotNames(t *testing.T) {
 		t.Errorf("Glob of dot names = %v", got)
 	}
 }
+
+// Stop takes down the command and the processes it started.
+func TestRunnerStop(t *testing.T) {
+	stop := make(chan struct{})
+	done := make(chan sys.Result, 1)
+	go func() {
+		done <- sys.ExecRunner{}.Run(sys.Cmd{Argv: []string{"sh", "-c", "sleep 30 & wait"}, Stop: stop})
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(stop)
+	select {
+	case r := <-done:
+		if r.Code != 128+15 && r.Code != 128+9 {
+			t.Errorf("Code = %d, want death by signal", r.Code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the command outlived Stop")
+	}
+}

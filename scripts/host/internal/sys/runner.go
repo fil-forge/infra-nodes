@@ -26,7 +26,16 @@ type Cmd struct {
 	// Stdout and Stderr receive the output as it is written. Nil captures it
 	// into the Result instead.
 	Stdout, Stderr io.Writer
+	// Stop, when closed, takes the command down with everything it started:
+	// it runs in a process group of its own, which gets SIGTERM and, after
+	// StopGrace, SIGKILL, as `kill -- -pid` does in a shell. Ctrl+C at a
+	// terminal then no longer reaches it directly, so the caller forwards it
+	// by closing Stop.
+	Stop <-chan struct{}
 }
+
+// StopGrace is how long a stopped command has between SIGTERM and SIGKILL.
+const StopGrace = 10 * time.Second
 
 // Result is how a command ended.
 type Result struct {
@@ -84,15 +93,24 @@ func (ExecRunner) Run(c Cmd) Result {
 	}
 	// The command's own children, such as a sleep a stub execs, die with it
 	// on a timeout rather than holding its output open.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: c.Timeout > 0}
+	group := c.Timeout > 0 || c.Stop != nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: group}
 	cmd.Cancel = func() error {
-		if c.Timeout > 0 && cmd.Process != nil {
+		if group && cmd.Process != nil {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 		return cmd.Process.Kill()
 	}
 	cmd.WaitDelay = time.Second
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		finished := make(chan struct{})
+		if c.Stop != nil {
+			go stopGroup(cmd.Process.Pid, c.Stop, finished)
+		}
+		err = cmd.Wait()
+		close(finished)
+	}
 	r := Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
 	switch {
 	case err == nil:
@@ -112,4 +130,20 @@ func (ExecRunner) Run(c Cmd) Result {
 		}
 	}
 	return r
+}
+
+// stopGroup signals process group pid once stop is closed: SIGTERM, then
+// SIGKILL to whatever is left after StopGrace, unless the command finished.
+func stopGroup(pid int, stop <-chan struct{}, finished <-chan struct{}) {
+	select {
+	case <-finished:
+		return
+	case <-stop:
+	}
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	select {
+	case <-finished:
+	case <-time.After(StopGrace):
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }

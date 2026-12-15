@@ -313,17 +313,18 @@ func (p *provision) runDeployStreamingPiriLog() {
 	var mu sync.Mutex
 	stdout, stderr := syncWriter{&mu, p.Stdout}, syncWriter{&mu, p.Stderr}
 
-	// An interrupt stops this run only once the deploy has stopped: the
-	// deploy holds the deploy lock, and one left running on its own keeps it
-	// for the full hour the next run would wait. Ctrl+C reaches the deploy
-	// too, which shares the terminal's process group.
+	// The deploy leads a process group of its own, and an interrupt takes the
+	// whole group down before this run stops. A deploy left running on its own
+	// would carry on outside the deploy lock, which it inherited as
+	// FILONE_DEPLOY_LOCK_HELD and which this process releases when it exits.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signals)
 
+	stop := make(chan struct{})
 	done := make(chan sys.Result, 1)
 	go func() {
-		done <- p.Exec(sys.Cmd{Argv: []string{p.Self, DeployCommand}, Stdout: stdout, Stderr: stderr})
+		done <- p.Exec(sys.Cmd{Argv: []string{p.Self, DeployCommand}, Stdout: stdout, Stderr: stderr, Stop: stop})
 	}()
 
 	since := p.Now().Unix()
@@ -337,6 +338,7 @@ wait:
 		case <-signals:
 			interrupted = true
 			stdout.Write([]byte("\n  interrupted; stopping the deploy\n"))
+			close(stop)
 			result = <-done
 			break wait
 		default:
