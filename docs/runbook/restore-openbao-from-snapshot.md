@@ -201,6 +201,10 @@ starts from the same state. The snapshot file stays in place for that run.
 scripts/host/provision-platform.sh
 ```
 
+On a node with other machines on the OpenBao peer link, staging today, they rejoin the restored
+store afterwards, as [Rejoin after the leader's store is replaced](add-machine-to-node.md#rejoin-after-the-leaders-store-is-replaced)
+describes.
+
 On a restored store it skips the seal token and the init, and mints a host token if the restore
 moved the old one aside. It finds the backup key in the restored store, checks that the key can
 write, uploads a snapshot of the restored store and enables the snapshot timer. It mints a new

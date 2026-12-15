@@ -1,0 +1,111 @@
+# A node runs on machines, configured from this repository
+
+A node can run on more than one machine. Staging's `eu-central-3` runs on machine `a`
+(23.83.66.244), which runs everything, and machine `b` (172.255.232.182), which runs OpenBao,
+joined to `a`'s store as a Raft non-voter, and Alloy. `b` is the standby of the
+[standby RFC](https://github.com/fil-one/RFC/pull/47). This record covers how a machine is named,
+configured and joined. The runtime role, which says which machine serves the apps, Postgres on `b`
+and the switchover are later work.
+
+## Naming a machine
+
+Each machine has a letter. `FILONE_MACHINE` in its `/etc/fil-one/node.conf` says which letter the
+box is, and `nodes/<node>/machines/<letter>/` holds what git knows about it. Git never says which
+machine is active: the role changes at a failover, faster than a commit can reach the node, so it
+stays out of the repository. A node without a `machines/` directory behaves as it did before.
+
+Letters name machines and never roles, because the names last longer than the roles do. Machine
+`b` is the standby today and the leader after a failover. The Raft node ids follow the letter for
+the same reason: an id is permanent, and a promotion's `peers.json` has to quote it exactly. Machine
+`b` is `filone-staging-eu-central-3-b`. Machine `a` keeps `filone-staging-eu-central-3`, the id its
+store was created with, until its first rejoin empties the store; it becomes `…-a` then.
+
+## What lives where
+
+| File | Holds |
+|---|---|
+| `machines/<letter>/machine.env` | the machine's control and data paths, its OpenBao node id and address, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
+| `machines/<letter>/platform-versions.env` | image pins that override `platform/versions.env` on that machine alone. Empty outside a rolling upgrade. |
+| `machines/<letter>/openbao.crt` | the machine's OpenBao certificate, which its peers pin |
+| `/etc/fil-one/node.conf` | `FILONE_MACHINE`, and temporary switches such as `FILONE_POSTGRES=false` |
+
+A commit to one machine's files redeploys that machine alone. A machine's pins are its platform's,
+and its `machine.env` feeds both of its projects, as `node.env` does.
+
+`FILONE_POSTGRES=false` is a switch in `node.conf`, like `FILONE_HOST_CADDY`, because it describes
+the machine's current state rather than its configuration. It adds an override file that gives
+Postgres a profile nothing enables, so machine `a`'s service definitions and their config hashes do
+not change. A machine without Postgres runs no apps: reconcile skips the apps project, the WAL and
+archive reports and the region-key renewal there, and `deploy-apps.sh` and `provision-apps.sh`
+refuse to run.
+
+A rolling upgrade pins the new image on one machine first, through its `platform-versions.env`,
+then on the other, and then folds the pin back into `versions.env`. Postgres moves by minor
+versions only this way, because streaming replication needs both machines on one major version.
+
+## The machine label
+
+Every series and stream carries `filone_machine="<letter>"`, so both machines of a node, which
+carry the same `node`, are told apart. On every machine whose Alloy runs in compose, prod's and
+staging's alike, `config.alloy` takes the label from `FILONE_MACHINE` in Alloy's environment, and
+the platform's `compose.yml` refuses to start Alloy without it. One `config.alloy` then serves
+every machine of a node. Staging's machine `a` ships through its host's own Alloy, which is edited
+by hand. [Labels](../observability.md#labels) says why the label is not called `machine`.
+
+## The OpenBao peer link
+
+The machines' OpenBao instances talk over a TLS listener on port 8210 and the cluster port 8201,
+both published on each machine's public address. The machines have no private network between
+them.
+
+- **Firewall.** UFW does not filter a port Docker publishes, so an nftables table, `filone_openbao`,
+  drops both ports for every address except the peers'. The peers are the other machines'
+  addresses in git. `filone-openbao-firewall.service` loads it at boot, before Docker, and every
+  reconcile pass loads it again.
+- **Certificates.** Each machine generates its own key and a self-signed certificate for its
+  address, valid for two years, and commits only the certificate. A peer pins that certificate as
+  the only CA it trusts, so no public CA and no private CA is needed, and a machine's key never
+  leaves it.
+- **Membership.** A new machine joins with `raft join -non-voter`, from `join-openbao.sh`, which
+  fails unless the Raft configuration lists it as a non-voter. A non-voter never counts towards
+  the quorum, so a standby that is down does not take the node's OpenBao with it.
+
+A pinned certificate has limits:
+
+- **Revocation.** There is none. A leaked key is good, from the peer's address, until a new
+  certificate is committed and every peer has reconciled. The firewall narrows who can use it to
+  that one address.
+- **Rotation.** It takes a commit, a reconcile pass on every peer and a restart of the rotated
+  OpenBao. [Rotate a peer certificate](../runbook/rotate-openbao-peer-certificate.md) carries two
+  pins through it, so a join or redirect never meets a certificate its peer does not trust.
+- **Expiry.** The certificate expires after two years. `openbao_peer_tls_not_after_timestamp_seconds`
+  alerts 30 days before.
+- **What the pin covers.** It protects the API port, at a join and on a redirect. Replication
+  between machines already joined runs on OpenBao's own cluster certificates, so a pin that stops
+  matching breaks the next join and nothing already running. `openbao_peer_pin_match` reports it.
+
+Machine `a` publishes its listener under its existing node id and address, so joining `b` changes
+nothing in `a`'s store.
+
+## Tokens
+
+Each machine claims its own unseal token from central and mints its own host token. The host token
+lives in `/etc/fil-one/bao-token`, and `provision-host-token.sh` revokes only the token in that
+file, so minting `b`'s leaves `a`'s alone. The store itself is shared, so both host tokens read the
+same secrets, which are the node's own and already on both machines.
+
+`provision-platform.sh` refuses to initialise an empty store on a machine whose node lists peers,
+unless `--first-machine` says it starts the store. A machine meant to join therefore cannot start a
+second store by mistake. `--joined` runs the steps a joined machine still needs: the Grafana push
+token, if the store lacks it, and the platform.
+
+## The Grafana push token
+
+Machine `b` pushes with prod's appliance token, which the operator pastes at the provisioning
+prompt and which is stored in the node's OpenBao. A leak from staging, or a rotation of the token,
+therefore touches prod as well. A staging-only token is the safer follow-up.
+
+## Backups
+
+Machine `b` takes no backups: `provision-backups.sh` is not run there, and its snapshot timer stays
+off. Machine `a` snapshots the one store both machines share.
