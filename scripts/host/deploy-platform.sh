@@ -73,7 +73,9 @@ bao_is_unsealed || die "OpenBao is sealed. Either the seal token is revoked or e
 # Also renewed on every reconcile pass, so this one is for the operator running
 # this script by hand on a node that has been quiet.
 renew_bao_token
-renew_ingot_regionkey_token
+# Only where Ingot runs. A machine without apps would renew it through the
+# node's other OpenBao, and fail whenever that one is down.
+! machine_runs_postgres || renew_ingot_regionkey_token
 
 # The template of a node whose machines differ names every secret any of them
 # reads. A machine renders the ones it does not read empty, and no service it
