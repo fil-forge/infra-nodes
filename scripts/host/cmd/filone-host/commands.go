@@ -14,12 +14,18 @@ import (
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/importca"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/importfirewall"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/installtools"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/keygen"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/libhelper"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/onboardingrequest"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/pdpgate"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/provisionapps"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/reconcile"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/reloadstaginghostcaddy"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/reportimportcerts"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/reportpoolhealth"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/resetapps"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/setupvpn"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/storehiltproof"
 
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
 )
@@ -36,10 +42,16 @@ var commands = map[string]func(*sys.Host, []string){
 	importca.Name:               importca.Main,
 	importfirewall.Name:         importfirewall.Main,
 	installtools.Name:           installtools.Main,
+	keygen.Name:                 keygen.Main,
 	libhelper.Name:              libhelper.Main,
+	onboardingrequest.Name:      onboardingrequest.Main,
+	pdpgate.Name:                pdpgate.Main,
+	provisionapps.Name:          provisionapps.Main,
 	reconcile.Name:              reconcile.Main,
 	reloadstaginghostcaddy.Name: reloadstaginghostcaddy.Main,
 	reportimportcerts.Name:      reportimportcerts.Main,
 	reportpoolhealth.Name:       reportpoolhealth.Main,
+	resetapps.Name:              resetapps.Main,
 	setupvpn.Name:               setupvpn.Main,
+	storehiltproof.Name:         storehiltproof.Main,
 }
