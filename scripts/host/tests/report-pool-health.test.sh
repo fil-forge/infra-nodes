@@ -4,9 +4,11 @@
 #   scripts/host/tests/report-pool-health.test.sh
 #
 # The script runs as root and reads the pool through `zpool status`. Here a
-# stub zpool answers with JSON from a file in the case's state directory, in the
-# shape OpenZFS 2.4's `zpool status -j --json-int` prints, and appends every
-# call to a log. The script and lib.sh are copied into a temporary directory
+# stub zpool answers from files in the case's state directory and appends every
+# call to a log: `zpool version` with the release in zpool-version, 2.4.0 by
+# default, `zpool status -j --json-int` with status.json, in the shape OpenZFS
+# 2.4 prints, and `zpool status -p` with status.txt, in the shape OpenZFS 2.2
+# prints in the C locale. The script and lib.sh are copied into a temporary directory
 # with /etc/fil-one, /run/fil-one and /mnt moved under the case's own root, and
 # stub id, stat and install commands stand in for root, a mounted control
 # volume and root ownership. Nothing outside the temporary directory changes.
@@ -51,13 +53,24 @@ check() { # check <description> <command...>
 write_stubs() {
   local bin="$1"
 
-  # A file zpool-fails makes the call fail, as zpool does when the module is
-  # not loaded or the option is unknown to an older release.
+  # A file zpool-fails makes `zpool status` fail, as it does when the module
+  # is not loaded or the option is unknown to an older release.
   cat >"$bin/zpool" <<'STUB'
 #!/usr/bin/env bash
 echo "zpool $*" >>"$STUB_STATE/calls"
+if [ "$1" = version ]; then
+  version=2.4.0
+  [ -e "$STUB_STATE/zpool-version" ] && read -r version <"$STUB_STATE/zpool-version"
+  printf 'zfs-%s-1\nzfs-kmod-%s-1\n' "$version" "$version"
+  exit 0
+fi
 [ -e "$STUB_STATE/zpool-fails" ] && { echo "zpool stub: failing" >&2; exit 1; }
-cat "$STUB_STATE/status.json"
+if [ "$2" = -p ]; then
+  echo "LC_ALL=$LC_ALL TZ=$TZ" >>"$STUB_STATE/calls"
+  cat "$STUB_STATE/status.txt"
+else
+  cat "$STUB_STATE/status.json"
+fi
 STUB
 
   printf '#!/usr/bin/env bash\necho 0\n' >"$bin/id"
@@ -149,6 +162,27 @@ write_status() { # write_status <pool_json output>...
   } >"$STUB_STATE/status.json"
 }
 
+# One pool as OpenZFS 2.2's `zpool status -p` prints it, the scan line given
+# whole, and the read, write and checksum errors on the second disk.
+#   pool_text <name> <state> <scan line or -> <errors line> <read> <write> <cksum>
+pool_text() {
+  printf '  pool: %s\n state: %s\n' "$1" "$2"
+  [ "$3" = - ] || printf '  scan: %s\n' "$3"
+  printf 'config:\n\n'
+  printf '\tNAME        STATE     READ WRITE CKSUM\n'
+  printf '\t%-11s %-8s %5d %5d %5d\n' "$1" "$2" 0 0 0
+  printf '\t  mirror-0  %-8s %5d %5d %5d\n' "$2" 0 0 0
+  printf '\t    sda     ONLINE   %5d %5d %5d\n' 0 0 0
+  printf '\t    sdb     ONLINE   %5d %5d %5d\n' "$5" "$6" "$7"
+  printf '\nerrors: %s\n' "$4"
+}
+
+write_text() { # write_text <pool_text output>...
+  local pool
+  for pool in "$@"; do printf '%s\n\n' "$pool"; done >"$STUB_STATE/status.txt"
+  echo 2.2.2 >"$STUB_STATE/zpool-version"
+}
+
 # --- Cases -------------------------------------------------------------------
 
 new_case() {
@@ -201,6 +235,7 @@ said() { grep -qF -- "$1" "$CASE/output"; }
 has_line() { [ -f "$PROM" ] && grep -qxF -- "$1" "$PROM"; }
 lacks_metric() { [ -f "$PROM" ] && ! grep -q "^$1[{ ]" "$PROM"; }
 called() { grep -qxF -- "$1" "$STUB_STATE/calls"; }
+not_called() { ! called "$1"; }
 no_temp_files() { [ -z "$(find "$METRICS" -name '.*' -type f 2>/dev/null)" ]; }
 mode_is() { [ -n "$(find "$1" -perm "$2")" ]; }
 
@@ -230,6 +265,7 @@ write_status "$(pool_json data ONLINE SCRUB FINISHED 1700000000 0 0 0)"
 run_report
 check "succeeds" succeeded
 check "asks zpool for every pool as JSON with integers" called "zpool status -j --json-int"
+check "on 2.4, does not read the text" not_called "zpool status -p"
 check "writes zfs_pool.prom readable by Alloy" mode_is "$PROM" 644
 check "the file parses as one family per name" well_formed
 check "reports the scrub's errors" has_line 'zfs_pool_scan_errors{zpool="data",function="scrub"} 0'
@@ -319,6 +355,134 @@ run_report
 check "exits non-zero" failed
 check "leaves the last report in place" cmp -s "$PROM" "$CASE/previous.prom"
 check "leaves no temporary file behind" no_temp_files
+show_output_on_failure "$before"
+
+before=$failures
+new_case "ZFS 2.2, last scrub clean"
+write_text "$(pool_text sp-pool ONLINE \
+  'scrub repaired 0B in 01:02:03 with 0 errors on Thu Dec  4 01:26:04 2025' \
+  'No known data errors' 1 2 3)"
+run_report
+check "succeeds" succeeded
+check "reads the text, with exact numbers" called "zpool status -p"
+check "in the C locale and UTC" called "LC_ALL=C TZ=UTC"
+check "does not ask for JSON" not_called "zpool status -j --json-int"
+check "the file parses as one family per name" well_formed
+check "reports the scrub's errors" has_line 'zfs_pool_scan_errors{zpool="sp-pool",function="scrub"} 0'
+check "reports when the scrub ended" has_line 'zfs_pool_scan_end_timestamp{zpool="sp-pool",function="scrub"} 1764811564'
+check "reports the pool's data errors" has_line 'zfs_pool_data_errors{zpool="sp-pool"} 0'
+check "reports the root vdev" has_line 'zfs_pool_vdev_errors{zpool="sp-pool",vdev="sp-pool",type="read"} 0'
+check "reports the mirror" has_line 'zfs_pool_vdev_errors{zpool="sp-pool",vdev="mirror-0",type="write"} 0'
+check "reports each disk's read errors" has_line 'zfs_pool_vdev_errors{zpool="sp-pool",vdev="sdb",type="read"} 1'
+check "reports each disk's write errors" has_line 'zfs_pool_vdev_errors{zpool="sp-pool",vdev="sdb",type="write"} 2'
+check "reports each disk's checksum errors" has_line 'zfs_pool_vdev_errors{zpool="sp-pool",vdev="sdb",type="checksum"} 3'
+check "leaves no temporary file behind" no_temp_files
+show_output_on_failure "$before"
+
+before=$failures
+new_case "ZFS 2.2, scrub found errors, two pools"
+write_text "$(pool_text sp-pool ONLINE \
+  'scrub repaired 4096B in 1 days 02:03:04 with 3 errors on Sun Dec 14 03:00:10 2025' \
+  "2 data errors, use '-v' for a list" 0 0 7)" \
+  "$(pool_text spare ONLINE 'resilvered 1048576B in 00:10:00 with 0 errors on Mon Dec 15 09:12:00 2025' \
+  'No known data errors' 0 0 0)"
+run_report
+check "succeeds" succeeded
+check "reports the scrub's errors" has_line 'zfs_pool_scan_errors{zpool="sp-pool",function="scrub"} 3'
+check "reads a scrub that took over a day" has_line 'zfs_pool_scan_end_timestamp{zpool="sp-pool",function="scrub"} 1765681210'
+check "reports the permanent data errors" has_line 'zfs_pool_data_errors{zpool="sp-pool"} 2'
+check "reports the disk's checksum errors" has_line 'zfs_pool_vdev_errors{zpool="sp-pool",vdev="sdb",type="checksum"} 7'
+check "reports the second pool's resilver" has_line 'zfs_pool_scan_end_timestamp{zpool="spare",function="resilver"} 1765789920'
+check "keeps each pool's vdevs apart" has_line 'zfs_pool_vdev_errors{zpool="spare",vdev="sdb",type="checksum"} 0'
+check "the file parses as one family per name" well_formed
+show_output_on_failure "$before"
+
+before=$failures
+new_case "ZFS 2.2, resilver in progress"
+write_text "$(pool_text sp-pool DEGRADED 'resilver in progress since Mon Dec 15 09:12:00 2025' \
+  'No known data errors' 0 0 0)"
+run_report
+check "succeeds" succeeded
+check "reports no end time while it runs" has_line 'zfs_pool_scan_end_timestamp{zpool="sp-pool",function="resilver"} 0'
+check "reports no scan errors, which the text does not give" lacks_metric zfs_pool_scan_errors
+check "the file parses as one family per name" well_formed
+show_output_on_failure "$before"
+
+before=$failures
+new_case "ZFS 2.2, scrub canceled"
+write_text "$(pool_text sp-pool ONLINE 'scrub canceled on Sun Dec 14 03:00:10 2025' \
+  'No known data errors' 0 0 0)"
+run_report
+check "succeeds" succeeded
+check "reports when it was canceled" has_line 'zfs_pool_scan_end_timestamp{zpool="sp-pool",function="scrub"} 1765681210'
+check "reports no scan errors, which the text does not give" lacks_metric zfs_pool_scan_errors
+show_output_on_failure "$before"
+
+before=$failures
+new_case "ZFS 2.2, never scanned"
+write_text "$(pool_text sp-pool ONLINE 'none requested' 'No known data errors' 0 0 0)"
+run_report
+check "succeeds" succeeded
+check "reports no scan" lacks_metric zfs_pool_scan_end_timestamp
+check "still reports the data errors" has_line 'zfs_pool_data_errors{zpool="sp-pool"} 0'
+check "the file parses as one family per name" well_formed
+show_output_on_failure "$before"
+
+before=$failures
+new_case "ZFS 2.2, text with no pool in it"
+write_text "$(pool_text sp-pool ONLINE 'none requested' 'No known data errors' 0 0 0)"
+run_report
+cp "$PROM" "$CASE/previous.prom" 2>/dev/null || echo "no first report" >"$CASE/previous.prom"
+echo "no pools available" >"$STUB_STATE/status.txt"
+run_report
+check "exits non-zero" failed
+check "says it could not read the text" said "could not read zpool status output as text"
+check "leaves the last report in place" cmp -s "$PROM" "$CASE/previous.prom"
+check "leaves no temporary file behind" no_temp_files
+show_output_on_failure "$before"
+
+malformed_text_cases=(
+  "an unknown scan line|error scrub in progress since Sun Dec 14 03:00:10 2025|No known data errors|unknown scan line in pool sp-pool"
+  "no errors: line|none requested||no errors: line for pool sp-pool"
+)
+for malformed in "${malformed_text_cases[@]}"; do
+  IFS='|' read -r description scan errors message <<<"$malformed"
+  before=$failures
+  new_case "ZFS 2.2, text with $description"
+  write_text "$(pool_text sp-pool ONLINE "$scan" "${errors:-No known data errors}" 0 0 0)"
+  [ -n "$errors" ] || sed -i.bak '/^errors:/d' "$STUB_STATE/status.txt"
+  run_report
+  check "fails, saying $message" said "$message"
+  show_output_on_failure "$before"
+done
+
+before=$failures
+new_case "ZFS 2.2, pool with no vdev rows"
+printf '  pool: sp-pool\n state: ONLINE\nconfig:\n\n\tNAME        STATE     READ WRITE CKSUM\n\nerrors: No known data errors\n' \
+  >"$STUB_STATE/status.txt"
+echo 2.2.2 >"$STUB_STATE/zpool-version"
+run_report
+check "fails, naming the pool" said "no vdev rows for pool sp-pool"
+check "writes nothing" test ! -e "$PROM"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "ZFS 2.3.0, the first release with JSON"
+write_status "$(pool_json data ONLINE SCRUB FINISHED 1700000000 0 0 0)"
+echo 2.3.0 >"$STUB_STATE/zpool-version"
+run_report
+check "asks for JSON" called "zpool status -j --json-int"
+check "reports from it" has_line 'zfs_pool_scan_errors{zpool="data",function="scrub"} 0'
+show_output_on_failure "$before"
+
+before=$failures
+new_case "zpool version unreadable"
+write_status "$(pool_json data ONLINE SCRUB FINISHED 1700000000 0 0 0)"
+echo "" >"$STUB_STATE/zpool-version"
+run_report
+check "exits non-zero" failed
+check "says what it could not read" said "could not read the OpenZFS release"
+check "writes nothing" test ! -e "$PROM"
 show_output_on_failure "$before"
 
 before=$failures
