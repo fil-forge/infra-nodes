@@ -41,6 +41,10 @@ x-piri-base: &piri-base
     # init. It is an env var because `piri init` ignores `[pdp.aggregation]`
     # in piri-base-config.toml.
     PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 50
+    # How long an accepted blob waits before CommP, down from Piri's default
+    # of 1h so test uploads reach AddRoots sooner (Shortcut 2167). Serve reads
+    # it and init does not, so a change does not re-run init.
+    PIRI_PDP_AGGREGATION_COMMP_DELAY: 10m
   healthcheck:
     test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/readyz | grep -qE '\"status\":[[:space:]]*\"ok\"'"]
     start_interval: 2s
