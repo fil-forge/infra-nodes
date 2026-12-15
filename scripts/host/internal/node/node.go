@@ -38,6 +38,9 @@ const (
 	DefaultDataDir    = "/mnt/fil-one/data"
 	DefaultLockFile   = "/run/fil-one/deploy.lock"
 	DeployLockWait    = 3600 * time.Second
+
+	DefaultPostgres18Dir     = "/var/lib/fil-one/postgresql"
+	DefaultPostgresAlpineDir = "/var/lib/fil-one/postgres"
 )
 
 // Node is a host command's view of the node: the Host it runs on and what
@@ -64,6 +67,24 @@ type Node struct {
 	// DeployLockWait is how long TakeDeployLock waits.
 	DeployLockWait time.Duration
 
+	// StoppedApps is FILONE_STOPPED_APPS: the containers StopApps stopped,
+	// each after a space, for StartApps.
+	StoppedApps string
+
+	// Postgres18Dir and PostgresAlpineDir are FILONE_POSTGRES_18_DIR and
+	// FILONE_POSTGRES_ALPINE_DIR, which RequireResetForPostgres18 watches.
+	// Neither is taken from the environment, which could switch the check
+	// off; a test sets them.
+	Postgres18Dir     string
+	PostgresAlpineDir string
+
+	// Backup is what LoadBackupTarget read: lib.sh's backup_* variables.
+	Backup BackupTarget
+	// S3PutStatus and S3PutError are S3_PUT_STATUS and S3_PUT_ERROR, what
+	// S3PutFile's last refused put answered.
+	S3PutStatus string
+	S3PutError  string
+
 	// unlock releases the deploy lock this process took, if any.
 	unlock func()
 }
@@ -76,6 +97,9 @@ func New(h *sys.Host) *Node {
 		DataDir:        DefaultDataDir,
 		DeployLockFile: h.Env.Default("FILONE_DEPLOY_LOCK_FILE", DefaultLockFile),
 		DeployLockWait: DeployLockWait,
+
+		Postgres18Dir:     DefaultPostgres18Dir,
+		PostgresAlpineDir: DefaultPostgresAlpineDir,
 	}
 }
 

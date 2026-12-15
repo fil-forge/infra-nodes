@@ -160,3 +160,23 @@ func TestMainDie(t *testing.T) {
 		t.Error(code, cleaned)
 	}
 }
+
+func TestGlobSkipsDotNames(t *testing.T) {
+	f := &sys.Files{Root: t.TempDir(), UID: -1, GID: -1}
+	for _, p := range []string{"/d/a.service", "/d/.a.service", "/d/b.service"} {
+		if _, err := f.Install(p, nil, 0o644); err != nil {
+			if err := f.MkdirAll("/d", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Install(p, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := f.Glob("/d/*.service"); len(got) != 2 {
+		t.Errorf("Glob = %v", got)
+	}
+	if got := f.Glob("/d/.*.service"); len(got) != 1 {
+		t.Errorf("Glob of dot names = %v", got)
+	}
+}

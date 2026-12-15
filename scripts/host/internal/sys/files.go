@@ -224,15 +224,35 @@ func (f *Files) Touch(p string) error {
 }
 
 // Glob is the shell's glob with nullglob: matches in sorted order, by the
-// node's path, and none when nothing matches.
+// node's path, and none when nothing matches. As in bash without dotglob, a
+// wildcard never matches a name's leading dot.
 func (f *Files) Glob(pattern string) []string {
 	matches, _ := filepath.Glob(f.Path(pattern))
 	sort.Strings(matches)
 	out := make([]string, 0, len(matches))
 	for _, m := range matches {
+		if hiddenMatch(pattern, f.Unroot(m)) {
+			continue
+		}
 		out = append(out, f.Unroot(m))
 	}
 	return out
+}
+
+// hiddenMatch reports whether match has a dot-name in a path element where
+// pattern's element does not start with a literal dot.
+func hiddenMatch(pattern, match string) bool {
+	pe := strings.Split(pattern, "/")
+	me := strings.Split(match, "/")
+	if len(pe) != len(me) {
+		return false
+	}
+	for i := range pe {
+		if strings.HasPrefix(me[i], ".") && !strings.HasPrefix(pe[i], ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadDir lists a directory's entry names in sorted order.
