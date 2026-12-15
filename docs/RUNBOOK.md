@@ -914,8 +914,14 @@ there, as root:
 ```sh
 git clone --branch main https://github.com/fil-forge/infra-nodes.git /opt/fil-one/infra-nodes
 cd /opt/fil-one/infra-nodes
-JUMP_HOST_ADDRESS=<jump host address> scripts/host/bootstrap-prod-us-east-2.sh
+JUMP_HOST_ADDRESS=<jump host address> scripts/host/bootstrap-prod-us-east-2.sh <machine>
 ```
+
+`<machine>` is the host's letter within the node, `a` or `b`. Bootstrap writes it to
+`/etc/fil-one/node.conf` as `FILONE_MACHINE`. It refuses any other value, a missing one, and a
+letter other than the one `node.conf` already records, so a rerun with the wrong letter cannot
+relabel a live machine. To rerun bootstrap, pass the letter the host already has:
+`grep FILONE_MACHINE /etc/fil-one/node.conf` shows it.
 
 Bootstrap refuses to run from a checkout anywhere else.
 [The storage record](decisions/2026-11-prod-us-east-2.md#the-checkout) says why the
@@ -1210,8 +1216,8 @@ From here, changes reach the node by being merged. The node tracks whatever `FIL
 `/etc/fil-one/node.conf` names, which bootstrap writes as `main`.
 
 On prod/us-east-2, `node.conf` also holds `FILONE_MACHINE`, the machine within the node, which
-bootstrap writes as `a`. Alloy ships it as the `filone_machine` label, and the platform's
-`compose.yml` refuses to start without it. A prod host bootstrapped before the key existed needs it
+bootstrap writes from its argument. Alloy ships it as the `filone_machine` label, and the platform's
+`compose.yml` refuses to start without it. Machine a, bootstrapped before the key existed, needs it
 added by hand, before a deploy that reads it:
 
 ```sh
