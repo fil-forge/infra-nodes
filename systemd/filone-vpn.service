@@ -16,9 +16,9 @@ Before=strongswan.service filone-vpn-health.timer
 Type=oneshot
 RemainAfterExit=yes
 # The checkout lives where /etc/fil-one/node.conf says. systemd will not take a
-# variable as the program itself, hence bash in front.
+# variable as the program itself, hence env in front.
 EnvironmentFile=/etc/fil-one/node.conf
-ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/setup-vpn.sh up
+ExecStart=/usr/bin/env ${FILONE_CHECKOUT}/bin/filone-host setup-vpn up
 TimeoutStartSec=60
 
 [Install]

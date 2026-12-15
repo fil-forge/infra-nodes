@@ -67,9 +67,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # VERBOSE=1 keeps every check's line in the log, where a laptop run
-      # prints only the failing files' output.
-      - run: make check-script-tests VERBOSE=1
+      # The Go version go.mod names. The build cache is kept between runs,
+      # keyed on go.mod since the module has no dependencies and so no go.sum,
+      # which is what keeps a run from compiling the standard library again.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+
+      # gofmt and go vet over the host commands, which also type-checks them.
+      - run: make check-go
+
+      # The host commands' Go tests and the CI scripts' shell tests, side by
+      # side. VERBOSE=1 keeps every shell check's line in the log, where a
+      # laptop run prints only the failing files' output.
+      - run: make test VERBOSE=1
 
   compose:
     runs-on: ubuntu-latest

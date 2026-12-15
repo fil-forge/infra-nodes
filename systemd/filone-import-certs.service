@@ -12,9 +12,9 @@ After=docker.service
 [Service]
 Type=oneshot
 # The checkout lives where /etc/fil-one/node.conf says. systemd will not take a
-# variable as the program itself, hence bash in front.
+# variable as the program itself, hence env in front.
 EnvironmentFile=/etc/fil-one/node.conf
-ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/report-import-certs.sh
+ExecStart=/usr/bin/env ${FILONE_CHECKOUT}/bin/filone-host report-import-certs
 # A run reads two files and a handful of certificates from OpenBao, in seconds.
 # One that hangs on Docker or OpenBao gives up rather than pile up behind the
 # timer.

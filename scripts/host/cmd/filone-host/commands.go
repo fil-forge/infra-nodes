@@ -1,0 +1,7 @@
+// Code generated from the packages under scripts/host/internal/commands. DO NOT EDIT.
+
+package main
+
+import "github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
+
+var commands = map[string]func(*sys.Host, []string){}
