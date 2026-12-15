@@ -10,9 +10,9 @@ ConditionPathExists=/proc/spl/kstat/zfs
 [Service]
 Type=oneshot
 # The checkout lives where /etc/fil-one/node.conf says. systemd will not take a
-# variable as the program itself, hence bash in front.
+# variable as the program itself, hence env in front.
 EnvironmentFile=/etc/fil-one/node.conf
-ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/report-pool-health.sh
+ExecStart=/usr/bin/env ${FILONE_CHECKOUT}/bin/filone-host report-pool-health
 # zpool status returns in well under a second. A pool whose I/O is suspended
 # can block it, and the run gives up rather than pile up behind the timer.
 TimeoutStartSec=60

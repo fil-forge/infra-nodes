@@ -11,7 +11,7 @@
 SHELL := /bin/bash
 
 .PHONY: check
-check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-import-replicas \
+check: check-tofu check-shell check-go check-go-tests check-script-tests check-compose check-bind-mounts check-import-replicas \
   check-import-ca
 
 # -backend=false because validating a root does not need its state, and reaching
@@ -27,36 +27,36 @@ check-tofu:
 	  tofu -chdir="$$root" validate; \
 	done
 
-# The host scripts run as root on a box nobody watches, so a quoting mistake in
-# one of them is an outage rather than a typo.
-#
-# -x follows the `. lib.sh` in each script, so the helpers it defines are checked
-# in the context that uses them. -P SCRIPTDIR is what lets it find that file: the
-# scripts source it through a `$(dirname ...)` that no static check can resolve.
-# The CI scripts source nothing, so they need neither flag.
-#
-# Following lib.sh costs about a second per host script, and that line is nearly
-# all of the target's time, so its files are checked JOBS at a time, one
-# shellcheck per file. Each file's warnings go to their own file and are printed
-# in list order once every check has ended, so the output of two files never
-# interleaves.
+# The scripts that stay shell: the CI helpers and the ones that run inside a
+# node's containers. None of them sources another file, so shellcheck needs no
+# flags to follow one.
 .PHONY: check-shell
 check-shell:
-	@set -euo pipefail; \
-	[[ "$(JOBS)" =~ ^[1-9][0-9]*$$ ]] || { echo "JOBS must be a positive number, got '$(JOBS)'" >&2; exit 1; }; \
-	out_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/check-shell.XXXXXX")"; \
-	trap 'rm -rf "$$out_dir"' EXIT; \
-	files=(scripts/host/*.sh $(SCRIPT_TESTS)); \
-	status=0; \
-	printf '%s\0' "$${files[@]}" | \
-	  xargs -0 -n 1 -P $(JOBS) sh -c 'exec shellcheck -x -P SCRIPTDIR "$$2" >"$$1/$$(printf %s "$$2" | tr / %)" 2>&1' check-shell "$$out_dir" || \
-	  status=$$?; \
-	for file in "$${files[@]}"; do \
-	  cat "$$out_dir/$$(printf %s "$$file" | tr / %)" || status=1; \
-	done; \
-	exit "$$status"
 	find nodes -name '*.sh' -exec shellcheck {} +
-	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh
+	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh $(SCRIPT_TESTS)
+
+# The host commands are Go, in one program a node runs from bin/filone-host in
+# its checkout. Standard library only, so nothing is downloaded to build it.
+GO_PACKAGES := ./scripts/host/...
+
+.PHONY: build
+build:
+	go build -o bin/filone-host ./scripts/host/cmd/filone-host
+
+# The host commands run as root on a box nobody watches. gofmt and go vet are
+# the lint; the type check is the compile both of them and go test make.
+.PHONY: check-go
+check-go:
+	@set -euo pipefail; \
+	unformatted="$$(gofmt -l scripts/host)"; \
+	[ -z "$$unformatted" ] || { echo "not gofmt-formatted:" >&2; echo "$$unformatted" >&2; exit 1; }
+	go vet $(GO_PACKAGES)
+
+# The host commands' tests run in-process against fakes, so they need no root,
+# no node and no Docker.
+.PHONY: check-go-tests
+check-go-tests:
+	go test $(GO_PACKAGES)
 
 # Every *.test.sh in the repository, at any depth, committed or new. Listed
 # through git, so a git worktree nested in the checkout, such as one under
@@ -82,8 +82,11 @@ JOBS ?= $(shell getconf _NPROCESSORS_ONLN)
 VERBOSE ?=
 SCRIPT_TEST_RUNS := $(addprefix run-script-test/,$(if $(SCRIPT_TESTS),$(shell ls -S $(SCRIPT_TESTS))))
 
+# Both suites at once: the Go tests take a few seconds and the shell tests are
+# bounded by their slowest file.
 .PHONY: test
-test: check-script-tests
+test:
+	@$(MAKE) --no-print-directory -j2 check-go-tests check-script-tests
 
 .PHONY: check-script-tests
 check-script-tests:
@@ -204,7 +207,7 @@ check-bind-mounts:
 check-import-replicas:
 	scripts/ci/check-import-replicas.sh
 
-# scripts/host/import-ca.sh against the pinned OpenBao in dev mode: init,
+# filone-host import-ca against the pinned OpenBao in dev mode: init,
 # server, trust and sign, then a mutual-TLS handshake under Python 3.13 with
 # what they issued, which the stub tests cannot show. Needs a Docker daemon.
 .PHONY: check-import-ca

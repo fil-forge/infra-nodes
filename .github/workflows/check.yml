@@ -62,19 +62,52 @@ jobs:
 
       - run: make check-shell
 
-  script-tests:
+  # The host commands: gofmt, go vet and the Go tests, in a job of their own so
+  # they run beside the shell tests rather than after them.
+  go:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # VERBOSE=1 keeps every check's line in the log, where a laptop run
-      # prints only the failing files' output.
+      # The Go version go.mod names, and this job's build cache: saved under
+      # the hash of the Go sources, so it holds what the last change built,
+      # and restored from this job's latest when the sources have changed.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ github.job }}-${{ hashFiles('go.mod', 'scripts/host/**/*.go') }}
+          restore-keys: go-build-${{ github.job }}-
+
+      # gofmt and go vet, which also type-check the commands, side by side
+      # with the tests.
+      - run: make -j2 check-go check-go-tests
+
+  # The CI scripts' shell tests. VERBOSE=1 keeps every check's line in the
+  # log, where a laptop run prints only the failing files' output.
+  script-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make check-script-tests VERBOSE=1
 
   compose:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ github.job }}-${{ hashFiles('go.mod', 'scripts/host/**/*.go') }}
+          restore-keys: go-build-${{ github.job }}-
 
       - run: make check-compose
 
@@ -86,5 +119,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ github.job }}-${{ hashFiles('go.mod', 'scripts/host/**/*.go') }}
+          restore-keys: go-build-${{ github.job }}-
 
       - run: make check-import-ca

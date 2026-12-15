@@ -8,7 +8,7 @@ Wants=network-online.target
 Type=oneshot
 # The checkout lives where /etc/fil-one/node.conf says: /opt/fil-one on the
 # cloud nodes, /root/fil-one on the bare-metal staging host. systemd will not
-# take a variable as the program itself, hence bash in front.
+# take a variable as the program itself, hence env in front.
 EnvironmentFile=/etc/fil-one/node.conf
-ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/snapshot-openbao.sh
+ExecStart=/usr/bin/env ${FILONE_CHECKOUT}/bin/filone-host snapshot-openbao
 TimeoutStartSec=600

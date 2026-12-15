@@ -9,6 +9,6 @@ Requires=filone-vpn.service
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/fil-one/node.conf
-ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/setup-vpn.sh health
+ExecStart=/usr/bin/env ${FILONE_CHECKOUT}/bin/filone-host setup-vpn health
 # Three pings per tunnel, two seconds each at most, with room to spare.
 TimeoutStartSec=30
