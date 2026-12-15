@@ -2,22 +2,26 @@
 # Check the import service's load balancer and PgBouncer configs against their
 # pinned images, since `compose config` validates neither file. HAProxy checks
 # config/import-lb/haproxy.cfg with warnings fatal. PgBouncer starts on an ini
-# rendered from a sample DSN through the helpers deploy-import.sh renders it
+# rendered from a sample DSN through the helpers deploy-import renders it
 # with, and has to listen with no warning or error in its log: a database
 # line it cannot parse, such as a misquoted connect_query, fails here rather
 # than on the appliance.
 #
+# The helpers are lib-helper's, in the filone-host program built here: it
+# renders under a root of its own in the work directory, whose
+# /run/fil-one/secrets stands for the node's tmpfs.
+#
 # Usage: scripts/ci/check-import-replicas.sh (make check-import-replicas). Needs
-# a Docker daemon. Every node with an apps/import-replicas.yml is checked.
+# Go and a Docker daemon. Every node with an apps/import-replicas.yml is
+# checked.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-# shellcheck disable=SC1091 # sourced for its helpers alone
-. "$ROOT/scripts/host/lib.sh"
 
-# render_template makes its files 0400 before it writes them, which only root
-# gets past, and this runs as the runner's user: their mktemp modes stand.
-chmod() { :; }
+die() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-import-replicas.XXXXXX")"
 container=""
@@ -26,6 +30,16 @@ cleanup() {
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+
+FILONE_HOST="$WORK/filone-host"
+(cd "$ROOT" && go build -o "$FILONE_HOST" ./scripts/host/cmd/filone-host)
+# The root lib-helper renders under, and the node's secrets tmpfs in it.
+HOST_ROOT="$WORK/root"
+SECRETS="$HOST_ROOT/run/fil-one/secrets"
+mkdir -p "$SECRETS"
+lib_helper() { "$FILONE_HOST" lib-helper "$@"; }
+# apps_pin, on the checkout's own files rather than under the root.
+apps_pin() { lib_helper apps-pin "$node" "$1"; }
 
 # Every keyword ledger_dsn_fields maps, with a made-up host and password.
 SAMPLE_DSN='host=ledger.example port=5432 dbname=ledger user=import sslmode=verify-full
@@ -41,9 +55,6 @@ for env in "$ROOT"/nodes/*/node.env "$ROOT"/nodes/*/*/node.env; do
   node="$(dirname "$env")"
   [ -f "$node/apps/import-replicas.yml" ] || continue
   name="${node#"$ROOT"/}"
-  # Read by apps_pin.
-  # shellcheck disable=SC2034
-  FILONE_NODE_DIR="$node"
 
   echo "==> $name: haproxy -c on config/import-lb/haproxy.cfg"
   docker run --rm --entrypoint haproxy \
@@ -51,15 +62,17 @@ for env in "$ROOT"/nodes/*/node.env "$ROOT"/nodes/*/*/node.env; do
     "$(apps_pin IMPORT_LB_IMAGE)" -c -dW -f /usr/local/etc/haproxy/haproxy.cfg
 
   echo "==> $name: PgBouncer on a rendered pgbouncer.ini"
-  # render_template writes its temporary file here, as on the node's tmpfs.
-  # shellcheck disable=SC2034
-  FILONE_SECRETS_DIR="$WORK"
-  secrets="$WORK/${name//\//-}"
-  mkdir -p "$secrets"
-  import_ledger_fields_export "the sample ledger DSN" "$SAMPLE_DSN"
-  import_pgbouncer_pool_export 2
-  render_template "$node/apps/templates/import-pgbouncer.ini.tpl" "$secrets/pgbouncer.ini" || true
-  import_pgbouncer_auth_line "$LEDGER_USER" sample-password >"$secrets/userlist.txt"
+  # Rendered as deploy-import renders it, under the work root; the template
+  # is copied there, since every path lib-helper renders with is under it.
+  secrets_name="${name//\//-}"
+  secrets="$SECRETS/$secrets_name"
+  mkdir -p "$secrets" "$HOST_ROOT/templates/$secrets_name"
+  cp "$node/apps/templates/import-pgbouncer.ini.tpl" "$HOST_ROOT/templates/$secrets_name/"
+  ledger_user="$(lib_helper ledger-dsn-fields "$SAMPLE_DSN" | sed -n 's/^LEDGER_USER=//p')"
+  [ -n "$ledger_user" ] || die "the sample DSN gave no LEDGER_USER"
+  FILONE_HOST_ROOT="$HOST_ROOT" lib_helper render-pgbouncer-ini "the sample ledger DSN" "$SAMPLE_DSN" 2 \
+    "/templates/$secrets_name/import-pgbouncer.ini.tpl" "/run/fil-one/secrets/$secrets_name/pgbouncer.ini"
+  lib_helper pgbouncer-auth-line "$ledger_user" sample-password >"$secrets/userlist.txt"
   # As this runner's user, which owns the rendered files, where the node gives
   # them to the image's own user.
   container="$(docker run -d --read-only --user "$(id -u):$(id -g)" \

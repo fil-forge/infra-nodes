@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run scripts/host/import-ca.sh against the OpenBao prod/us-east-2 pins, in
+# Run filone-host import-ca against the OpenBao prod/us-east-2 pins, in
 # dev mode, and complete a mutual-TLS handshake with what it issued under
 # Python 3.13, whose default context verifies strictly, as the capture boxes'
 # client does.
@@ -12,12 +12,16 @@
 # a server context loaded with tls_cert, tls_key and client_ca as the service
 # reads them, a client context with the box's certificate and the CA.
 #
-# import-ca.sh runs from a copy next to a lib.sh that sources the real one and
-# replaces filone_init alone, so it runs as the runner's user against the dev
-# container through the same bao helpers it uses on the node.
+# import-ca runs from the filone-host program built here, under a root of its
+# own in the work directory (FILONE_HOST_ROOT) that holds the node's
+# node.conf, node.env and host token, against the dev container through the
+# same bao helpers it uses on the node. A node command runs as root and
+# refuses to run without its control volume mounted, so it runs under sudo
+# with a tmpfs mounted at the root's control directory, and the dev
+# container takes the node's OpenBao container name, filone-openbao.
 #
-# Usage: scripts/ci/check-import-ca.sh (make check-import-ca). Needs a Docker
-# daemon.
+# Usage: scripts/ci/check-import-ca.sh (make check-import-ca). Needs Go, a
+# Docker daemon and sudo.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -27,18 +31,31 @@ OPENBAO_IMAGE="$(sed -n 's/^OPENBAO_IMAGE=//p' "$ROOT/nodes/prod/us-east-2/platf
 # context sets VERIFY_X509_STRICT.
 PYTHON_IMAGE=python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-import-ca.XXXXXX")"
-CONTAINER="filone-ci-import-ca-$$"
-cleanup() {
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-  rm -rf "$WORK"
-}
-trap cleanup EXIT
-
 fail() {
   echo "FAIL: $*" >&2
   exit 1
 }
+
+# The node's own name for its OpenBao container, which import-ca execs into.
+CONTAINER=filone-openbao
+# Never take over, and then remove, a container this check did not start.
+if docker inspect --type container "$CONTAINER" >/dev/null 2>&1; then
+  fail "a container named $CONTAINER exists already; this check needs the name"
+fi
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-import-ca.XXXXXX")"
+HOST_ROOT="$WORK/root"
+CONTROL="$HOST_ROOT/mnt/fil-one/control"
+cleanup() {
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  if mountpoint -q "$CONTROL"; then sudo umount "$CONTROL" || true; fi
+  # import-ca leaves root's files under the root.
+  sudo rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+FILONE_HOST="$WORK/filone-host"
+(cd "$ROOT" && go build -o "$FILONE_HOST" ./scripts/host/cmd/filone-host)
 
 ROOT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 docker run -d --name "$CONTAINER" --cap-add=IPC_LOCK \
@@ -56,22 +73,20 @@ as_root status >/dev/null || fail "the dev OpenBao did not start"
 # provision_host_token makes this mount on a node.
 as_root secrets enable -path=filone -version=2 kv >/dev/null
 
-HOST="$WORK/host"
-mkdir -p "$HOST" "$WORK/state" "$WORK/node" "$WORK/tls"
-cp "$ROOT/scripts/host/import-ca.sh" "$HOST/"
-cat >"$HOST/lib.sh" <<STUB
-# shellcheck disable=SC1091
-. "$ROOT/scripts/host/lib.sh"
-FILONE_BAO_CONTAINER="$CONTAINER"
-FILONE_BAO_TOKEN_FILE="$WORK/bao-token"
-filone_init() {
-  FILONE_NODE=ci FILONE_NODE_DIR="$WORK/node" FILONE_STATE_DIR="$WORK/state"
-  FILONE_TAKES_BACKUPS=false
-  IMPORT_SERVICE_ALLOWED_CLIENTS=capture-ci,box-other
-}
-STUB
+# The node import-ca runs on: node.conf, node.env and the control volume,
+# under the root. /etc/fil-one is the runner's, so it writes the host token
+# below, where import-ca reads it.
+mkdir -p "$HOST_ROOT/etc/fil-one" "$HOST_ROOT/opt/fil-one/nodes/ci" "$CONTROL" "$WORK/tls"
+printf 'FILONE_NODE=ci\nFILONE_CHECKOUT=/opt/fil-one\n' >"$HOST_ROOT/etc/fil-one/node.conf"
+cat >"$HOST_ROOT/opt/fil-one/nodes/ci/node.env" <<'ENV'
+FILONE_NODE=ci
+FILONE_TAKES_BACKUPS=false
+IMPORT_SERVICE_ALLOWED_CLIENTS=capture-ci,box-other
+ENV
+sudo mount -t tmpfs -o size=16m tmpfs "$CONTROL"
+BAO_TOKEN_FILE="$HOST_ROOT/etc/fil-one/bao-token"
 
-import_ca() { bash "$HOST/import-ca.sh" "$@"; }
+import_ca() { sudo env PATH="$PATH" FILONE_HOST_ROOT="$HOST_ROOT" "$FILONE_HOST" import-ca "$@"; }
 ca_fingerprint() { as_root read -field=certificate import-pki/cert/ca | openssl x509 -noout -fingerprint -sha256; }
 
 echo "==> init"
@@ -82,7 +97,7 @@ grep -qx err < <(as_root read -field=leaf_not_after_behavior import-pki/issuer/d
   fail "the issuer does not refuse leaves that outlive it"
 
 # The host token as provision_host_token mints it, under the policy init wrote.
-as_root token create -policy=filone-host -orphan -period=72h -field=token >"$WORK/bao-token"
+as_root token create -policy=filone-host -orphan -period=72h -field=token >"$BAO_TOKEN_FILE"
 
 echo "==> init again"
 printf '%s\n' "$ROOT_TOKEN" | import_ca init >"$WORK/issuer"
@@ -126,7 +141,7 @@ refuses "a name outside IMPORT_SERVICE_ALLOWED_CLIENTS" "not in IMPORT_SERVICE_A
 refuses "an allowed name outside capture-*" "does not match capture-" "$WORK/issuer" box-other
 refuses "the first issuer token after init minted another" "OpenBao refused to sign" \
   "$WORK/issuer-1" capture-ci
-refuses "under the host token" "OpenBao refused to sign" "$WORK/bao-token" capture-ci
+refuses "under the host token" "OpenBao refused to sign" "$BAO_TOKEN_FILE" capture-ci
 
 # Straight at OpenBao under the issuer token, past the script's own checks: the
 # client role refuses a name outside capture-*, and the policy refuses a
@@ -152,7 +167,7 @@ as_issuer write import-pki/sign/client common_name=capture-ci ttl=4320h csr=- <"
 
 echo "==> the host token's reach"
 host() {
-  docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN="$(cat "$WORK/bao-token")" \
+  docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN="$(cat "$BAO_TOKEN_FILE")" \
     "$CONTAINER" bao "$@"
 }
 host list import-pki/certs >/dev/null || fail "the host token cannot list the issued certificates"
