@@ -3,12 +3,16 @@
 package main
 
 import (
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/bootstrapprod"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/bootstrapstaging"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/importfirewall"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/reportpoolhealth"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
 )
 
 var commands = map[string]func(*sys.Host, []string){
+	bootstrapprod.Name:    bootstrapprod.Main,
+	bootstrapstaging.Name: bootstrapstaging.Main,
 	importfirewall.Name:   importfirewall.Main,
 	reportpoolhealth.Name: reportpoolhealth.Main,
 }
