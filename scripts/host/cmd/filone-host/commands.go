@@ -7,10 +7,12 @@ import (
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/bootstrapstaging"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/importfirewall"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/reportpoolhealth"
+	"github.com/fil-forge/infra-nodes/scripts/host/internal/commands/setupvpn"
 	"github.com/fil-forge/infra-nodes/scripts/host/internal/sys"
 )
 
 var commands = map[string]func(*sys.Host, []string){
+	setupvpn.Name:         setupvpn.Main,
 	bootstrapprod.Name:    bootstrapprod.Main,
 	bootstrapstaging.Name: bootstrapstaging.Main,
 	importfirewall.Name:   importfirewall.Main,
