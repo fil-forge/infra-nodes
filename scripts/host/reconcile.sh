@@ -251,8 +251,10 @@ if container_running "$FILONE_BAO_CONTAINER"; then
   # After the host token, so a node that has no region token yet still keeps
   # its host token alive. Every five minutes against a 72h period, which leaves
   # plenty of room: a reconcile stalled for three days is already alarmed
-  # through deploy_last_success_timestamp.
-  renew_ingot_regionkey_token
+  # through deploy_last_success_timestamp. Only where Ingot runs: a machine
+  # without apps would renew through the node's other OpenBao, and fail its
+  # pass whenever that one is down.
+  [ "$runs_apps" -eq 0 ] || renew_ingot_regionkey_token
 
   # WAL-G's config lives on tmpfs, so after a reboot nothing else would put it
   # back until the next platform deploy, and archive_command fails without it.
