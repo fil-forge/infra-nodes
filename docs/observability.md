@@ -204,6 +204,14 @@ labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri'
 `job`, which is `integrations/unix` for the host, `cadvisor` for containers, `caddy` for Caddy and
 `forge/piri` for Piri.
 
+staging/eu-central-3 ships every host series twice. The host's own Alloy, which the host owner runs
+and FilOne leaves intact, has its own `prometheus.exporter.unix` and ships the same `node_*` series
+with `job="integrations/unix"` and `instance="calibnetsp-forge-staging"`. Its metrics writer adds
+`appliance` and `filone_machine`, but not `service_name`, `node` or `region`. A query over host
+metrics selects FilOne's copy with `service_name=~"appliance-.*-host"` or `node!=""`, as
+infra-central's alerts and the Forge Regions dashboard do. Matching on `appliance` or `job` alone
+returns both.
+
 Free space on the prod/us-east-2 appliance's filesystems:
 
 ```promql
