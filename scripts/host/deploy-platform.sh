@@ -41,7 +41,7 @@ if node_ships_telemetry; then
   require_configured GRAFANA_TRACES_USER 000000
 fi
 
-create_volume_dirs "$FILONE_NODE_DIR/platform"
+create_volume_dirs platform
 
 echo "[1/7] Reading secrets"
 write_openbao_env
@@ -69,17 +69,26 @@ bao_is_unsealed || die "OpenBao is sealed. Either the seal token is revoked or e
 renew_bao_token
 renew_ingot_regionkey_token
 
-POSTGRES_ADMIN_PASSWORD="$(bao_get postgres admin_password)"
-PIRI_POSTGRES_PASSWORD="$(bao_get postgres piri_password)"
-INGOT_POSTGRES_PASSWORD="$(bao_get postgres ingot_password)"
+# The template of a node whose machines differ names every secret any of them
+# reads. A machine renders the ones it does not read empty, and no service it
+# runs interpolates them.
+if machine_runs_postgres; then
+  POSTGRES_ADMIN_PASSWORD="$(bao_get postgres admin_password)"
+  PIRI_POSTGRES_PASSWORD="$(bao_get postgres piri_password)"
+  INGOT_POSTGRES_PASSWORD="$(bao_get postgres ingot_password)"
+else
+  POSTGRES_ADMIN_PASSWORD="" PIRI_POSTGRES_PASSWORD="" INGOT_POSTGRES_PASSWORD=""
+fi
 export POSTGRES_ADMIN_PASSWORD PIRI_POSTGRES_PASSWORD INGOT_POSTGRES_PASSWORD
 
 # Only where Alloy runs in this project. A node whose host ships its telemetry
-# has no such secret and no template asking for one.
+# has no such secret.
 if node_ships_telemetry; then
   GRAFANA_PUSH_TOKEN="$(bao_get external grafana_push_token)"
-  export GRAFANA_PUSH_TOKEN
+else
+  GRAFANA_PUSH_TOKEN=""
 fi
+export GRAFANA_PUSH_TOKEN
 
 echo "[2/7] Rendering secrets"
 # Its changed/unchanged answer is not needed here. Everything in platform.env
@@ -174,7 +183,11 @@ restore_apps() {
 trap restore_apps EXIT
 
 echo "[5/7] Applying"
-if [ "${#changed_services[@]}" -gt 0 ]; then
+if [ "${#changed_services[@]}" -gt 0 ] && ! machine_runs_postgres; then
+  # No Piri or Ingot runs here, so there is no proving window to wait for and
+  # nothing to stop.
+  compose_platform up -d --force-recreate "${changed_services[@]}"
+elif [ "${#changed_services[@]}" -gt 0 ]; then
   echo "  waiting for a safe restart window"
   # Every Piri at once: stop_apps takes all of them down together, so all of
   # them have to be clear of a challenge window in the same moment.

@@ -115,86 +115,19 @@ $(SCRIPT_TEST_RUNS): run-script-test/%:
 	@VERBOSE="$(VERBOSE)" scripts/ci/run-script-test.sh "$*" "$(SCRIPT_TEST_RUN_DIR)" $(words $(SCRIPT_TESTS))
 
 # `compose config` resolves every interpolation, so it catches a variable a
-# compose file expects and no env file supplies — which on a node shows up as a
-# service starting with an empty password.
-#
-# A node's apps/import-replicas.yml, which deploy-import.sh adds when
-# IMPORT_SERVICE_REPLICAS is set, is checked merged over its compose.yml too,
-# here and in check-bind-mounts.
-#
-# The loop finds nodes by their node.env rather than by a fixed glob depth, so
-# a node may sit directly at nodes/<stage> or one level deeper, as
-# nodes/staging/eu-central-3 does.
+# compose file expects and no env file supplies, which on a node shows up as a
+# service starting with an empty password. scripts/ci/render-compose.sh renders
+# each node's projects as each of its machines runs them.
 .PHONY: check-compose
 check-compose:
-	@set -euo pipefail; \
-	secrets="$$(mktemp "$${TMPDIR:-/tmp}/filone-check-compose.XXXXXX")"; \
-	trap 'rm -f "$$secrets"' EXIT; \
-	printf '%s\n' \
-	  SEAL_TOKEN=x \
-	  POSTGRES_ADMIN_PASSWORD=x \
-	  PIRI_POSTGRES_PASSWORD=x \
-	  INGOT_POSTGRES_PASSWORD=x \
-	  CHAIN_RPC_TOKEN=x \
-	  GRAFANA_PUSH_TOKEN=x \
-	  FILONE_MACHINE=a >"$$secrets"; \
-	for env in nodes/*/node.env nodes/*/*/node.env; do \
-	  [ -f "$$env" ] || continue; \
-	  node="$${env%node.env}"; \
-	  for project in platform apps; do \
-	    echo "==> $${node}$${project}"; \
-	    docker compose \
-	      --project-directory "$${node}$${project}" \
-	      --env-file "$${node}node.env" \
-	      --env-file "$${node}$${project}/versions.env" \
-	      --env-file "$$secrets" \
-	      config >/dev/null; \
-	  done; \
-	  replicas="$${node}apps/import-replicas.yml"; \
-	  [ -f "$$replicas" ] || continue; \
-	  echo "==> $${node}apps with $${replicas##*/}"; \
-	  IMPORT_SERVICE_REPLICAS=2 docker compose \
-	    --project-directory "$${node}apps" \
-	    -f "$${node}apps/compose.yml" -f "$$replicas" \
-	    --env-file "$${node}node.env" \
-	    --env-file "$${node}apps/versions.env" \
-	    --env-file "$$secrets" \
-	    config >/dev/null; \
-	done; \
-	echo "==> nodes/prod/us-east-2/platform without FILONE_MACHINE"; \
-	grep -v '^FILONE_MACHINE=' "$$secrets" >"$$secrets.nomachine"; \
-	if docker compose \
-	  --project-directory nodes/prod/us-east-2/platform \
-	  --env-file nodes/prod/us-east-2/node.env \
-	  --env-file nodes/prod/us-east-2/platform/versions.env \
-	  --env-file "$$secrets.nomachine" \
-	  config >/dev/null 2>&1; then \
-	  rm -f "$$secrets.nomachine"; \
-	  echo "compose accepted prod's platform without FILONE_MACHINE" >&2; exit 1; \
-	fi; \
-	rm -f "$$secrets.nomachine"
+	scripts/ci/render-compose.sh
 
 # No appliance data bind may let Docker run on an unmounted volume;
-# scripts/ci/check-bind-mounts.sh says why. --no-interpolate because the bind
-# sources are literal paths, so no env file is needed.
+# scripts/ci/check-bind-mounts.sh says why. On the interpolated renderings, so
+# a source under ${FILONE_CONTROL_DIR} is checked at the path it resolves to.
 .PHONY: check-bind-mounts
 check-bind-mounts:
-	@set -euo pipefail; \
-	for env in nodes/*/node.env nodes/*/*/node.env; do \
-	  [ -f "$$env" ] || continue; \
-	  node="$${env%node.env}"; \
-	  for project in platform apps; do \
-	    echo "==> $${node}$${project}"; \
-	    docker compose --project-directory "$${node}$${project}" \
-	      config --no-interpolate --format json | scripts/ci/check-bind-mounts.sh; \
-	  done; \
-	  replicas="$${node}apps/import-replicas.yml"; \
-	  [ -f "$$replicas" ] || continue; \
-	  echo "==> $${node}apps with $${replicas##*/}"; \
-	  docker compose --project-directory "$${node}apps" \
-	    -f "$${node}apps/compose.yml" -f "$$replicas" \
-	    config --no-interpolate --format json | scripts/ci/check-bind-mounts.sh; \
-	done
+	scripts/ci/render-compose.sh scripts/ci/check-bind-mounts.sh
 
 # The import service's load balancer and PgBouncer configs, which
 # check-compose validates neither of: the pinned HAProxy checks its config,
