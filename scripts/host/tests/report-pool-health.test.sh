@@ -379,6 +379,41 @@ check "reports each disk's checksum errors" has_line 'zfs_pool_vdev_errors{zpool
 check "leaves no temporary file behind" no_temp_files
 show_output_on_failure "$before"
 
+# Staging's machine A, as its ZFS 2.2.2 printed it, cut to three of the
+# raidz2's 24 disks: a status and action note across several lines above the
+# scan, and disks named by id.
+before=$failures
+new_case "ZFS 2.2, sp-pool as machine A prints it"
+cat >"$STUB_STATE/status.txt" <<'TEXT'
+  pool: sp-pool
+ state: ONLINE
+status: Some supported and requested features are not enabled on the pool.
+	The pool can still be used, but some features are unavailable.
+action: Enable all features using 'zpool upgrade'. Once this is done,
+	the pool may no longer be accessible by software that does not support
+	the features. See zpool-features(7) for details.
+  scan: scrub repaired 0B in 00:50:00 with 0 errors on Sun Dec 13 01:14:02 2026
+config:
+
+	NAME                        STATE     READ WRITE CKSUM
+	sp-pool                     ONLINE       0     0     0
+	  raidz2-0                  ONLINE       0     0     0
+	    scsi-35000cca2c7f2b3f5  ONLINE       0     0     0
+	    sdd                     ONLINE       0     0     0
+	    sde                     ONLINE       0     0     0
+
+errors: No known data errors
+TEXT
+echo 2.2.2-0ubuntu9.5 >"$STUB_STATE/zpool-version"
+run_report
+check "succeeds" succeeded
+check "reports when the scrub ended" has_line 'zfs_pool_scan_end_timestamp{zpool="sp-pool",function="scrub"} 1797124442'
+check "reports the raidz2 vdev" has_line 'zfs_pool_vdev_errors{zpool="sp-pool",vdev="raidz2-0",type="checksum"} 0'
+check "reports a disk named by id" has_line 'zfs_pool_vdev_errors{zpool="sp-pool",vdev="scsi-35000cca2c7f2b3f5",type="read"} 0'
+check "reports no vdev from the status note" lacks_metric 'zfs_pool_vdev_errors{zpool="sp-pool",vdev="The"'
+check "the file parses as one family per name" well_formed
+show_output_on_failure "$before"
+
 before=$failures
 new_case "ZFS 2.2, scrub found errors, two pools"
 write_text "$(pool_text sp-pool ONLINE \
