@@ -33,13 +33,24 @@ piris=($piri_services)
 
 # Checked here rather than left to the bao_get calls below, which sit inside the
 # command substitutions of a heredoc: a die in there kills only that subshell
-# and the value would come out blank.
+# and the value would come out blank. The delegations are read here for the
+# same reason, and kept for the request.
+proofs=()
 for service in "${piris[@]}"; do
   bao_has "$service" did || die "no $service DID in OpenBao; run keygen.sh"
   bao_has "$service" sprue_proof || die "no $service delegation in OpenBao; run keygen.sh"
   bao_has "$service" owner_wallet_address ||
     die "no $service owner wallet address in OpenBao; run keygen.sh"
   piri_did "$service" >/dev/null
+  proof="$(bao_get "$service" sprue_proof)"
+  # The request prints it inside single quotes, so a quote or a newline in it
+  # would end the argument early or split the command.
+  case "$proof" in
+  *\'* | *$'\n'*)
+    die "the $service delegation in OpenBao holds a single quote or a newline, which the request cannot print inside single quotes"
+    ;;
+  esac
+  proofs+=("$proof")
 done
 
 cat <<INFO
@@ -50,8 +61,10 @@ onboarding run per Piri:
 
 INFO
 
+i=0
 for service in "${piris[@]}"; do
   cat <<INFO
+  printf %s '${proofs[$i]}' >$service-proof.txt
   make onboard-appliance STAGE=$STAGE REGION=$REGION_LABEL \\
     PIRI_DID=$(piri_did "$service") \\
     PIRI_URL=$(piri_public_url "$service") \\
@@ -59,12 +72,16 @@ for service in "${piris[@]}"; do
     ONBOARD_ARGS="--proof-out ingot-proof.txt"
 
 INFO
+  i=$((i + 1))
 done
 
 cat <<INFO
-Each <service>-proof.txt is that Piri's delegation below, one line, no trailing
-newline. It is not a secret: a delegation names its audience, and using one
-means holding that Piri's key.
+Paste a block, or all of them, into a shell in the infra-central checkout. Each
+printf writes that Piri's delegation to the file its make command reads, one
+line with no trailing newline, so nothing is copied by hand. The delegation is
+not a secret: it is public and verifies itself against the Piri's key. It is the
+Piri authorising sprue to call it, the reverse of the ingot-proof.txt that
+central returns.
 
 Central derives the Ingot DID from the REGION. It should match the DID this node
 is configured with:
@@ -72,13 +89,6 @@ is configured with:
   $INGOT_DID
 
 INFO
-
-for service in "${piris[@]}"; do
-  echo "$service-proof.txt:"
-  bao_get "$service" sprue_proof
-  echo
-  echo
-done
 
 cat <<INFO
 While central works on that, check each Piri's owner wallet:

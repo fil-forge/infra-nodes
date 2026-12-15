@@ -202,6 +202,17 @@ said() { grep -qF -- "$1" "$CASE/output"; }
 said_line() { grep -qE -- "$1" "$CASE/output"; }
 not_said() { ! grep -qF -- "$1" "$CASE/output"; }
 called() { grep -qF -- "$1" "$STUB_STATE/calls"; }
+# request_block <service>: the request's lines for one Piri, from its printf to
+# the last line of its make command.
+block_has() { # block_has <service> <line number> <the exact line>
+  [ "$(request_block "$1" | sed -n "$2p")" = "$3" ]
+}
+request_block() {
+  awk -v s="$1" '
+    $0 ~ "^  printf %s .* >" s "-proof\\.txt$" { on = 1 }
+    on { print }
+    on && /ONBOARD_ARGS=/ { exit }' "$CASE/output"
+}
 not_called() { ! called "$1"; }
 
 # Every call the scripts made is one of these: the apps project's services,
@@ -418,7 +429,46 @@ check "prints piri-0's need" said_line "^  piri-0 .* +🆕 send 6\.00 tFIL to re
 check "and piri-1's state" said_line "^  piri-1 .* +provider 13 .* +✅ ok$"
 check "tells the operator to fund what is marked" said "Fund the wallets marked"
 check "goes on to the hilt delegation" said "scripts/host/store-hilt-proof.sh -"
+for service in piri-0 piri-1; do
+  check "$service: its make command is on the line under the printf of its file" \
+    block_has "$service" 2 "  make onboard-appliance STAGE=test REGION=test-1 \\"
+  check "$service: and names that file" \
+    block_has "$service" 5 "    PIRI_PROOF=$service-proof.txt \\"
+done
+check "prints each delegation once, not again in a later section" \
+  [ "$(grep -c 'proof-of-piri-' "$CASE/output")" -eq 2 ]
+check "no longer lists the proof files with a colon" not_said "-proof.txt:"
 check "reads nothing but addresses and proofs, and sends nothing" read_only
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh refuses a delegation with a single quote"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "proof-of-$service"
+done
+bao_field piri-1 sprue_proof "proof'of-piri-1"
+chain_wallet "$WALLET0" true 12 5
+chain_wallet "$WALLET1" true 13 5
+run_script onboarding-request.sh
+check "exits non-zero" failed
+check "names the Piri and the problem" said "piri-1 delegation in OpenBao holds a single quote"
+check "prints no request at all" not_said "make onboard-appliance"
+check "and no heading" not_said "=== onboarding request"
+check "does not go on to the wallets" not_said "Piri owner wallets"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "onboarding-request.sh refuses a delegation with a newline"
+for service in piri-0 piri-1; do
+  bao_field "$service" did "did:key:z6Mk$service"
+  bao_field "$service" sprue_proof "proof-of-$service"
+done
+bao_field piri-0 sprue_proof "$(printf 'proof-of\npiri-0')"
+run_script onboarding-request.sh
+check "exits non-zero" failed
+check "names the Piri" said "piri-0 delegation in OpenBao holds a single quote or a newline"
+check "prints no request at all" not_said "make onboard-appliance"
 show_output_on_failure "$before"
 
 before=$failures
