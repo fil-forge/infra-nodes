@@ -62,7 +62,9 @@ jobs:
 
       - run: make check-shell
 
-  script-tests:
+  # The host commands: gofmt, go vet and the Go tests, in a job of their own so
+  # they run beside the shell tests rather than after them.
+  go:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,13 +77,17 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.mod
 
-      # gofmt and go vet over the host commands, which also type-checks them.
-      - run: make check-go
+      # gofmt and go vet, which also type-check the commands, side by side
+      # with the tests.
+      - run: make -j2 check-go check-go-tests
 
-      # The host commands' Go tests and the CI scripts' shell tests, side by
-      # side. VERBOSE=1 keeps every shell check's line in the log, where a
-      # laptop run prints only the failing files' output.
-      - run: make test VERBOSE=1
+  # The CI scripts' shell tests. VERBOSE=1 keeps every check's line in the
+  # log, where a laptop run prints only the failing files' output.
+  script-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: make check-script-tests VERBOSE=1
 
   compose:
     runs-on: ubuntu-latest
