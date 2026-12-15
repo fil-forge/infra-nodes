@@ -1,6 +1,8 @@
 package openbaorestorecleanup
 
 import (
+	"os"
+	"path"
 	"strings"
 	"testing"
 
@@ -29,6 +31,30 @@ func setup(t *testing.T) *baofake.Node {
 	return f
 }
 
+// inDirOrder is paths, all in one directory, in the order that directory's
+// filesystem lists them.
+func inDirOrder(f *baofake.Node, paths []string) []string {
+	f.T.Helper()
+	d, err := os.Open(f.Files.Path(path.Dir(paths[0])))
+	if err != nil {
+		f.T.Fatal(err)
+	}
+	defer d.Close()
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		f.T.Fatal(err)
+	}
+	var out []string
+	for _, name := range names {
+		for _, p := range paths {
+			if path.Base(p) == name {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
 func kept(f *baofake.Node) {
 	f.T.Helper()
 	for _, p := range leftovers {
@@ -39,13 +65,17 @@ func kept(f *baofake.Node) {
 func TestCleanup(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
+	// The control directory's two come in the order its filesystem lists
+	// them, as find printed them; the token files follow, from /etc/fil-one.
+	order := inDirOrder(f, leftovers[:2])
+	order = append(order, leftovers[2:]...)
 	f.Run(Main, "test/node\n")
 	f.Check(f.Status == 0, "succeeds (status %d)", f.Status)
 	want := "This deletes, on test/node:\n"
-	for _, p := range leftovers {
+	for _, p := range order {
 		want += "  " + p + "\n"
 	}
-	for _, p := range leftovers {
+	for _, p := range order {
 		want += "  deleted " + p + "\n"
 	}
 	f.Check(f.Output.String() == want, "lists, then deletes\n got %q\nwant %q", f.Output.String(), want)

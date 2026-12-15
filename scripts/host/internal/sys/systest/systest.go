@@ -341,6 +341,11 @@ func (e *Env) WriteMode(p, content string, mode os.FileMode) {
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		e.T.Fatal(err)
 	}
+	// A file already there may be read-only to a test that does not run as
+	// root, so it is replaced rather than opened for writing.
+	if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+		e.T.Fatal(err)
+	}
 	if err := os.WriteFile(full, []byte(content), mode); err != nil {
 		e.T.Fatal(err)
 	}
