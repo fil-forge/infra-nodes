@@ -25,6 +25,7 @@ set -euo pipefail
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 
 filone_init
+require_postgres_machine
 
 echo "=== provision apps ($FILONE_NODE) ==="
 

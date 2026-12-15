@@ -136,15 +136,35 @@ project_is_stale() {
   echo "  $project changed since ${base:0:8}"
 }
 
+# A machine's own files deploy that machine alone: a pin bumped for one machine
+# redeploys it, and the node's other machines see nothing to do. Its pins are
+# the platform's, and its machine.env feeds both projects, as node.env does.
+platform_paths="$shared_paths|^nodes/$FILONE_NODE/platform/"
+apps_paths="$shared_paths|^nodes/$FILONE_NODE/apps/"
+if [ -n "$FILONE_MACHINE_DIR" ]; then
+  platform_paths+="|^nodes/$FILONE_NODE/machines/$FILONE_MACHINE/"
+  apps_paths+="|^nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine\.env$"
+fi
+
+# A machine without Postgres runs no apps, so nothing below deploys, retries or
+# waits on them there: not a commit, not a reboot, not a stopped container.
+runs_apps=1
+if ! machine_runs_postgres; then
+  runs_apps=0
+  echo "  this machine runs without Postgres, so it runs no apps"
+fi
+
 deploy_platform=0
 deploy_apps=0
-if project_is_stale platform "$shared_paths|^nodes/$FILONE_NODE/platform/"; then deploy_platform=1; fi
-if project_is_stale apps "$shared_paths|^nodes/$FILONE_NODE/apps/"; then deploy_apps=1; fi
+if project_is_stale platform "$platform_paths"; then deploy_platform=1; fi
+if [ "$runs_apps" -eq 1 ] && project_is_stale apps "$apps_paths"; then
+  deploy_apps=1
+fi
 # A reboot empties the tmpfs that holds the rendered secrets, and Docker cannot
 # start a Piri or Ingot without them. No commit changed, so the staleness check
 # above sees nothing to do. The marker lives on the same tmpfs and is written
 # only by an apps deploy that finished healthy.
-if [ "$deploy_apps" -eq 0 ] && [ ! -e "$FILONE_APPS_DEPLOYED_MARKER" ]; then
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ] && [ ! -e "$FILONE_APPS_DEPLOYED_MARKER" ]; then
   echo "  no apps deploy has succeeded since boot"
   deploy_apps=1
 fi
@@ -170,7 +190,7 @@ if [ "$deploy_platform" -eq 0 ]; then
     deploy_platform=1
   fi
 fi
-if [ "$deploy_apps" -eq 0 ]; then
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ]; then
   core_services="$(apps_core_services)"
   # shellcheck disable=SC2086 # one service name per word
   stopped="$(stopped_services apps $core_services)"
@@ -184,14 +204,14 @@ fi
 # the retry is deploy-rag.sh alone, which never starts, stops or recreates a
 # Piri or Ingot. A full apps deploy runs deploy-rag.sh itself.
 retry_rag=0
-if [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR/rag-retry" ]; then
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR/rag-retry" ]; then
   echo "  Bucket Intelligence has a deploy to retry"
   retry_rag=1
 fi
 # The same for the import service, whose deploy-import.sh never starts, stops
 # or recreates any other container either.
 retry_import=0
-if [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR/import-retry" ]; then
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR/import-retry" ]; then
   echo "  the import service has a deploy to retry"
   retry_import=1
 fi
@@ -267,7 +287,7 @@ fi
 # needed. Only with IMPORT_SERVICE_REPLICAS set: the single process carries the
 # same compose label and is left to its deploy, which recreates it. A failure is
 # a warning, as for the service's retry: Piri and Ingot are not involved.
-if [ "$deploy_apps" -eq 0 ] && [ "$retry_import" -eq 0 ] &&
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ] && [ "$retry_import" -eq 0 ] &&
   [ -n "$(import_service_replicas "${IMPORT_SERVICE_REPLICAS:-}" || true)" ]; then
   # shellcheck disable=SC2086 # one id per word
   if ! import_ids="$(import_service_containers)" ||

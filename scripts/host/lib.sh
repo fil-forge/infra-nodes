@@ -83,6 +83,9 @@ filone_init() {
   [ "$FILONE_NODE" = "$host_node" ] ||
     die "node.env says node '$FILONE_NODE' but this box is '$host_node'"
 
+  # Before the mount check, since a machine's paths are in its machine.env.
+  load_machine_env
+
   # Before the mkdir below, which would otherwise create the state directory on
   # the root disk under an empty mountpoint. Only the control volume and the
   # state directory: every script needs them, while a missing data volume only
@@ -113,6 +116,70 @@ filone_init() {
   # When this run started. wait_healthy uses it to tell a container that
   # crash-looped just now from one that restarted at some point in the past.
   FILONE_DEPLOY_START="$(date +%s)"
+}
+
+# Load the configuration of the machine this box is, on a node whose
+# directory has a machines/ directory: FILONE_MACHINE in node.conf names it,
+# and nodes/<node>/machines/<letter>/machine.env holds its paths and
+# addresses, read after node.env so it can override them. A node without
+# machines/ runs on node.env alone, whatever node.conf says.
+#
+# machine.env may not rename the node or the machine. Its platform-versions.env
+# may only pin images: every other setting in platform/versions.env is read
+# from that file alone (postgres_archive_mode_wanted), so an override of one
+# would split what Postgres runs with from what the scripts believe.
+FILONE_MACHINE_DIR=""
+load_machine_env() {
+  [ -d "$FILONE_NODE_DIR/machines" ] || return 0
+  [ -n "${FILONE_MACHINE:-}" ] ||
+    die "nodes/$FILONE_NODE has machines, and FILONE_MACHINE in /etc/fil-one/node.conf
+       does not say which one this box is. Set it to the letter of one of:
+       $(cd "$FILONE_NODE_DIR/machines" && printf '%s ' *)"
+  [[ "$FILONE_MACHINE" =~ ^[a-z]$ ]] ||
+    die "FILONE_MACHINE in /etc/fil-one/node.conf is '$FILONE_MACHINE', not a single lowercase letter"
+  FILONE_MACHINE_DIR="$FILONE_NODE_DIR/machines/$FILONE_MACHINE"
+  [ -r "$FILONE_MACHINE_DIR/machine.env" ] ||
+    die "FILONE_MACHINE in /etc/fil-one/node.conf is '$FILONE_MACHINE', and there is no
+       $FILONE_MACHINE_DIR/machine.env"
+
+  local host_node="$FILONE_NODE" host_machine="$FILONE_MACHINE" overrides
+  set -a
+  # shellcheck disable=SC1091
+  . "$FILONE_MACHINE_DIR/machine.env"
+  set +a
+  [ "$FILONE_NODE" = "$host_node" ] && [ "$FILONE_MACHINE" = "$host_machine" ] ||
+    die "$FILONE_MACHINE_DIR/machine.env sets FILONE_NODE or FILONE_MACHINE; node.env and
+       /etc/fil-one/node.conf are the only statements of those"
+
+  if [ -f "$FILONE_MACHINE_DIR/platform-versions.env" ]; then
+    overrides="$(grep -vE '^[[:space:]]*(#|$)' "$FILONE_MACHINE_DIR/platform-versions.env" |
+      grep -vE '^[A-Z][A-Z0-9_]*_IMAGE=' || true)"
+    [ -z "$overrides" ] ||
+      die "$FILONE_MACHINE_DIR/platform-versions.env may only pin images (NAME_IMAGE=...), and has:
+$overrides"
+  fi
+}
+
+# Whether this machine runs Postgres, from FILONE_POSTGRES in
+# /etc/fil-one/node.conf: true when it is left out, false on a machine that
+# runs only OpenBao and Alloy. Such a machine has no apps and no WAL archive,
+# and deploy-apps.sh and provision-apps.sh refuse to run there.
+#
+# A temporary switch, set by hand like FILONE_HOST_CADDY, until the machine's
+# role in the node is decided at run time.
+machine_runs_postgres() {
+  case "${FILONE_POSTGRES:-true}" in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) die "FILONE_POSTGRES in /etc/fil-one/node.conf is '$FILONE_POSTGRES'; it must be true or false." ;;
+  esac
+}
+
+# Stop a script that runs or provisions the apps on a machine without Postgres.
+require_postgres_machine() {
+  machine_runs_postgres ||
+    die "this machine runs without Postgres (FILONE_POSTGRES=false in /etc/fil-one/node.conf),
+       so it runs no apps. $(basename "$0") is for the node's machine that runs them."
 }
 
 # Whether a directory exists on a filesystem other than the root one. fstab
@@ -155,21 +222,50 @@ require_state_mount() {
 # root disk. Never a Piri's data directory: provision-apps.sh creates those on
 # an empty volume only, and a missing one means the Piri's data is gone, which
 # an empty directory would hide.
+#
+# Read from project_definition, which runs before the secrets env files exist,
+# so the two path variables a source may name are expanded here. A source that
+# names any other variable stops the deploy: it may lie under either volume,
+# and skipping it would leave the service unable to start.
+#
+# Usage: create_volume_dirs <platform|apps>
 create_volume_dirs() {
-  local project_dir="$1" root roots=() dirs
+  local project="$1" root roots=() dirs
   for root in "$FILONE_CONTROL_DIR" "$FILONE_DATA_DIR"; do
     ! is_mounted "$root" || roots+=("$root/")
   done
   [ "${#roots[@]}" -gt 0 ] || return 0
-  dirs="$(docker compose --project-directory "$project_dir" config --no-interpolate --format json |
-    jq -r --args '
-      .services[].volumes // [] | .[]
-      | select(.type == "bind" and .target != "/data/piri") | .source as $source
-      | select(any($ARGS.positional[]; . as $root | $source | startswith($root)))
-      | $source
-    ' "${roots[@]}")" ||
-    die "could not read the bind mounts in $project_dir/compose.yml"
-  [ -z "$dirs" ] || xargs -d '\n' mkdir -p <<<"$dirs"
+  # SC2016: the Python program is quoted whole; nothing in it is for bash.
+  # shellcheck disable=SC2016
+  dirs="$(project_definition "$project" |
+    FILONE_CONTROL_DIR="$FILONE_CONTROL_DIR" FILONE_DATA_DIR="$FILONE_DATA_DIR" python3 -c '
+import json, os, re, sys
+
+roots = sys.argv[1:]
+known = {name: os.environ[name] for name in ("FILONE_CONTROL_DIR", "FILONE_DATA_DIR")}
+
+def expand(source):
+    def substitute(match):
+        name = match.group(1) or match.group(2)
+        if name not in known:
+            sys.exit("the bind source %s names %s, which only FILONE_CONTROL_DIR and "
+                     "FILONE_DATA_DIR may be" % (source, name))
+        return known[name]
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", substitute, source)
+
+for service in json.load(sys.stdin)["services"].values():
+    for volume in service.get("volumes") or []:
+        if volume.get("type") != "bind" or volume.get("target") == "/data/piri":
+            continue
+        source = expand(volume["source"])
+        if any(source.startswith(root) for root in roots):
+            print(source)
+' "${roots[@]}")" ||
+    die "could not read the bind mounts in nodes/$FILONE_NODE/$project/compose.yml"
+  local dir
+  while IFS= read -r dir; do
+    [ -z "$dir" ] || mkdir -p "$dir" || die "could not create $dir"
+  done <<<"$dirs"
 }
 
 # Fail on a node.env value that is still the placeholder it was committed with.
@@ -492,24 +588,84 @@ sys.stdout.write(binascii.hexlify(record.encode()).decode())
 # up in: OpenBao needs it before OpenBao can answer, and everything in
 # platform.env is read out of OpenBao.
 compose_platform() {
-  docker compose \
-    --project-directory "$FILONE_NODE_DIR/platform" \
-    -p filone-platform \
-    --env-file "$FILONE_NODE_DIR/node.env" \
-    --env-file "$FILONE_NODE_DIR/platform/versions.env" \
+  platform_project_args
+  docker compose "${FILONE_PLATFORM_ARGS[@]}" \
     --env-file "$FILONE_SECRETS_DIR/openbao.env" \
     --env-file "$FILONE_SECRETS_DIR/platform.env" \
     "$@"
 }
 
 compose_apps() {
+  local machine_env=()
+  [ -z "$FILONE_MACHINE_DIR" ] || machine_env=(--env-file "$FILONE_MACHINE_DIR/machine.env")
   docker compose \
     --project-directory "$FILONE_NODE_DIR/apps" \
     -p filone-apps \
     --env-file "$FILONE_NODE_DIR/node.env" \
+    ${machine_env[@]+"${machine_env[@]}"} \
     --env-file "$FILONE_NODE_DIR/apps/versions.env" \
     --env-file "$FILONE_SECRETS_DIR/apps.env" \
     "$@"
+}
+
+# The platform project as this machine runs it, into FILONE_PLATFORM_ARGS: its
+# compose files, its profiles and its committed env files, without the secrets.
+#
+#   without-postgres.yml          on a machine without Postgres, which takes
+#                                 Postgres out by giving it a profile nothing
+#                                 enables, so the definitions in compose.yml
+#                                 stay as the machine with Postgres hashes them
+#   --profile alloy               where the machine ships its own telemetry
+#   machine.env                   after node.env
+#   platform-versions.env         the machine's own pins, after versions.env,
+#                                 during a rolling upgrade
+FILONE_PLATFORM_ARGS=()
+platform_project_args() {
+  local platform="$FILONE_NODE_DIR/platform"
+  FILONE_PLATFORM_ARGS=(--project-directory "$platform" -p filone-platform -f "$platform/compose.yml")
+  machine_runs_postgres || FILONE_PLATFORM_ARGS+=(-f "$platform/without-postgres.yml")
+  ! node_ships_telemetry || FILONE_PLATFORM_ARGS+=(--profile alloy)
+  FILONE_PLATFORM_ARGS+=(--env-file "$FILONE_NODE_DIR/node.env")
+  [ -z "$FILONE_MACHINE_DIR" ] ||
+    FILONE_PLATFORM_ARGS+=(--env-file "$FILONE_MACHINE_DIR/machine.env")
+  FILONE_PLATFORM_ARGS+=(--env-file "$platform/versions.env")
+  [ -z "$FILONE_MACHINE_DIR" ] || [ ! -f "$FILONE_MACHINE_DIR/platform-versions.env" ] ||
+    FILONE_PLATFORM_ARGS+=(--env-file "$FILONE_MACHINE_DIR/platform-versions.env")
+}
+
+# A compose project's services as `config --no-interpolate` reads them, as
+# JSON, with the platform's services this machine does not run left out. It
+# answers before the project's secrets env files exist, after a reboot or on a
+# node that has never deployed apps.
+#
+# The profiles are filtered here because `config --no-interpolate` lists every
+# service whatever its profiles: Alloy on a machine whose host ships its
+# telemetry, Postgres on a machine without it. The apps project is read whole,
+# as it always was.
+#
+# Usage: project_definition <platform|apps>
+project_definition() {
+  local project="$1" definition profiles=()
+  if [ "$project" = apps ]; then
+    docker compose --project-directory "$FILONE_NODE_DIR/apps" -p filone-apps \
+      config --no-interpolate --format json
+    return
+  fi
+  platform_project_args
+  definition="$(docker compose "${FILONE_PLATFORM_ARGS[@]}" config --no-interpolate --format json)" ||
+    return 1
+  ! node_ships_telemetry || profiles=(alloy)
+  python3 -c '
+import json, sys
+
+document = json.load(sys.stdin)
+enabled = set(sys.argv[1:])
+document["services"] = {
+    name: service for name, service in document.get("services", {}).items()
+    if not service.get("profiles") or enabled & set(service["profiles"])
+}
+json.dump(document, sys.stdout)
+' ${profiles[@]+"${profiles[@]}"} <<<"$definition"
 }
 
 # The services of a compose project that should be running and are not, one
@@ -519,17 +675,17 @@ compose_apps() {
 # change nothing. A one-shot service, one whose restart policy is "no" or
 # unset, such as postgres-init, is left out, since exiting is its job.
 #
-# The definition is read without interpolation and the containers by their
+# The definition is project_definition's and the containers are found by their
 # compose labels, so it answers before the project's env files exist and for
-# services that set no container_name.
+# services that set no container_name, and leaves out the platform services
+# this machine does not run.
 #
 # Usage: stopped_services <platform|apps> [service...]
 # With service names, only those are checked.
 stopped_services() {
   local project="$1" definition states
   shift
-  definition="$(docker compose --project-directory "$FILONE_NODE_DIR/$project" \
-    -p "filone-$project" config --no-interpolate --format json)" ||
+  definition="$(project_definition "$project")" ||
     die "could not read nodes/$FILONE_NODE/$project/compose.yml"
   states="$(docker ps -a \
     --filter "label=com.docker.compose.project=filone-$project" \
@@ -1362,6 +1518,9 @@ FILONE_POSTGRES_18_DIR=/var/lib/fil-one/postgresql
 FILONE_POSTGRES_ALPINE_DIR=/var/lib/fil-one/postgres
 require_reset_for_postgres_18() {
   [ "$FILONE_NODE" = staging/eu-central-3 ] || return 0
+  # A machine of the node that runs no Postgres starts no cluster, and holds no
+  # app data directories for the check to read.
+  machine_runs_postgres || return 0
   if [ -s "$FILONE_POSTGRES_18_DIR/18/docker/PG_VERSION" ]; then
     local exists=0 mounts
     container_exists filone-platform-postgres-1 || exists=$?
@@ -1668,6 +1827,12 @@ FILONE_POSTGRES_WAL_DOCKER_WAIT="${FILONE_POSTGRES_WAL_DOCKER_WAIT:-20}"
 # found by its Compose labels, as ensure_app_database finds it.
 stamp_postgres_wal() {
   local container values tmp status=0 nl=$'\n' deadline="$FILONE_POSTGRES_WAL_DOCKER_WAIT"
+  # A machine without Postgres has nothing to report, and no postgres.prom
+  # left from one: the series stop rather than warn on every pass.
+  if ! machine_runs_postgres; then
+    rm -f "$FILONE_METRICS_DIR/postgres.prom"
+    return 0
+  fi
   # Killed, so a client that is stuck cannot outlive its deadline. GNU's timeout
   # then exits 137, but not every timeout does: CI's runner gives 124. Only the
   # client dies; inside the container, psql's timeout still ends the query.

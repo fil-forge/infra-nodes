@@ -12,7 +12,9 @@
 # to PostgreSQL 18 refused while the apps hold data, which fails the deploy
 # before it changes anything. Also that the Postgres WAL archive's config is
 # rendered before Postgres is recreated and again once the apps are back, and
-# its base backups are synced after the deploy stamps success.
+# its base backups are synced after the deploy stamps success. And a machine
+# without Postgres, which reads no Postgres password and applies a change with
+# no gate and no app stopped.
 #
 # deploy-platform.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for OpenBao, compose and Docker, and a stub pdp-gate.sh.
@@ -59,7 +61,7 @@ cp "$SCRIPTS/deploy-platform.sh" "$HOST/"
 
 # STUB_CHANGED lists the platform services whose hash differs from the
 # recorded one. STUB_ALLOY_CONFIG_ONLY, STUB_RELOAD_FAILS and
-# STUB_POSTGRES_18_REFUSED are 1 or 0.
+# STUB_POSTGRES_18_REFUSED and STUB_NO_POSTGRES are 1 or 0.
 cat >"$HOST/lib.sh" <<'STUB'
 die() { echo "DIE: $*" >&2; exit 1; }
 listed() { [[ " $1 " == *" $2 "* ]]; }
@@ -80,7 +82,8 @@ require_configured() { :; }
 bao_is_unsealed() { :; }
 renew_bao_token() { :; }
 renew_ingot_regionkey_token() { :; }
-bao_get() { echo value; }
+bao_get() { echo "bao get $1 $2" >>"$STUB_STATE/calls"; echo value; }
+machine_runs_postgres() { [ "$STUB_NO_POSTGRES" -eq 0 ]; }
 render_template() { return 1; }
 mark() {
   local -n flag="$1"
@@ -130,7 +133,7 @@ chmod +x "$HOST"/*.sh
 
 case_count=0
 # deploy <description> <changed> <alloy config only> <reload fails>
-# [<postgres 18 refused>]
+# [<postgres 18 refused>] [<no postgres>]
 deploy() {
   current="$1"
   case_count=$((case_count + 1))
@@ -138,7 +141,7 @@ deploy() {
   mkdir -p "$STUB_STATE"
   : >"$STUB_STATE/calls"
   export STUB_STATE STUB_CHANGED="$2" STUB_ALLOY_CONFIG_ONLY="$3" STUB_RELOAD_FAILS="$4" \
-    STUB_POSTGRES_18_REFUSED="${5:-0}"
+    STUB_POSTGRES_18_REFUSED="${5:-0}" STUB_NO_POSTGRES="${6:-0}"
   status=0
   bash "$HOST/deploy-platform.sh" >"$STUB_STATE/output" 2>&1 || status=$?
 }
@@ -222,6 +225,20 @@ check "renders WAL-G's config again once the apps are back" \
   again_after "start apps" "refresh walg config"
 check "renders it before it syncs the base backups, which read it" \
   last_before "refresh walg config" "sync postgres backups"
+check "succeeds" test "$status" -eq 0
+
+deploy "a machine without Postgres, OpenBao changed" openbao 0 0 0 1
+check "reads no Postgres password" not_called "bao get postgres .*"
+check "reads the Grafana push token" called "bao get external grafana_push_token"
+check "takes no gate" not_called "gate .*"
+check "stops no app" not_called "stop apps"
+check "recreates OpenBao" called "up -d --force-recreate openbao"
+check "records OpenBao's hash" called "record platform-openbao hash-openbao"
+check "stamps success" called "stamp platform"
+check "succeeds" test "$status" -eq 0
+
+deploy "a machine with Postgres, nothing changed" "" 0 0
+check "reads the admin password" called "bao get postgres admin_password"
 check "succeeds" test "$status" -eq 0
 
 echo
