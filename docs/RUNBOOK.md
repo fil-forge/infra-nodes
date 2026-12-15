@@ -167,7 +167,7 @@ with this node's own values:
 | Shell on the node | `ssh root@23.83.66.244` | SSH through the jump host |
 | Checkout | `/root/fil-one/infra-nodes` | `/opt/fil-one/infra-nodes`, on the OS disk |
 | Platform services | Postgres 18; the host owns Caddy and Alloy | Postgres 18, Caddy, Alloy |
-| Piris | `piri-0` to `piri-2`, in `/mnt/data/fil-one/data/piri-<n>`, on loopback ports 15100 to 15102 | `piri-0`, in `piri-0/` on the `piri` dataset at `/mnt/data/fil-one/piri` |
+| Piris | `piri-0` to `piri-5`, in `/mnt/data/fil-one/data/piri-<n>`, on loopback ports 15100 to 15105 | `piri-0`, in `piri-0/` on the `piri` dataset at `/mnt/data/fil-one/piri` |
 | Piri hostnames | `piri-<n>.eu-central-3.staging.fil-forge.com` | `piri-0.us-east-2.fil-forge.com` |
 | `provision-platform.sh` also asks for | nothing; Alloy is the host's | the Grafana Cloud token |
 | `provision-apps.sh` asks for | the chain.love token | the chain.love token and the object storage credentials |
@@ -185,7 +185,7 @@ Apply the DNS-only root and confirm every name resolves to `23.83.66.244`:
 ```sh
 tofu -chdir=terraform/envs/staging/eu-central-3 init
 tofu -chdir=terraform/envs/staging/eu-central-3 apply
-for n in 0 1 2; do dig +short "piri-$n.eu-central-3.staging.fil-forge.com"; done
+for n in 0 1 2 3 4 5; do dig +short "piri-$n.eu-central-3.staging.fil-forge.com"; done
 dig +short s3.eu-central-3.staging.filonecontent.com
 ```
 
@@ -338,7 +338,7 @@ rule {
     target_label  = "service_name"
 }
 
-// The Piris are one service with one instance each: piri-0, piri-1 and piri-2
+// The Piris are one service with one instance each: piri-0 to piri-5
 // share service_name ...-piri, the name their metrics carry, and are told
 // apart by instance, the service.instance.id each one reports.
 rule {
@@ -390,7 +390,7 @@ carry the `service_name` and `instance` its logs and OTLP metrics carry:
 Add the Piri rules only once infra-central's container alerts ("Appliance
 container is not running" and the container CPU and memory alerts) group by
 `instance` as well as `service_name`. While they group by `service_name` alone,
-the three Piris share one group, and one Piri down while another runs stays
+the Piris share one group, and one Piri down while another runs stays
 quiet.
 On cAdvisor series the Compose labels arrive as
 `container_label_com_docker_compose_project` and
@@ -1912,7 +1912,7 @@ and prod, with these values:
 
 | | staging/eu-central-3 | prod/us-east-2 |
 |---|---|---|
-| Piris today | `piri-0` to `piri-2` | `piri-0` |
+| Piris today | `piri-0` to `piri-5` | `piri-0` |
 | Data directory | `/mnt/data/fil-one/data/piri-<n>` | `/mnt/data/fil-one/piri/piri-<n>`, on the `piri` dataset |
 | Hostname | `piri-<n>.eu-central-3.staging.fil-forge.com` | `piri-<n>.us-east-2.fil-forge.com` |
 | DNS record | add `piri-<n>` to the list in `terraform/envs/staging/eu-central-3/main.tf` and apply | not in Terraform: add an A record to `162.43.174.98` beside `piri-0`'s |
@@ -1947,7 +1947,8 @@ Two steps differ on prod:
    last Piri's service with every `piri-<n-1>` and `piri_<n-1>` renamed, `depends_on` pointing at
    `piri-<n-1>`, and on staging the next loopback port. Add its site block next to the others in
    the site block file. On prod, also add `piri-<n>.${PIRI_HOSTNAME_SUFFIX}` to Caddy's aliases in
-   `nodes/prod/us-east-2/platform/compose.yml`.
+   `nodes/prod/us-east-2/platform/compose.yml`. If the node's other Piris declare a failure domain
+   path (`PIRI_<n>_FAILURE_DOMAIN` in `node.env`), declare the new one's beside them.
 4. On the node, bring the checkout to that commit and create the new Piri's identity, delegation
    and owner wallet. Everything that already exists is left alone.
 
@@ -1980,6 +1981,21 @@ Two steps differ on prod:
    logs in Grafana (`instance="<node>/piri-<n>"`) show `/blob/accept` as uploads reach it. Within
    one proving period its Prove task runs and its proving alerts stay quiet; [Piri's proving
    alerts](#piris-proving-alerts) say where to look when they do not.
+
+Several Piris at once, such as staging's `piri-3` to `piri-5` for Reed-Solomon 4+2, take the same
+steps once for all of them: one pull request adds them all, and each step on the host covers every
+new Piri. After steps 1 to 3, on the host:
+
+1. `keygen.sh` creates each new Piri's key, delegation and owner wallet, and prints the wallet
+   addresses.
+2. Fund each new owner wallet with at least 6 tFIL from a Calibration faucet. This is by hand: no
+   script sends funds.
+3. `onboarding-request.sh` prints one `make onboard-appliance` command per Piri, each with
+   `PIRI_PATH`, its failure domain path from `node.env`. Send central the new Piris' commands;
+   central adds the level stripes are spread across. The script refuses a path that still holds
+   `PLACEHOLDER`.
+4. `provision-apps.sh` creates each new Piri's database and starts them one after another, each
+   once the one before it is healthy, each creating its proof set.
 
 **Reset the apps on staging.** This drops the `ingot` and Piri databases and empties the apps'
 data directories; `provision-apps.sh` recreates the databases empty. It keeps the node's identity: OpenBao and its
@@ -2136,7 +2152,7 @@ merging, stop reconcile, each Piri in its proving window, Ingot and Postgres, th
 cd /root/fil-one/infra-nodes
 sudo systemctl stop filone-reconcile.timer
 sudo flock /run/fil-one/deploy.lock systemctl stop filone-reconcile.service
-for n in 0 1 2; do
+for n in 0 1 2 3 4 5; do
   sudo flock /run/fil-one/deploy.lock sh -c "scripts/host/pdp-gate.sh piri-$n </dev/null && docker stop filone-piri-$n"
 done
 sudo docker stop filone-ingot filone-platform-postgres-1
@@ -2552,7 +2568,7 @@ infra-central's `docs/observability.md`.
 
 #### Before you start
 
-Staging runs three Piris, `piri-0` to `piri-2`, and prod/us-east-2 runs `piri-0`. Most alerts say
+Staging runs six Piris, `piri-0` to `piri-5`, and prod/us-east-2 runs `piri-0`. Most alerts say
 which one:
 
 - The chain-head, proving-failing, proving-period, deletion-drain, Prove-task and AddRoots alerts
@@ -2942,7 +2958,7 @@ container, set by `PIRI_SERVER_PPROF_ADDRESS` and `INGOT_PPROF_ADDR` in the node
 `compose.yml`. Both refuse any address other than a loopback one, so the profiles are reachable only
 through `docker exec`. On the host, while memory is high, find the container using it and fetch its
 heap profile. The Piri images have `wget` and the Ingot image has `curl`; staging also runs
-`filone-piri-1` and `filone-piri-2`:
+`filone-piri-1` to `filone-piri-5`:
 
 ```bash
 docker stats --no-stream --filter name=filone-piri --filter name=filone-ingot
@@ -3020,7 +3036,7 @@ again:
 ```sh
 systemctl stop filone-reconcile.timer
 flock /run/fil-one/deploy.lock systemctl stop filone-reconcile.service
-docker stop filone-piri-0 filone-piri-1 filone-piri-2 filone-ingot
+docker stop filone-piri-0 filone-piri-1 filone-piri-2 filone-piri-3 filone-piri-4 filone-piri-5 filone-ingot
 find /run/fil-one/secrets -mindepth 1 -type d -exec rm -rf {} +
 scripts/host/deploy-apps.sh
 systemctl start filone-reconcile.timer
@@ -3088,7 +3104,7 @@ flock /run/fil-one/deploy.lock sh -c 'scripts/host/pdp-gate.sh piri-0 \
 ```
 
 Those are staging's checkout and `piri-0`'s service, data directory and container; the other Piris
-are `piri-1` and `piri-2`. On prod/us-east-2 the checkout is `/opt/fil-one/infra-nodes` and
+are `piri-1` to `piri-5`. On prod/us-east-2 the checkout is `/opt/fil-one/infra-nodes` and
 `piri-0`'s data directory is `/mnt/data/fil-one/piri/piri-0/`.
 Deleting the file without the restart retries on the next start of any kind, gated or not;
 `deploy-apps.sh` does not recreate Piri when nothing has changed.

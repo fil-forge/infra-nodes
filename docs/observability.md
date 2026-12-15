@@ -1073,7 +1073,7 @@ go.
   `apps/compose.yml` is. Neither Alloy then needs a change; on staging, a series without that
   namespace is dropped.
 
-  Replicas are the exception. Staging's `piri-0` to `piri-2` share one `service.name` (`piri`) and
+  Replicas are the exception. Staging's `piri-0` to `piri-5` share one `service.name` (`piri`) and
   are told apart by `service.instance.id`, and prod's `config.alloy` keeps replicas apart only for
   Piri and the import service:
   its `prometheus.relabel "apps"` keeps `instance` for `job="forge/piri"` and

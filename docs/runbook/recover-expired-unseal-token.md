@@ -76,7 +76,7 @@ argument, shell history, or captured log.
 ## Stop the applications
 
 ```sh
-docker stop filone-piri-0 filone-piri-1 filone-piri-2 filone-ingot
+docker stop filone-piri-0 filone-piri-1 filone-piri-2 filone-piri-3 filone-piri-4 filone-piri-5 filone-ingot
 ```
 
 The next step removes paths that are bind-mount sources of these containers,
@@ -97,7 +97,9 @@ set -euo pipefail
 
 for name in openbao.env platform.env apps.env \
   piri-0.pem piri-0-owner-wallet.hex piri-1.pem piri-1-owner-wallet.hex \
-  piri-2.pem piri-2-owner-wallet.hex piri-base-config.toml \
+  piri-2.pem piri-2-owner-wallet.hex piri-3.pem piri-3-owner-wallet.hex \
+  piri-4.pem piri-4-owner-wallet.hex piri-5.pem piri-5-owner-wallet.hex \
+  piri-base-config.toml \
   ingot.pem ingot-config.yaml hilt-ingot-proof.txt; do
   path="/run/fil-one/secrets/$name"
   if [ -d "$path" ]; then

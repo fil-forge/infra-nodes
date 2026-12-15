@@ -1218,6 +1218,22 @@ piri_did() {
   printf 'did:web:%s' "$host"
 }
 
+# A Piri's failure domain path, which central's routing policy spreads each
+# erasure coding stripe across: PIRI_<n>_FAILURE_DOMAIN in node.env for
+# piri-<n>, as region,site,enclosure,disk, widest first. Prints nothing for a
+# Piri whose node declares none.
+piri_failure_domain() {
+  local service="$1" name
+  name="${service^^}"
+  name="${name//-/_}_FAILURE_DOMAIN"
+  [ -n "${!name:-}" ] || return 0
+  [[ "${!name}" =~ ^[^,[:space:]]+(,[^,[:space:]]+){3}$ ]] ||
+    die "$name in nodes/$FILONE_NODE/node.env is '${!name}', not region,site,enclosure,disk"
+  [[ "${!name}" != *PLACEHOLDER* ]] ||
+    die "$name in nodes/$FILONE_NODE/node.env still has a PLACEHOLDER; commit the real value"
+  printf '%s' "${!name}"
+}
+
 # The host directory a Piri service mounts at /data/piri, read from compose.yml
 # because it differs per node: a directory on the shared data disk on staging,
 # one on the piri dataset on prod.

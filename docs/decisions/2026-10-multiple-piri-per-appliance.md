@@ -7,6 +7,11 @@
 > ([fil-one/RFC#43](https://github.com/fil-one/RFC/pull/43),
 > `rfcs/2026-11-continuous-deployment-to-staging.md`).
 
+> **Update 2026-12:** Staging runs six Piris, `piri-0` to `piri-5`, for Reed-Solomon 4+2 stripes
+> (sc-1589). Each is its own enclosure in its failure domain path (`PIRI_<n>_FAILURE_DOMAIN` in
+> `node.env`), but all six share the host's one ZFS pool, so the enclosures are simulated. Each
+> Piri's Postgres pool is 8 connections, so the six stay at 48 as the three did. Prod keeps one Piri.
+
 Production appliances attach several storage volumes to one machine. Each volume gets its own Piri,
 and one Ingot serves them all. Dev and staging run three Piris each, so this setup is tested against
 the current Forge version before production runs it (FIL-1503).

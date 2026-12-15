@@ -68,12 +68,12 @@ services:
       PUBLIC_URL: https://piri-0.${PIRI_HOSTNAME_SUFFIX}
       # pool_max_conns sizes the PDP pipeline's connection pool (blob/accept
       # and the task scheduler), which otherwise defaults to one connection per
-      # CPU core, minimum four. 16 per Piri keeps the three of them at 48 of
-      # Postgres's default 100 connections, with the rest for Ingot and admin
-      # sessions. The entrypoint passes the URL to `piri init`, which writes it
+      # CPU core, minimum four. 8 per Piri keeps the six of them at 48 of
+      # Postgres's default 100 connections, with the rest for Ingot's 40 and
+      # admin sessions. The entrypoint passes the URL to `piri init`, which writes it
       # into the generated config. The entrypoint counts init's arguments among
       # its inputs, so a change here re-runs init on the next start.
-      PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_0?sslmode=disable&pool_max_conns=16
+      PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_0?sslmode=disable&pool_max_conns=8
       # Names this Piri in its metrics and traces. Without it, instance is the
       # Piri's DID, and nothing says which DID is piri-0.
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=${FILONE_NODE}/piri-0
@@ -111,7 +111,7 @@ services:
     environment:
       <<: *piri-environment
       PUBLIC_URL: https://piri-1.${PIRI_HOSTNAME_SUFFIX}
-      PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_1?sslmode=disable&pool_max_conns=16
+      PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_1?sslmode=disable&pool_max_conns=8
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=${FILONE_NODE}/piri-1
     volumes:
       - type: bind
@@ -149,7 +149,7 @@ services:
     environment:
       <<: *piri-environment
       PUBLIC_URL: https://piri-2.${PIRI_HOSTNAME_SUFFIX}
-      PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_2?sslmode=disable&pool_max_conns=16
+      PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_2?sslmode=disable&pool_max_conns=8
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=${FILONE_NODE}/piri-2
     volumes:
       - type: bind
@@ -173,6 +173,105 @@ services:
           create_host_path: false
     depends_on:
       piri-1:
+        condition: service_healthy
+
+  piri-3:
+    <<: *piri-base
+    container_name: filone-piri-3
+    ports: ["127.0.0.1:15103:3000"]
+    environment:
+      <<: *piri-environment
+      PUBLIC_URL: https://piri-3.${PIRI_HOSTNAME_SUFFIX}
+      PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_3?sslmode=disable&pool_max_conns=8
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=${FILONE_NODE}/piri-3
+    volumes:
+      - type: bind
+        source: /run/fil-one/secrets/piri-3.pem
+        target: /keys/piri.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /run/fil-one/secrets/piri-3-owner-wallet.hex
+        target: /keys/owner-wallet.hex
+        read_only: true
+        bind:
+          create_host_path: false
+      - *piri-base-config
+      - *piri-entrypoint
+      - type: bind
+        source: /mnt/data/fil-one/data/piri-3
+        target: /data/piri
+        bind:
+          create_host_path: false
+    depends_on:
+      piri-2:
+        condition: service_healthy
+
+  piri-4:
+    <<: *piri-base
+    container_name: filone-piri-4
+    ports: ["127.0.0.1:15104:3000"]
+    environment:
+      <<: *piri-environment
+      PUBLIC_URL: https://piri-4.${PIRI_HOSTNAME_SUFFIX}
+      PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_4?sslmode=disable&pool_max_conns=8
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=${FILONE_NODE}/piri-4
+    volumes:
+      - type: bind
+        source: /run/fil-one/secrets/piri-4.pem
+        target: /keys/piri.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /run/fil-one/secrets/piri-4-owner-wallet.hex
+        target: /keys/owner-wallet.hex
+        read_only: true
+        bind:
+          create_host_path: false
+      - *piri-base-config
+      - *piri-entrypoint
+      - type: bind
+        source: /mnt/data/fil-one/data/piri-4
+        target: /data/piri
+        bind:
+          create_host_path: false
+    depends_on:
+      piri-3:
+        condition: service_healthy
+
+  piri-5:
+    <<: *piri-base
+    container_name: filone-piri-5
+    ports: ["127.0.0.1:15105:3000"]
+    environment:
+      <<: *piri-environment
+      PUBLIC_URL: https://piri-5.${PIRI_HOSTNAME_SUFFIX}
+      PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_5?sslmode=disable&pool_max_conns=8
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=${FILONE_NODE}/piri-5
+    volumes:
+      - type: bind
+        source: /run/fil-one/secrets/piri-5.pem
+        target: /keys/piri.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /run/fil-one/secrets/piri-5-owner-wallet.hex
+        target: /keys/owner-wallet.hex
+        read_only: true
+        bind:
+          create_host_path: false
+      - *piri-base-config
+      - *piri-entrypoint
+      - type: bind
+        source: /mnt/data/fil-one/data/piri-5
+        target: /data/piri
+        bind:
+          create_host_path: false
+    depends_on:
+      piri-4:
         condition: service_healthy
 
   ingot:
