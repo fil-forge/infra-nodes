@@ -215,7 +215,7 @@ read_only() {
   local allowed
   allowed="^docker compose --project-directory [^ ]+ -p filone-apps config --no-interpolate --services\$"
   allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 filone-openbao bao status\$"
-  allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 -e BAO_TOKEN filone-openbao bao kv get -mount=filone -field=(owner_wallet_address|did|sprue_proof|hilt_proof) [a-z0-9-]+\$"
+  allowed+="|^docker exec -i -e BAO_ADDR=http://127\\.0\\.0\\.1:8200 -e BAO_CLIENT_TIMEOUT=[0-9]+s -e BAO_TOKEN filone-openbao bao kv get -mount=filone -field=(owner_wallet_address|did|sprue_proof|hilt_proof) [a-z0-9-]+\$"
   allowed+="|^cast call $REGISTRY (isRegisteredProvider\\(address\\)\\(bool\\)|addressToProviderId\\(address\\)\\(uint256\\)) $hex $chain\$"
   allowed+="|^cast balance --ether $hex $chain\$"
   [ "$(grep -cvE -- "$allowed" "$STUB_STATE/calls")" -eq 0 ]
