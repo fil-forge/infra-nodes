@@ -184,8 +184,11 @@ fi
 
 # --- 3. FilOne's paths, network, node.conf and units -------------------------
 
+# The platform's compose file binds these with create_host_path: false, so a
+# deploy fails if one is missing. openbao-peer-cert.sh creates openbao-tls.
 install -d -m 0755 \
   "$DATA_MOUNT/fil-one/control/openbao" \
+  "$DATA_MOUNT/fil-one/control/alloy" \
   "$DATA_MOUNT/fil-one/control/state/metrics" \
   "$DATA_MOUNT/fil-one/data"
 install -d -m 0700 /run/fil-one /run/fil-one/secrets /run/fil-one/bao
