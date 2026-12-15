@@ -1210,8 +1210,9 @@ systemctl enable --now filone-seal-token-renew.timer
 systemctl list-timers | grep filone
 ```
 
-On a node whose state is on a ZFS pool, `prod/us-east-2` today, enable the pool report as well. It
-writes what the last scrub found and the pool's error counters for Alloy, every five minutes:
+On a node whose state is on a ZFS pool, `prod/us-east-2` and staging's machine A today, enable the
+pool report as well. It writes what the last scrub found and the pool's error counters for Alloy,
+every five minutes:
 
 ```sh
 systemctl enable --now filone-pool-health.timer
