@@ -53,3 +53,7 @@ testpaths = ["scripts/host/tests"]
 pythonpath = ["scripts/host", "scripts/host/tests"]
 python_files = ["test_*.py"]
 addopts = "-q -p no:cacheprovider"
+# A passing test's tmp_path is removed when its session ends. Otherwise a run
+# deletes the directories of the run three before it, about 5,000 files after
+# a full suite, which stalls a quick single-file run by a second or more.
+tmp_path_retention_policy = "failed"
