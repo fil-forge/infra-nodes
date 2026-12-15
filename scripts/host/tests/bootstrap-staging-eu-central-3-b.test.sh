@@ -191,6 +191,8 @@ check "writes node.conf for machine b without Postgres" holds "$ROOT/etc/fil-one
     "FILONE_CHECKOUT=$ROOT/opt/fil-one/infra-nodes" FILONE_GIT_REF=main FILONE_POSTGRES=false)"
 check "creates the control directory on the data disk" \
   test -d "$ROOT/mnt/dbstorage/fil-one/control/state/metrics"
+check "creates Alloy's write-ahead-log directory on the data disk" \
+  test -d "$ROOT/mnt/dbstorage/fil-one/control/alloy"
 check "installs the units" test -f "$ROOT/etc/systemd/system/filone-reconcile.service"
 check "enables no timer" not_called "systemctl enable"
 show_output_on_failure "$before"
