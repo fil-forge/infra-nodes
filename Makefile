@@ -11,7 +11,7 @@
 SHELL := /bin/bash
 
 .PHONY: check
-check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-import-replicas \
+check: check-tofu check-shell check-python check-script-tests check-python-tests check-compose check-bind-mounts check-import-replicas \
   check-import-ca
 
 # -backend=false because validating a root does not need its state, and reaching
@@ -27,34 +27,13 @@ check-tofu:
 	  tofu -chdir="$$root" validate; \
 	done
 
-# The host scripts run as root on a box nobody watches, so a quoting mistake in
-# one of them is an outage rather than a typo.
+# The CI scripts and the nodes' container scripts. The host scripts are Python,
+# which check-python lints.
 #
-# -x follows the `. lib.sh` in each script, so the helpers it defines are checked
-# in the context that uses them. -P SCRIPTDIR is what lets it find that file: the
-# scripts source it through a `$(dirname ...)` that no static check can resolve.
-# The CI scripts source nothing, so they need neither flag.
-#
-# Following lib.sh costs about a second per host script, and that line is nearly
-# all of the target's time, so its files are checked JOBS at a time, one
-# shellcheck per file. Each file's warnings go to their own file and are printed
-# in list order once every check has ended, so the output of two files never
-# interleaves.
+# -x -P SCRIPTDIR lets a test file follow what it sources from its own directory.
 .PHONY: check-shell
 check-shell:
-	@set -euo pipefail; \
-	[[ "$(JOBS)" =~ ^[1-9][0-9]*$$ ]] || { echo "JOBS must be a positive number, got '$(JOBS)'" >&2; exit 1; }; \
-	out_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/check-shell.XXXXXX")"; \
-	trap 'rm -rf "$$out_dir"' EXIT; \
-	files=(scripts/host/*.sh $(SCRIPT_TESTS)); \
-	status=0; \
-	printf '%s\0' "$${files[@]}" | \
-	  xargs -0 -n 1 -P $(JOBS) sh -c 'exec shellcheck -x -P SCRIPTDIR "$$2" >"$$1/$$(printf %s "$$2" | tr / %)" 2>&1' check-shell "$$out_dir" || \
-	  status=$$?; \
-	for file in "$${files[@]}"; do \
-	  cat "$$out_dir/$$(printf %s "$$file" | tr / %)" || status=1; \
-	done; \
-	exit "$$status"
+	shellcheck -x -P SCRIPTDIR $(SCRIPT_TESTS)
 	find nodes -name '*.sh' -exec shellcheck {} +
 	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh
 
@@ -83,7 +62,24 @@ VERBOSE ?=
 SCRIPT_TEST_RUNS := $(addprefix run-script-test/,$(if $(SCRIPT_TESTS),$(shell ls -S $(SCRIPT_TESTS))))
 
 .PHONY: test
-test: check-script-tests
+test: check-python-tests check-script-tests
+
+# The host scripts are Python on the standard library alone, run by a node's
+# system python3 straight from its checkout. uv installs the pinned ruff, ty
+# and pytest of uv.lock into .venv; nothing of it reaches a node.
+UV_RUN := uv run --frozen --quiet
+
+.PHONY: check-python
+check-python:
+	$(UV_RUN) ruff check
+	$(UV_RUN) ruff format --check
+	$(UV_RUN) ty check
+
+# In process against fakes, so the whole suite takes seconds. -n auto runs it
+# on every core.
+.PHONY: check-python-tests
+check-python-tests:
+	$(UV_RUN) pytest -n auto
 
 .PHONY: check-script-tests
 check-script-tests:
@@ -118,7 +114,7 @@ $(SCRIPT_TEST_RUNS): run-script-test/%:
 # compose file expects and no env file supplies — which on a node shows up as a
 # service starting with an empty password.
 #
-# A node's apps/import-replicas.yml, which deploy-import.sh adds when
+# A node's apps/import-replicas.yml, which deploy-import.py adds when
 # IMPORT_SERVICE_REPLICAS is set, is checked merged over its compose.yml too,
 # here and in check-bind-mounts.
 #
@@ -204,7 +200,7 @@ check-bind-mounts:
 check-import-replicas:
 	scripts/ci/check-import-replicas.sh
 
-# scripts/host/import-ca.sh against the pinned OpenBao in dev mode: init,
+# scripts/host/import-ca.py against the pinned OpenBao in dev mode: init,
 # server, trust and sign, then a mutual-TLS handshake under Python 3.13 with
 # what they issued, which the stub tests cannot show. Needs a Docker daemon.
 .PHONY: check-import-ca
