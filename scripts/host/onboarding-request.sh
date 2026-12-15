@@ -94,6 +94,8 @@ wallets_unchecked=""
 piri_wallets_report "${piris[@]}" || wallets_unchecked=1
 
 # What to do about the wallets, from what the report found.
+# Known gap: the report also fails when a registered Piri's provider ID is all
+# it could not read, so these messages can call wallets unread that it marked.
 if [ -n "$PIRI_WALLETS_NEED_FUNDS" ]; then
   cat <<INFO
 
