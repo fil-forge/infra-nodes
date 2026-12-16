@@ -24,31 +24,19 @@ that, and nothing in that one can read this node's keys.
 ## Bringing up a node
 
 A node's host decides how it is built. The eu-central-3 appliance is bare metal that already runs
-Lotus, Caddy and Alloy; Terraform only points DNS at it. The prod/us-east-2 appliance is bare metal
+Lotus, Caddy and Alloy. The prod/us-east-2 appliance is bare metal
 on the IST-1 host, with its state on a ZFS pool and Caddy and Alloy in its platform project. Each
 stage has one node, so step 3 names both. The differences between them come from hosting.
 
 Steps 1 and 2 are the same for any node. Step 3 is where they differ. Steps 4 to 7 are one
 procedure run with the values step 3 establishes.
 
-### 1. The state bucket, once per account
+### 1. The DNS records
 
-```sh
-cd terraform/envs/bootstrap/nonprod
-```
-
-Every node's root keeps its state in a bucket this root creates, one per AWS account. The
-`bootstrap/nonprod` root keeps its own state there too, so its first apply cannot use the S3 backend. Comment out the `backend "s3"` block in
-`versions.tofu`, apply against the local backend, restore the block, and migrate:
-
-```sh
-tofu init
-tofu apply
-# restore the backend block, then:
-tofu init -migrate-state
-```
-
-Every node's root after this one is ordinary: `tofu init` and go.
+Every node needs an A record to its public address for each Piri and for Ingot. Staging's live in
+infra-central's `terraform/envs/staging/platform` root, which CI applies when a change to it
+merges. Prod's are managed by hand in Route 53. Step 3 lists each node's names and how to check
+they resolve.
 
 ### 2. The node.env values
 
@@ -180,11 +168,9 @@ control and data directories are `/mnt/data/fil-one/control` and
 `/mnt/data/fil-one/data`. The host's Docker must include Compose 2.40 or later;
 bootstrap stops on an older one.
 
-Apply the DNS-only root and confirm every name resolves to `23.83.66.244`:
+Confirm every name resolves to `23.83.66.244`:
 
 ```sh
-tofu -chdir=terraform/envs/staging/eu-central-3 init
-tofu -chdir=terraform/envs/staging/eu-central-3 apply
 for n in 0 1 2; do dig +short "piri-$n.eu-central-3.staging.fil-forge.com"; done
 dig +short s3.eu-central-3.staging.filonecontent.com
 ```
@@ -1276,8 +1262,8 @@ The host owns the Lotus, Caddy and Alloy running there. FilOne leaves them alone
 **Deploy a new image.** Nothing to do on staging. Piri and Ingot dispatch their new digest here when
 they publish a `:main` image, `bump-deployed-image.yml` opens the pull request "Bump piri on staging:
 <subject of the Piri commit>" on `bot/bump-piri-image-staging` that rewrites
-`nodes/staging/eu-central-3/apps/versions.env`, and auto-merge lands it once `tofu`, `shell` and
-`compose` pass. Every `#N` in that subject is written as `fil-forge/piri#N`, so it cannot link to
+`nodes/staging/eu-central-3/apps/versions.env`, and auto-merge lands it once `shell` and `compose`
+pass. Every `#N` in that subject is written as `fil-forge/piri#N`, so it cannot link to
 or close an issue here, and an `@` that would mention someone is dropped. A manual run, or a commit
 the workflow cannot read, gives the title "Bump piri on staging to sha256:…" instead;
 `scripts/ci/bump-deployed-image/compose-bump-title.sh` builds the title. `refresh-bump-prs.yml`
@@ -1932,7 +1918,7 @@ and prod, with these values:
 | Piris today | `piri-0` to `piri-2` | `piri-0` |
 | Data directory | `/mnt/data/fil-one/data/piri-<n>` | `/mnt/data/fil-one/piri/piri-<n>`, on the `piri` dataset |
 | Hostname | `piri-<n>.eu-central-3.staging.fil-forge.com` | `piri-<n>.us-east-2.fil-forge.com` |
-| DNS record | add `piri-<n>` to the list in `terraform/envs/staging/eu-central-3/main.tf` and apply | not in Terraform: add an A record to `162.43.174.98` beside `piri-0`'s |
+| DNS record | in infra-central, add `piri-<n>` to the list in `terraform/envs/staging/platform/appliance_dns.tf` and merge | by hand: add an A record to `162.43.174.98` beside `piri-0`'s |
 | Site block | `nodes/staging/eu-central-3/platform/config/caddy/host-caddy.caddy` | `nodes/prod/us-east-2/platform/config/caddy/Caddyfile`, plus an alias on Caddy |
 | Port | `127.0.0.1:<15100 + n>:3000` | none; Caddy reaches it on the `filone` network |
 | Caddy picks it up with | `scripts/host/reload-staging-host-caddy.sh` | `scripts/host/deploy-platform.sh` |

@@ -11,6 +11,11 @@
 > ([fil-one/RFC#43](https://github.com/fil-one/RFC/pull/43),
 > `rfcs/2026-11-continuous-deployment-to-staging.md`). The EC2 machine, volumes and access
 > described below applied to the dev node alone.
+>
+> **Update 2026-12-15:** OpenTofu was removed from this repository. The staging appliance's DNS
+> records moved to infra-central's `terraform/envs/staging/platform` root, and the state bucket
+> `forge-nodes-tfstate-654654381893` and its bootstrap root no longer have a user here. The
+> sections below on state and OpenTofu conventions describe the repository as it was.
 
 A FilOne Appliance is the regional half of the Forge network: one Piri storage node and one Ingot S3
 gateway, plus the dependencies they need to run unattended. This document records the choices behind

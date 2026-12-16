@@ -21,7 +21,7 @@ The commands run on a laptop take the node's values from shell variables. Set th
 |---|---|---|
 | `stage` | `staging` | `STAGE` in `nodes/<stage>/<region>/node.env` |
 | `region` | `eu-central-3` | `REGION_LABEL` in the same file |
-| `node_ip` | `23.83.66.244` | `server_ip` in `terraform/envs/<stage>/<region>/main.tf` |
+| `node_ip` | `23.83.66.244` | `NODE_IP` in step 3 of the runbook's [Bringing up a node](../RUNBOOK.md#bringing-up-a-node) |
 | `ingot_url` | `https://s3.eu-central-3.staging.filonecontent.com` | `INGOT_PUBLIC_URL` in `node.env` |
 | `central_region` | `us-east-2` | the `region` variable of infra-central's `terraform/envs/<stage>/platform` |
 | `backup_bucket` | `forge-nodes-backups-staging-654654381893` | `forge-nodes-backups-<stage>-<account id>`, in the stage's central account |

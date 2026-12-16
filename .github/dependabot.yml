@@ -1,8 +1,7 @@
-# Dependency update pull requests, for the two things here that have versions
-# somebody else controls: the actions the workflows run, and the AWS provider
-# the OpenTofu roots resolve.
+# Dependency update pull requests for the actions the workflows run, the one
+# thing here whose versions somebody else controls.
 #
-# No commit-message prefix on either. Dependabot's default subject is "Bump X
+# No commit-message prefix. Dependabot's default subject is "Bump X
 # from A to B", which already matches this repository's imperative, unprefixed
 # style.
 #
@@ -44,36 +43,3 @@ updates:
       actions:
         patterns: ["*"]
 
-  # The AWS provider each root requires in its versions.tofu, and the version
-  # each root's .terraform.lock.hcl resolved it to.
-  #
-  # Dependabot ships a separate `terraform` ecosystem, and `opentofu` is the one
-  # that fits these roots. It reads .tofu files as well as .tf, it resolves
-  # against registry.opentofu.org, which is the hostname these lock files key
-  # on, and it rewrites them with `tofu providers lock`. The terraform ecosystem
-  # does none of the three, and pointed here it would find no provider at all:
-  # the only thing in a versions.tf in this repository is the constraint that
-  # stops Terraform.
-  #
-  # Each entry is a glob over one directory of roots, so a second bootstrap or
-  # staging region is covered the day someone adds it. A new stage needs a line
-  # of its own: a glob over `/terraform/envs/*` would also match envs/bootstrap,
-  # which holds no configuration of its own.
-  #
-  # Grouped by dependency name, which is what collapses a provider bump across
-  # roots into a single pull request. A plain `patterns` group has no effect
-  # here: grouping happens within each directory, so it would still open one
-  # per root.
-  - package-ecosystem: opentofu
-    directories:
-      - /terraform/envs/bootstrap/*
-      - /terraform/envs/staging/*
-    schedule:
-      interval: weekly
-      day: thursday
-      time: "09:00"
-      timezone: America/New_York
-    groups:
-      opentofu:
-        patterns: ["*"]
-        group-by: dependency-name
