@@ -31,7 +31,7 @@ stage.
           ┌────────────────┴─────────────┐
  piri-<n>.<region>.<forge>      s3.<region>.<content>
           │                              │
-  piri-0, piri-1, piri-2 ◄──────────── Ingot
+  piri-0 … piri-5 ◄────────────────── Ingot
           │                              │
           ├────────── Postgres ──────────┘
           │              │
@@ -43,7 +43,7 @@ On the staging node `<forge>` is `staging.fil-forge.com`, `<content>` is
 answer on the Forge domain; Ingot answers on the content one, and that hostname with `did:web:` in
 front is the identity central addresses its delegation to. Both names come from [RFC 16][rfc-16].
 Each Piri is a storage node of its own, with its own key, wallet and database; sprue spreads
-uploads across them. Staging runs three Piris on one data disk. Prod runs one Piri, whose blobs go
+uploads across them. Staging runs six Piris on one data disk, as Reed-Solomon 4+2 needs. Prod runs one Piri, whose blobs go
 to object storage over S3.
 [The decision record](docs/decisions/2026-10-multiple-piri-per-appliance.md) explains the layout.
 
@@ -77,6 +77,9 @@ nodes/
       node.env          everything about this node that is not a secret
       platform/         OpenBao, Postgres
       apps/             the Piris, Ingot
+      machines/
+        a/, b/          each machine's paths, OpenBao address and certificate, and
+                        image pins of its own during a rolling upgrade
   prod/
     us-east-2/          the same three, for the prod appliance, with Caddy and
                         Alloy in its platform project
@@ -93,6 +96,12 @@ docs/
 
 A node's directory under `nodes/` is its name: `FILONE_NODE` in `/etc/fil-one/node.conf` is the
 path, nested by region label: `staging/eu-central-3`, `prod/us-east-2`.
+
+A node can run on more than one machine, each named by a letter. `FILONE_MACHINE` in the machine's
+`node.conf` says which one the box is, and `machines/<letter>/machine.env` is read after `node.env`.
+A node without `machines/`, prod/us-east-2 today, runs on `node.env` alone.
+[The machines record](docs/decisions/2026-12-machines-of-a-node.md) says how the machines share the
+node's OpenBao.
 
 Each node owns its Compose files and templates rather than sharing a parameterized stack. A change
 is made on one node, watched, and copied to the next; a shared stack would change every node at the

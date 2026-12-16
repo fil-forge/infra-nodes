@@ -62,6 +62,17 @@ check "deploys nothing, though no apps deploy ran since boot" no_deploys
 check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"
 
+# The renewal would go through machine a's OpenBao, and fail every pass on b
+# while a is down. Without the token, a renewal would fail the pass here too.
+new_case "machine b without Postgres, its OpenBao running"
+as_machine b false
+deployed_at_head
+rm "$STUB_STATE/bao/ingot/regionkey_token"
+before=$failures
+run_reconcile
+check "exits zero, renewing no region-key token" succeeded
+show_output_on_failure "$before"
+
 new_case "machine b without Postgres, a Postgres report left from before"
 as_machine b false
 deployed_at_head

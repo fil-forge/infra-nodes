@@ -1,6 +1,6 @@
 # Imported directly by the host-operated Caddy configuration.
 # The appliance exposes its apps only on loopback, on ports 15000-15999: the
-# Piris on 15100 to 15102, Ingot on 15200, the Bucket Intelligence engine on
+# Piris on 15100 to 15105, Ingot on 15200, the Bucket Intelligence engine on
 # 15300.
 
 # A Piri, given its loopback port. Every Piri hostname serves the same status
@@ -27,6 +27,18 @@ https://piri-1.eu-central-3.staging.fil-forge.com {
 
 https://piri-2.eu-central-3.staging.fil-forge.com {
   import filone-piri 15102
+}
+
+https://piri-3.eu-central-3.staging.fil-forge.com {
+  import filone-piri 15103
+}
+
+https://piri-4.eu-central-3.staging.fil-forge.com {
+  import filone-piri 15104
+}
+
+https://piri-5.eu-central-3.staging.fil-forge.com {
+  import filone-piri 15105
 }
 
 # Ingot, and under /_rag/ the Bucket Intelligence engine (FIL-1708). S3 bucket

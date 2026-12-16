@@ -37,8 +37,8 @@ Ingot's metrics arrive under `job="forge/ingot"`, among them `ingot_local_blobs_
 `ingot_local_blobs_budget_bytes`, which infra-central's "Ingot local disk over budget" alert reads.
 On `prod/us-east-2`, the import service also pushes its metrics over OTLP, every minute, under
 `job="forge/import-service"`; [The import service](#the-import-service) below lists them.
-On `prod/us-east-2`, whose state is on a ZFS mirror, the pool's state and what its last scrub found;
-[The ZFS pool](#the-zfs-pool) below says what arrives.
+On a node whose state is on ZFS, `prod/us-east-2` and staging's machine A, the pool's state and
+what its last scrub found; [The ZFS pool](#the-zfs-pool) below says what arrives.
 
 **Traces.** Whatever spans Piri and Ingot record, pushed over OTLP to Alloy and on to the stack's
 Tempo unchanged apart from the node's identity.
@@ -750,6 +750,8 @@ would refuse the peer, and a client a standby redirects there would too; replica
 machines already joined goes on, on OpenBao's own cluster certificates. When OpenBao cannot be
 read, the run leaves `openbao_raft_voters` out, writes the rest and fails. A machine with no peer
 on the link yet reports no `openbao_peer_pin_match`.
+[Rotate a machine's OpenBao peer certificate](runbook/rotate-openbao-peer-certificate.md) says what
+to do about either alert below.
 
 A certificate that expires within 30 days:
 
@@ -927,7 +929,8 @@ WAL-G's errors for each segment go to the Postgres container's log, here staging
 
 `prod/us-east-2` keeps its state on one ZFS pool, `data`, a mirror of two drives. When one drive
 fails the pool runs on the other and every container keeps serving, so the pool's own state is the
-only sign.
+only sign. Staging's machine A, a host that also runs other workloads, keeps the Piris and OpenBao on
+its pool `sp-pool`.
 
 The state comes from the node exporter's zfs collector, which reads it from the kernel on every
 scrape. `node_zfs_zpool_state` has one series per pool and state (`online`, `degraded`, `faulted`,
@@ -943,6 +946,13 @@ What the last scrub found is not in the kernel's statistics. `scripts/host/repor
 reads it from `zpool status` every five minutes, from `filone-pool-health.timer`, and writes
 `zfs_pool.prom` to the textfile collector. The timer runs only where the runbook's timer step
 enables it.
+
+On OpenZFS 2.3 and later the script reads `zpool status -j --json-int`, which prod's ZFS 2.4
+prints. Machine A runs Ubuntu 24.04's ZFS 2.2, whose `zpool status` has no JSON output, so there the
+script reads the text of `zpool status -p` instead; `zpool version` decides which. The text gives
+no error count for a scan that is still running or was canceled, so on A such a scan reports its end
+time and no `zfs_pool_scan_errors`. A scan line the script does not know, or a pool whose text has
+no vdev rows or no `errors:` line, fails the run instead.
 
 | Metric | Labels | Value |
 |---|---|---|
@@ -985,11 +995,21 @@ count by (node) (node_zfs_zpool_state)
   unless on (node) count by (node) (node_textfile_mtime_seconds{file="/metrics/zfs_pool.prom"})
 ```
 
-Each run logs to the journal of `filone-pool-health.service`:
+Each run logs to the journal of `filone-pool-health.service`. Machine A's host Alloy ships its
+journal under `hostname="curio"`, without the node label:
 
 ```logql
 {node="prod/us-east-2", unit="filone-pool-health.service"}
+{hostname="curio", filone_machine="a", unit="filone-pool-health.service"}
 ```
+
+On staging, infra-central's pool rules read only the report. They match the appliance's host
+series, `service_name=~"appliance-.*-host"`, and machine A's `node_zfs_zpool_state` comes from the
+host's own Alloy with neither that label nor `node`, so a degraded `sp-pool` raises nothing. A's
+report does carry the appliance labels, so "Appliance ZFS pool has data errors" warns on scrub and
+data errors in `sp-pool`. Its `file` label is the path on the host,
+`/mnt/data/fil-one/control/state/metrics/zfs_pool.prom`, which "Appliance ZFS pool health is not
+reporting" does not match, so a report on A that stops raises nothing.
 
 ### The ZFS ARC
 
@@ -1128,7 +1148,7 @@ go.
   `apps/compose.yml` is. Neither Alloy then needs a change; on staging, a series without that
   namespace is dropped.
 
-  Replicas are the exception. Staging's `piri-0` to `piri-2` share one `service.name` (`piri`) and
+  Replicas are the exception. Staging's `piri-0` to `piri-5` share one `service.name` (`piri`) and
   are told apart by `service.instance.id`, and prod's `config.alloy` keeps replicas apart only for
   Piri and the import service:
   its `prometheus.relabel "apps"` keeps `instance` for `job="forge/piri"` and

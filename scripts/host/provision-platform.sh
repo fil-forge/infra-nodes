@@ -13,6 +13,22 @@
 # every run because that step is also the rotation path. A re-run therefore ends
 # with a token the running Ingot does not hold yet; the next apps deploy renders
 # it, and the old one stays valid until its period lapses.
+#
+# Usage:
+#   scripts/host/provision-platform.sh                  a node's first machine
+#   scripts/host/provision-platform.sh --first-machine  the same, on a machine
+#                                                       that names peers
+#   scripts/host/provision-platform.sh --joined         a machine whose OpenBao
+#                                                       join-openbao.sh joined
+#
+# A machine that names OpenBao peers in its node's machines/ shares their store,
+# so creating one of its own there would split the node in two. Its OpenBao
+# therefore joins with join-openbao.sh, and an uninitialised OpenBao is refused
+# here unless --first-machine says this machine starts the store. --joined
+# skips everything the joined store already holds: the init, the host token
+# (provision-host-token.sh mints this machine's own), the backup key, the region
+# key, the identities and the secrets. It asks only for the Grafana push token
+# when the store lacks it, then starts this machine's platform.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -20,7 +36,46 @@ set -euo pipefail
 
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 
+mode=new
+case "${1:-}" in
+  "") ;;
+  --first-machine) mode="first-machine" ;;
+  --joined) mode=joined ;;
+  -h | --help)
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+    exit 0
+    ;;
+  *) die "unknown option: $1" ;;
+esac
+[ "$#" -le 1 ] || die "pass at most one option"
+
 filone_init
+
+if [ "$mode" = joined ]; then
+  echo "=== provision platform ($FILONE_NODE, machine $FILONE_MACHINE, joined) ==="
+  echo "[1/3] Starting OpenBao"
+  start_openbao
+  bao_is_initialised ||
+    die "this machine's OpenBao has not joined the node's store. Run join-openbao.sh first."
+  bao_is_unsealed || die "OpenBao is sealed. 'docker logs $FILONE_BAO_CONTAINER' says why."
+  [ -r "$FILONE_BAO_TOKEN_FILE" ] ||
+    die "no host token at $FILONE_BAO_TOKEN_FILE. Run provision-host-token.sh first."
+
+  echo "[2/3] Operator-supplied secrets"
+  if node_ships_telemetry; then
+    prompt_secret external grafana_push_token "Grafana Cloud push token"
+  else
+    echo "  this machine names no Grafana endpoints, so no push token is needed"
+  fi
+
+  echo "[3/3] Starting the platform"
+  "$SCRIPT_DIR/deploy-platform.sh"
+
+  echo
+  echo "=== platform provisioned ==="
+  echo "Next: enable filone-reconcile.timer and filone-seal-token-renew.timer."
+  exit 0
+fi
 
 echo "=== provision platform ($FILONE_NODE) ==="
 
@@ -50,6 +105,11 @@ start_openbao
 initialised_now=false
 if bao_is_initialised; then
   echo "  already initialised"
+elif openbao_peer_link && [ -n "$(openbao_peers "$FILONE_NODE_DIR" "$FILONE_MACHINE")" ] &&
+  [ "$mode" != first-machine ]; then
+  die "this machine's OpenBao has peers in nodes/$FILONE_NODE/machines, and its store is empty.
+       Join theirs with join-openbao.sh, then run this with --joined. Run this with
+       --first-machine only when no machine of the node holds a store yet."
 else
   initialised_now=true
   echo

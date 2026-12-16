@@ -82,7 +82,7 @@ node_ships_telemetry() { :; }
 require_configured() { :; }
 bao_is_unsealed() { :; }
 renew_bao_token() { :; }
-renew_ingot_regionkey_token() { :; }
+renew_ingot_regionkey_token() { echo "renew region key token" >>"$STUB_STATE/calls"; }
 bao_get() { echo "bao get $1 $2" >>"$STUB_STATE/calls"; echo value; }
 machine_runs_postgres() { [ "$STUB_NO_POSTGRES" -eq 0 ]; }
 openbao_peer_link() { [ "$STUB_PEER_LINK" -eq 1 ]; }
@@ -242,6 +242,7 @@ check "succeeds" test "$status" -eq 0
 
 deploy "a machine without Postgres, OpenBao changed" openbao 0 0 0 1
 check "reads no Postgres password" not_called "bao get postgres .*"
+check "renews no region-key token, which only Ingot needs" not_called "renew region key token"
 check "reads the Grafana push token" called "bao get external grafana_push_token"
 check "takes no gate" not_called "gate .*"
 check "stops no app" not_called "stop apps"
@@ -252,6 +253,7 @@ check "succeeds" test "$status" -eq 0
 
 deploy "a machine with Postgres, nothing changed" "" 0 0
 check "reads the admin password" called "bao get postgres admin_password"
+check "renews the region-key token" called "renew region key token"
 check "succeeds" test "$status" -eq 0
 
 PEER_LINK=1

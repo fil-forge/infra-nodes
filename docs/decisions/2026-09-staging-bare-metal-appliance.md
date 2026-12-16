@@ -15,6 +15,9 @@ UPDATE: Staging now runs three Piris, at `piri-<n>.eu-central-3.staging.fil-forg
 `127.0.0.1:15100` to `15102`; see
 [An appliance runs one Piri per storage volume](2026-10-multiple-piri-per-appliance.md).
 
+UPDATE (2026-12): Staging runs six Piris, `piri-0` to `piri-5` on `127.0.0.1:15100` to `15105`,
+so the region can store Reed-Solomon 4+2 stripes (sc-1589).
+
 UPDATE: The Bucket Intelligence engine (FIL-1708) listens on `127.0.0.1:15300`. The host Caddy
 proxies it under `/_rag/` on Ingot's hostname, so it needs no DNS record of its own.
 
