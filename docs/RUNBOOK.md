@@ -2876,8 +2876,9 @@ recorded, and the added pieces are not proven. The contract records no faults wh
 
 **Act within a day.** Blobs folded into an aggregate more than 10 minutes ago are still waiting for
 AddRoots to add the aggregate on chain. They stay readable but are not proven until they land.
-AddRoots sends a batch within 30 seconds and waits about 4 minutes for it to confirm, so a healthy
-Piri's oldest waiting blob is under 5 minutes old. After about 3.5 hours of failing retries Piri
+AddRoots sends a batch within 30 seconds and the transaction confirms in about a minute, so a
+healthy Piri's oldest waiting blob is under 2 minutes old. AddRoots gives up waiting for a
+confirmation after 4 minutes and retries. After about 3.5 hours of failing retries Piri
 gives up on a batch, and its blobs wait until it is freed.
 
 1. If "Piri's chain head is stale" or "Piri is reporting but has no chain head" is also firing for
@@ -2891,7 +2892,7 @@ gives up on a batch, and its blobs wait until it is freed.
    ```
 
    - **`AddRoots transaction confirmed successfully` lines keep appearing up to now:** batches are
-     landing, but aggregates are folded faster than AddRoots sends them. Go to step 4.
+     landing, but AddRoots is behind or skips the oldest batches. Go to step 4.
    - **Anything else** (errors, or no AddRoots lines at all): go to step 3. If there are no lines at
      all, run `piri status` in the Piri's shell first; if it fails, read the error as in [Before you
      start](#before-you-start), step 4.
@@ -2945,10 +2946,31 @@ gives up on a batch, and its blobs wait until it is freed.
      on the incident and post it in `#filone-eng` on Slack. Go to step 5 once the error is
      understood and fixed, or straight away if the logs showed no error, since the batch may have
      failed on something that has passed.
-4. AddRoots sends at most 10 aggregates per transaction, three transactions at a time, so a Piri
-   folding more than about 30 aggregates every 5 minutes falls behind. The node can't change this.
-   Post the alert and the logs' rate of confirmed transactions in `#filone-eng`; the fix is a larger
-   `pdp.aggregation.manager.batch_size` in Piri's base config, or larger aggregates.
+4. Each AddRoots transaction adds up to `pdp.aggregation.manager.batch_size` aggregates. The node's
+   apps `compose.yml` sets it with `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE`: 50 on staging and
+   prod. Piri's default is 10. Three transactions run at once and each confirms in about a minute,
+   so a Piri adds about 3 × batch size aggregates a minute, 150 at 50. 98% of prod aggregates hold
+   one blob, so that is also about the number of blobs a minute, and larger aggregates would barely
+   raise it. Count the queued AddRoots tasks in the Piri's database:
+
+   ```sh
+   docker exec filone-platform-postgres-1 psql -U admin -d "piri_${n:?}" -Atc \
+     "SELECT count(*) FROM curio.harmony_task WHERE name = 'PDPAddRoots' AND owner_id IS NULL"
+   ```
+
+   - **More than 1,000:** the oldest batches may be stuck at the head of the queue. Curio's
+     scheduler reads at most 1,000 queued tasks of one type, in no set order, so the oldest tasks
+     can miss every pick while newer ones go out. The oldest waiting blob then ages a second per
+     second although confirmed lines keep appearing. Those tasks go out once fewer than 1,000 are
+     queued. The fix is filecoin-project/curio#1732 and a Piri release with that Curio.
+   - **1,000 or fewer:** aggregates are folded faster than AddRoots adds them.
+
+   In both cases a larger batch size helps: fewer, larger tasks drain the queue faster and keep it
+   under 1,000. Raise `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE` in the node's apps `compose.yml`
+   through a PR; Piri accepts 1 to 500. It is an env var because `piri init` ignores
+   `[pdp.aggregation]` in the base config. A new batch size applies only to aggregates folded after
+   the deploy; queued tasks keep theirs, so the current backlog still drains at the old rate. Post
+   the alert, the queued task count and the logs' rate of confirmed transactions in `#filone-eng`.
 5. [Free stranded batches](#free-stranded-batches). Then, after 5 minutes, read the logs as in step
    2 again: `AddRoots transaction confirmed successfully` should appear. If AddRoots fails again,
    go back to step 3. The alert clears when the oldest waiting blob is under 10 minutes old again.
