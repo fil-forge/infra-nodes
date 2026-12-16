@@ -1234,6 +1234,13 @@ added by hand, before a deploy that reads it:
 grep -q '^FILONE_MACHINE=' /etc/fil-one/node.conf || echo FILONE_MACHINE=a >>/etc/fil-one/node.conf
 ```
 
+A node can run on more than one machine. [Add a machine to a node](runbook/add-machine-to-node.md)
+brings up a machine whose OpenBao joins the node's store, as staging's machine b does.
+[Upgrade a platform image one machine at a time](runbook/rolling-upgrade-platform-images.md) pins a
+new image on one machine before the other, and
+[Rotate a machine's OpenBao peer certificate](runbook/rotate-openbao-peer-certificate.md) replaces
+the certificate the machines pin, and says what the pin alert means.
+
 Finish with the node's smoke test:
 
 ```sh
@@ -2331,7 +2338,8 @@ Everything below is about Piri. A node whose Ingot hostname *does* change is a d
 the end of this section.
 
 **1. Rebuild.** Give the node empty control storage at its control directory
-(`FILONE_CONTROL_DIR` in `node.env`), then run `provision-platform.sh`. It initialises an empty OpenBao and generates new
+(`FILONE_CONTROL_DIR` in `node.env`), then run `provision-platform.sh`, with `--first-machine` on a node whose machines share OpenBao,
+on the machine that runs the apps. It initialises an empty OpenBao and generates new
 identities. The new OpenBao prints a new root token and recovery key: replace the 1Password entry,
 and run `make store-appliance-root-credentials` in infra-central again to replace central's copy. The transit key at central is per-node, not per-identity, so it stays. The unseal token
 lives on the root disk and survives unless the host was rebuilt too; if it was, ask central for a

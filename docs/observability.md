@@ -750,6 +750,8 @@ would refuse the peer, and a client a standby redirects there would too; replica
 machines already joined goes on, on OpenBao's own cluster certificates. When OpenBao cannot be
 read, the run leaves `openbao_raft_voters` out, writes the rest and fails. A machine with no peer
 on the link yet reports no `openbao_peer_pin_match`.
+[Rotate a machine's OpenBao peer certificate](runbook/rotate-openbao-peer-certificate.md) says what
+to do about either alert below.
 
 A certificate that expires within 30 days:
 
