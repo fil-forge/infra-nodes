@@ -19,7 +19,7 @@ cors_allowed_origins:
 identity:
   key_file: /keys/ingot.pem
   service_id: ${INGOT_DID}
-# Postgres allows 100 connections and the three Piris take up to 48 (16 each,
+# Postgres allows 100 connections and the six Piris take up to 48 (8 each,
 # compose.yml). Unset, pgx sizes the pool from the host's 128 CPUs.
 postgres_dsn: "postgres://ingot:${INGOT_POSTGRES_PASSWORD}@postgres:5432/ingot?sslmode=disable&pool_max_conns=40"
 # Two workers shipped 1.5 catalog segments/s while 150 buckets sealed ~16/s (sc-104).

@@ -878,6 +878,30 @@ for url in http://piri.example.com https://piri.example.com/piri 'https://piri.e
   check "$url: refuse" test "$result" = refuse
 done
 
+current="piri_failure_domain"
+# piri_failure_domain_of <service> [NAME=value...]: its path, in a subshell
+# since die exits.
+piri_failure_domain_of() {
+  (
+    FILONE_NODE="test-node"
+    unset PIRI_3_FAILURE_DOMAIN
+    for assignment in "${@:2}"; do printf -v "${assignment%%=*}" '%s' "${assignment#*=}"; done
+    piri_failure_domain "$1"
+  ) 2>/dev/null
+}
+check "the path node.env declares for that Piri" \
+  test "$(piri_failure_domain_of piri-3 PIRI_3_FAILURE_DOMAIN=any-region,any-site,piri-3,any-disk \
+    PIRI_4_FAILURE_DOMAIN=any-region,any-site,piri-4,any-disk)" = any-region,any-site,piri-3,any-disk
+check "nothing for a Piri without one" \
+  test -z "$(piri_failure_domain_of piri-3 PIRI_4_FAILURE_DOMAIN=any-region,any-site,piri-4,any-disk)"
+# Each is not four non-empty fields, or still the committed placeholder.
+for path in any-region,any-site,piri-3 any-region,any-site,piri-3,any-disk,extra \
+  any-region,,piri-3,any-disk 'any-region,any site,piri-3,any-disk'; do
+  result=pass
+  piri_failure_domain_of piri-3 "PIRI_3_FAILURE_DOMAIN=$path" >/dev/null || result=refuse
+  check "$path: refuse" test "$result" = refuse
+done
+
 echo "==> the import service"
 
 # Each case runs in a subshell with the node's node.env loaded, as filone_init

@@ -31,7 +31,7 @@ stage.
           ┌────────────────┴─────────────┐
  piri-<n>.<region>.<forge>      s3.<region>.<content>
           │                              │
-  piri-0, piri-1, piri-2 ◄──────────── Ingot
+  piri-0 … piri-5 ◄────────────────── Ingot
           │                              │
           ├────────── Postgres ──────────┘
           │              │
@@ -43,7 +43,7 @@ On the staging node `<forge>` is `staging.fil-forge.com`, `<content>` is
 answer on the Forge domain; Ingot answers on the content one, and that hostname with `did:web:` in
 front is the identity central addresses its delegation to. Both names come from [RFC 16][rfc-16].
 Each Piri is a storage node of its own, with its own key, wallet and database; sprue spreads
-uploads across them. Staging runs three Piris on one data disk. Prod runs one Piri, whose blobs go
+uploads across them. Staging runs six Piris on one data disk, as Reed-Solomon 4+2 needs. Prod runs one Piri, whose blobs go
 to object storage over S3.
 [The decision record](docs/decisions/2026-10-multiple-piri-per-appliance.md) explains the layout.
 

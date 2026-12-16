@@ -40,6 +40,7 @@ for service in "${piris[@]}"; do
   bao_has "$service" owner_wallet_address ||
     die "no $service owner wallet address in OpenBao; run keygen.sh"
   piri_did "$service" >/dev/null
+  piri_failure_domain "$service" >/dev/null
 done
 
 cat <<INFO
@@ -51,12 +52,15 @@ onboarding run per Piri:
 INFO
 
 for service in "${piris[@]}"; do
+  # Its failure domain path, a line of its own, only when node.env declares one.
+  domain="$(piri_failure_domain "$service")"
   cat <<INFO
   make onboard-appliance STAGE=$STAGE REGION=$REGION_LABEL \\
     PIRI_DID=$(piri_did "$service") \\
     PIRI_URL=$(piri_public_url "$service") \\
     PIRI_PROOF=$service-proof.txt \\
-    ONBOARD_ARGS="--proof-out ingot-proof.txt"
+${domain:+    PIRI_PATH=$domain \\
+}    ONBOARD_ARGS="--proof-out ingot-proof.txt"
 
 INFO
 done
