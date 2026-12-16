@@ -77,6 +77,9 @@ nodes/
       node.env          everything about this node that is not a secret
       platform/         OpenBao, Postgres
       apps/             the Piris, Ingot
+      machines/
+        a/, b/          each machine's paths, OpenBao address and certificate, and
+                        image pins of its own during a rolling upgrade
   prod/
     us-east-2/          the same three, for the prod appliance, with Caddy and
                         Alloy in its platform project
@@ -93,6 +96,12 @@ docs/
 
 A node's directory under `nodes/` is its name: `FILONE_NODE` in `/etc/fil-one/node.conf` is the
 path, nested by region label: `staging/eu-central-3`, `prod/us-east-2`.
+
+A node can run on more than one machine, each named by a letter. `FILONE_MACHINE` in the machine's
+`node.conf` says which one the box is, and `machines/<letter>/machine.env` is read after `node.env`.
+A node without `machines/`, prod/us-east-2 today, runs on `node.env` alone.
+[The machines record](docs/decisions/2026-12-machines-of-a-node.md) says how the machines share the
+node's OpenBao.
 
 Each node owns its Compose files and templates rather than sharing a parameterized stack. A change
 is made on one node, watched, and copied to the next; a shared stack would change every node at the
