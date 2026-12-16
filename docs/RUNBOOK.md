@@ -2958,18 +2958,11 @@ gives up on a batch, and its blobs wait until it is freed.
    - **1,000 or fewer:** aggregates are folded faster than AddRoots adds them.
 
    In both cases a larger batch size helps: fewer, larger tasks drain the queue faster and keep it
-   under 1,000. The schema allows 1 to 500. To change it without a restart, run this in the Piri's
-   shell:
-
-   ```sh
-   piri client admin config set pdp.aggregation.manager.batch_size <n> --persist
-   ```
-
-   Then set the same value in `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE` through a PR, so the next
-   deploy keeps it. It is an env var because `piri init` ignores `[pdp.aggregation]` in the base
-   config. A new batch size applies only to aggregates folded afterwards; queued tasks keep theirs,
-   so the current backlog still drains at the old rate. Post the alert, the queued task count and
-   the logs' rate of confirmed transactions in `#filone-eng`.
+   under 1,000. Raise `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE` in the node's apps `compose.yml`
+   through a PR; Piri accepts 1 to 500. It is an env var because `piri init` ignores
+   `[pdp.aggregation]` in the base config. A new batch size applies only to aggregates folded after
+   the deploy; queued tasks keep theirs, so the current backlog still drains at the old rate. Post
+   the alert, the queued task count and the logs' rate of confirmed transactions in `#filone-eng`.
 5. [Free stranded batches](#free-stranded-batches). Then, after 5 minutes, read the logs as in step
    2 again: `AddRoots transaction confirmed successfully` should appear. If AddRoots fails again,
    go back to step 3. The alert clears when the oldest waiting blob is under 10 minutes old again.
