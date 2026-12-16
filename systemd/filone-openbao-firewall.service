@@ -1,0 +1,22 @@
+[Unit]
+# Load the nftables table that admits only the node's other machines to
+# OpenBao's published peer ports, before Docker starts OpenBao again after a
+# boot. Without it those ports admit every address until reconcile.sh's next
+# pass. Enabled by hand on a machine on the peer link;
+# docs/runbook/add-machine-to-node.md says when.
+Description=FilOne node OpenBao peer firewall
+After=network-online.target
+Wants=network-online.target
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The checkout lives where /etc/fil-one/node.conf says. systemd will not take a
+# variable as the program itself, hence bash in front.
+EnvironmentFile=/etc/fil-one/node.conf
+ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/openbao-firewall.sh
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

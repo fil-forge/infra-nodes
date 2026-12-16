@@ -100,6 +100,28 @@ if [ "${FILONE_HOST_CADDY:-false}" = true ] && [ "$before" != "$after" ] &&
   "$FILONE_CHECKOUT/scripts/host/reload-staging-host-caddy.sh"
 fi
 
+# On a machine on the OpenBao peer link, load the firewall table in front of its
+# peer ports and install the peers' pins, both from the checkout just updated,
+# so a peer added in git is admitted on this pass. Read from the checkout and not
+# from the machine.env this script loaded before the update, so the pass that
+# brings a machine onto the link prepares it before deploy-platform.sh checks.
+# Every pass, so a table flushed by hand is loaded again. A failure fails the
+# pass at the end, and deploy-platform.sh refuses to start or recreate OpenBao
+# while the table is not loaded.
+peer_link_failed=0
+if [ -n "$FILONE_MACHINE_DIR" ] &&
+  [ -n "$(machine_setting "$FILONE_NODE_DIR" "$FILONE_MACHINE" OPENBAO_ADDRESS)" ]; then
+  echo "==> OpenBao peer link"
+  if ! "$FILONE_CHECKOUT/scripts/host/openbao-firewall.sh"; then
+    echo "WARNING: the OpenBao peer firewall table could not be loaded; openbao-firewall.sh status says what is loaded. See above." >&2
+    peer_link_failed=1
+  fi
+  if ! "$FILONE_CHECKOUT/scripts/host/openbao-peer-cert.sh" install; then
+    echo "WARNING: the OpenBao peers' pins could not be installed. See above." >&2
+    peer_link_failed=1
+  fi
+fi
+
 # --- 3. Work out what changed ----------------------------------------------
 
 # Per project, against the revision that project was last deployed from rather
@@ -136,15 +158,35 @@ project_is_stale() {
   echo "  $project changed since ${base:0:8}"
 }
 
+# A machine's own files deploy that machine alone: a pin bumped for one machine
+# redeploys it, and the node's other machines see nothing to do. Its pins are
+# the platform's, and its machine.env feeds both projects, as node.env does.
+platform_paths="$shared_paths|^nodes/$FILONE_NODE/platform/"
+apps_paths="$shared_paths|^nodes/$FILONE_NODE/apps/"
+if [ -n "$FILONE_MACHINE_DIR" ]; then
+  platform_paths+="|^nodes/$FILONE_NODE/machines/$FILONE_MACHINE/"
+  apps_paths+="|^nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine\.env$"
+fi
+
+# A machine without Postgres runs no apps, so nothing below deploys, retries or
+# waits on them there: not a commit, not a reboot, not a stopped container.
+runs_apps=1
+if ! machine_runs_postgres; then
+  runs_apps=0
+  echo "  this machine runs without Postgres, so it runs no apps"
+fi
+
 deploy_platform=0
 deploy_apps=0
-if project_is_stale platform "$shared_paths|^nodes/$FILONE_NODE/platform/"; then deploy_platform=1; fi
-if project_is_stale apps "$shared_paths|^nodes/$FILONE_NODE/apps/"; then deploy_apps=1; fi
+if project_is_stale platform "$platform_paths"; then deploy_platform=1; fi
+if [ "$runs_apps" -eq 1 ] && project_is_stale apps "$apps_paths"; then
+  deploy_apps=1
+fi
 # A reboot empties the tmpfs that holds the rendered secrets, and Docker cannot
 # start a Piri or Ingot without them. No commit changed, so the staleness check
 # above sees nothing to do. The marker lives on the same tmpfs and is written
 # only by an apps deploy that finished healthy.
-if [ "$deploy_apps" -eq 0 ] && [ ! -e "$FILONE_APPS_DEPLOYED_MARKER" ]; then
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ] && [ ! -e "$FILONE_APPS_DEPLOYED_MARKER" ]; then
   echo "  no apps deploy has succeeded since boot"
   deploy_apps=1
 fi
@@ -170,7 +212,7 @@ if [ "$deploy_platform" -eq 0 ]; then
     deploy_platform=1
   fi
 fi
-if [ "$deploy_apps" -eq 0 ]; then
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ]; then
   core_services="$(apps_core_services)"
   # shellcheck disable=SC2086 # one service name per word
   stopped="$(stopped_services apps $core_services)"
@@ -184,14 +226,14 @@ fi
 # the retry is deploy-rag.sh alone, which never starts, stops or recreates a
 # Piri or Ingot. A full apps deploy runs deploy-rag.sh itself.
 retry_rag=0
-if [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR/rag-retry" ]; then
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR/rag-retry" ]; then
   echo "  Bucket Intelligence has a deploy to retry"
   retry_rag=1
 fi
 # The same for the import service, whose deploy-import.sh never starts, stops
 # or recreates any other container either.
 retry_import=0
-if [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR/import-retry" ]; then
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR/import-retry" ]; then
   echo "  the import service has a deploy to retry"
   retry_import=1
 fi
@@ -209,8 +251,10 @@ if container_running "$FILONE_BAO_CONTAINER"; then
   # After the host token, so a node that has no region token yet still keeps
   # its host token alive. Every five minutes against a 72h period, which leaves
   # plenty of room: a reconcile stalled for three days is already alarmed
-  # through deploy_last_success_timestamp.
-  renew_ingot_regionkey_token
+  # through deploy_last_success_timestamp. Only where Ingot runs: a machine
+  # without apps would renew through the node's other OpenBao, and fail its
+  # pass whenever that one is down.
+  [ "$runs_apps" -eq 0 ] || renew_ingot_regionkey_token
 
   # WAL-G's config lives on tmpfs, so after a reboot nothing else would put it
   # back until the next platform deploy, and archive_command fails without it.
@@ -267,7 +311,7 @@ fi
 # needed. Only with IMPORT_SERVICE_REPLICAS set: the single process carries the
 # same compose label and is left to its deploy, which recreates it. A failure is
 # a warning, as for the service's retry: Piri and Ingot are not involved.
-if [ "$deploy_apps" -eq 0 ] && [ "$retry_import" -eq 0 ] &&
+if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ] && [ "$retry_import" -eq 0 ] &&
   [ -n "$(import_service_replicas "${IMPORT_SERVICE_REPLICAS:-}" || true)" ]; then
   # shellcheck disable=SC2086 # one id per word
   if ! import_ids="$(import_service_containers)" ||
@@ -329,6 +373,7 @@ if [ "$import_deployed" -eq 1 ] && ! "$FILONE_CHECKOUT/scripts/host/import-firew
 fi
 
 [ "$platform_failed" -eq 0 ] || die "the platform deploy failed; its output above says why"
+[ "$peer_link_failed" -eq 0 ] || die "the OpenBao peer link could not be prepared; its output above says why"
 
 # Stamped on every pass that gets this far, including a pass that deployed
 # nothing. That is what makes it a deadman: the metric goes stale when the node

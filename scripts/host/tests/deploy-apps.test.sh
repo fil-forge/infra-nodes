@@ -7,7 +7,8 @@
 # Covers a Piri that never comes up healthy: the other Piris and Ingot are
 # still started, the deploy fails naming it, and nothing records it as
 # deployed. Also a Piri whose proving gate never opens, and a rollout halted by
-# a Piri recreated for a change.
+# a Piri recreated for a change. And a machine without Postgres, where the
+# deploy refuses to run.
 #
 # deploy-apps.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for OpenBao, compose and Docker, and stub pdp-gate.sh and
@@ -59,6 +60,9 @@ listed() { [[ " $1 " == *" $2 "* ]]; }
 filone_init() {
   PAYER_ADDRESS=0x1 FILONE_NODE=test FILONE_NODE_DIR="$STUB_STATE" FILONE_SECRETS_DIR="$STUB_STATE"
   FILONE_APPS_DEPLOYED_MARKER="$STUB_STATE/apps-deployed"
+}
+require_postgres_machine() {
+  [ "${STUB_NO_POSTGRES:-0}" -eq 0 ] || die "this machine runs without Postgres"
 }
 take_deploy_lock() { :; }
 bao_is_unsealed() { :; }
@@ -182,6 +186,15 @@ for service in piri-0 piri-1 piri-2; do
 done
 check "succeeds" test "$status" -eq 0
 check "stamps a success" called "stamp apps"
+
+echo "==> a machine without Postgres"
+
+STUB_NO_POSTGRES=1 deploy "FILONE_POSTGRES=false" "" "" "" ""
+check "fails" test "$status" -ne 0
+check "says why" said "this machine runs without Postgres"
+check "starts nothing" not_called "up .*"
+check "takes no gate" not_called "gate .*"
+check "stamps no success" not_called "stamp apps"
 
 echo
 if [ "$failures" -ne 0 ]; then

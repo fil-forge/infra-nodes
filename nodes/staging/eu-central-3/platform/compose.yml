@@ -10,14 +10,32 @@ services:
     # path has to be one of those three.
     user: "0:0"
     command: ["server", "-config=/etc/openbao/bao.hcl"]
-    environment: ["VAULT_TRANSIT_SEAL_TOKEN=${SEAL_TOKEN}"]
+    # The node id and addresses on the peer link come from the machine's
+    # machine.env; scripts/host/lib/openbao.sh describes the link.
+    environment:
+      - VAULT_TRANSIT_SEAL_TOKEN=${SEAL_TOKEN}
+      - BAO_RAFT_NODE_ID=${OPENBAO_NODE_ID:?set OPENBAO_NODE_ID in machines/<letter>/machine.env}
+      - BAO_API_ADDR=https://${OPENBAO_ADDRESS:?set OPENBAO_ADDRESS in machines/<letter>/machine.env}:8210
+      - BAO_CLUSTER_ADDR=https://${OPENBAO_ADDRESS}:8201
+    # Only on the machine's own address; openbao-firewall.sh drops both ports
+    # to every address but the peers'.
+    ports:
+      - ${OPENBAO_ADDRESS}:8210:8210
+      - ${OPENBAO_ADDRESS}:8201:8201
     volumes:
       - ./config/openbao/bao.hcl:/etc/openbao/bao.hcl:ro
+      # The key, certificate and peers' pins from openbao-peer-cert.sh.
+      - type: bind
+        source: ${FILONE_CONTROL_DIR}/openbao-tls
+        target: /etc/openbao/tls
+        read_only: true
+        bind:
+          create_host_path: false
       # create_host_path: false so a start fails when the volume is not mounted,
       # including Docker's own restart at boot, instead of running on an empty
       # directory on the root disk.
       - type: bind
-        source: /mnt/data/fil-one/control/openbao
+        source: ${FILONE_CONTROL_DIR}/openbao
         target: /openbao/file
         bind:
           create_host_path: false
@@ -141,6 +159,77 @@ services:
       PIRI_POSTGRES_PASSWORD: ${PIRI_POSTGRES_PASSWORD}
       INGOT_POSTGRES_PASSWORD: ${INGOT_POSTGRES_PASSWORD}
     restart: "no"
+    networks: [filone]
+
+  # Only on a machine that ships its own telemetry, whose machine.env sets the
+  # six GRAFANA_* values: machine b. Machine a's host runs its own Alloy. The
+  # values default to empty, because compose interpolates a service its
+  # profile leaves out as well, and warns on every call about a name with no
+  # value; node_ships_telemetry refuses a machine that sets only some of them.
+  # Copied from prod/us-east-2's, without the Caddy logs, since no Caddy runs
+  # beside it.
+  alloy:
+    image: ${ALLOY_IMAGE}
+    profiles: [alloy]
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    environment:
+      - GRAFANA_LOGS_URL=${GRAFANA_LOGS_URL:-}
+      - GRAFANA_LOGS_USER=${GRAFANA_LOGS_USER:-}
+      - GRAFANA_METRICS_URL=${GRAFANA_METRICS_URL:-}
+      - GRAFANA_METRICS_USER=${GRAFANA_METRICS_USER:-}
+      - GRAFANA_TRACES_URL=${GRAFANA_TRACES_URL:-}
+      - GRAFANA_TRACES_USER=${GRAFANA_TRACES_USER:-}
+      - GRAFANA_PUSH_TOKEN=${GRAFANA_PUSH_TOKEN:-}
+      - FILONE_NODE=${FILONE_NODE}
+      - FILONE_MACHINE=${FILONE_MACHINE:?set FILONE_MACHINE in /etc/fil-one/node.conf}
+      - REGION_LABEL=${REGION_LABEL}
+      - SERVICE_NAME_PREFIX=appliance-${STAGE}-${REGION_LABEL}
+      - APPLIANCE_LABEL=${STAGE}-${REGION_LABEL}
+    volumes:
+      # The directory, not the file: the checkout replaces config.alloy on every
+      # change, and a single-file mount would keep showing Alloy the old one,
+      # so the in-place reload in deploy-platform.sh would load stale config.
+      - ./config/alloy:/etc/alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      # Where deploy scripts stamp deploy_last_success_timestamp.
+      - type: bind
+        source: ${FILONE_CONTROL_DIR}/state/metrics
+        target: /metrics
+        read_only: true
+        bind:
+          create_host_path: false
+      # Alloy's write-ahead log, on the control volume.
+      - type: bind
+        source: ${FILONE_CONTROL_DIR}/alloy
+        target: /var/lib/alloy/data
+        bind:
+          create_host_path: false
+      # The host's filesystems, processes and devices, for the node exporter.
+      # rslave so the filesystems mounted on the host show up here.
+      - /:/host/root:ro,rslave
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      # cAdvisor finds a container's writable layer under /var/lib/docker
+      # with the overlay2 driver, and through containerd with Docker's
+      # containerd image store; prod/us-east-2's compose.yml says more.
+      - /var/lib/docker:/var/lib/docker:ro
+      - /run/containerd:/run/containerd:ro
+    # The host's cgroup namespace, so /sys/fs/cgroup holds every container's
+    # cgroup.
+    cgroup: host
+    # cAdvisor counts OOM kills from the kernel log, which takes CAP_SYSLOG as
+    # well as the device on Ubuntu.
+    devices:
+      - /dev/kmsg:/dev/kmsg:r
+    cap_add:
+      - SYSLOG
+    restart: unless-stopped
     networks: [filone]
 
 networks:

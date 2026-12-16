@@ -12,7 +12,9 @@
 # to PostgreSQL 18 refused while the apps hold data, which fails the deploy
 # before it changes anything. Also that the Postgres WAL archive's config is
 # rendered before Postgres is recreated and again once the apps are back, and
-# its base backups are synced after the deploy stamps success.
+# its base backups are synced after the deploy stamps success. And a machine
+# without Postgres, which reads no Postgres password and applies a change with
+# no gate and no app stopped.
 #
 # deploy-platform.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for OpenBao, compose and Docker, and a stub pdp-gate.sh.
@@ -59,7 +61,8 @@ cp "$SCRIPTS/deploy-platform.sh" "$HOST/"
 
 # STUB_CHANGED lists the platform services whose hash differs from the
 # recorded one. STUB_ALLOY_CONFIG_ONLY, STUB_RELOAD_FAILS and
-# STUB_POSTGRES_18_REFUSED are 1 or 0.
+# STUB_POSTGRES_18_REFUSED and STUB_NO_POSTGRES are 1 or 0, as are
+# STUB_PEER_LINK, STUB_PEER_LINK_NOT_READY and STUB_BAO_NOT_ACTIVE.
 cat >"$HOST/lib.sh" <<'STUB'
 die() { echo "DIE: $*" >&2; exit 1; }
 listed() { [[ " $1 " == *" $2 "* ]]; }
@@ -79,8 +82,19 @@ node_ships_telemetry() { :; }
 require_configured() { :; }
 bao_is_unsealed() { :; }
 renew_bao_token() { :; }
-renew_ingot_regionkey_token() { :; }
-bao_get() { echo value; }
+renew_ingot_regionkey_token() { echo "renew region key token" >>"$STUB_STATE/calls"; }
+bao_get() { echo "bao get $1 $2" >>"$STUB_STATE/calls"; echo value; }
+machine_runs_postgres() { [ "$STUB_NO_POSTGRES" -eq 0 ]; }
+openbao_peer_link() { [ "$STUB_PEER_LINK" -eq 1 ]; }
+require_openbao_peer_link_ready() {
+  echo "peer link ready check" >>"$STUB_STATE/calls"
+  [ "$STUB_PEER_LINK_NOT_READY" -eq 0 ] ||
+    die "the nftables table that limits OpenBao's published ports to the peers is not loaded"
+}
+wait_for_bao_active() {
+  echo "wait for bao active" >>"$STUB_STATE/calls"
+  [ "$STUB_BAO_NOT_ACTIVE" -eq 0 ]
+}
 render_template() { return 1; }
 mark() {
   local -n flag="$1"
@@ -130,7 +144,7 @@ chmod +x "$HOST"/*.sh
 
 case_count=0
 # deploy <description> <changed> <alloy config only> <reload fails>
-# [<postgres 18 refused>]
+# [<postgres 18 refused>] [<no postgres>]
 deploy() {
   current="$1"
   case_count=$((case_count + 1))
@@ -138,7 +152,9 @@ deploy() {
   mkdir -p "$STUB_STATE"
   : >"$STUB_STATE/calls"
   export STUB_STATE STUB_CHANGED="$2" STUB_ALLOY_CONFIG_ONLY="$3" STUB_RELOAD_FAILS="$4" \
-    STUB_POSTGRES_18_REFUSED="${5:-0}"
+    STUB_POSTGRES_18_REFUSED="${5:-0}" STUB_NO_POSTGRES="${6:-0}" \
+    STUB_PEER_LINK="${PEER_LINK:-0}" STUB_PEER_LINK_NOT_READY="${PEER_LINK_NOT_READY:-0}" \
+    STUB_BAO_NOT_ACTIVE="${BAO_NOT_ACTIVE:-0}"
   status=0
   bash "$HOST/deploy-platform.sh" >"$STUB_STATE/output" 2>&1 || status=$?
 }
@@ -222,6 +238,59 @@ check "renders WAL-G's config again once the apps are back" \
   again_after "start apps" "refresh walg config"
 check "renders it before it syncs the base backups, which read it" \
   last_before "refresh walg config" "sync postgres backups"
+check "succeeds" test "$status" -eq 0
+
+deploy "a machine without Postgres, OpenBao changed" openbao 0 0 0 1
+check "reads no Postgres password" not_called "bao get postgres .*"
+check "renews no region-key token, which only Ingot needs" not_called "renew region key token"
+check "reads the Grafana push token" called "bao get external grafana_push_token"
+check "takes no gate" not_called "gate .*"
+check "stops no app" not_called "stop apps"
+check "recreates OpenBao" called "up -d --force-recreate openbao"
+check "records OpenBao's hash" called "record platform-openbao hash-openbao"
+check "stamps success" called "stamp platform"
+check "succeeds" test "$status" -eq 0
+
+deploy "a machine with Postgres, nothing changed" "" 0 0
+check "reads the admin password" called "bao get postgres admin_password"
+check "renews the region-key token" called "renew region key token"
+check "succeeds" test "$status" -eq 0
+
+PEER_LINK=1
+deploy "on the peer link, OpenBao changed" openbao 0 0
+check "checks the peer link before it starts OpenBao" \
+  before "peer link ready check" "up -d --no-recreate openbao"
+check "recreates OpenBao" called "up -d --force-recreate openbao"
+check "waits for OpenBao to be active before it starts the apps" \
+  before "wait for bao active" "start apps"
+check "and after it recreates OpenBao" \
+  before "up -d --force-recreate openbao" "wait for bao active"
+check "succeeds" test "$status" -eq 0
+
+deploy "on the peer link, only Postgres changed" postgres 0 0
+check "does not wait for OpenBao" not_called "wait for bao active"
+check "succeeds" test "$status" -eq 0
+
+PEER_LINK_NOT_READY=1
+deploy "on the peer link without the firewall table" openbao 0 0
+check "starts nothing" not_called "up .*"
+check "takes no gate" not_called "gate .*"
+check "stops no app" not_called "stop apps"
+check "fails" test "$status" -ne 0
+check "says why" said "is not loaded"
+PEER_LINK_NOT_READY=0
+
+BAO_NOT_ACTIVE=1
+deploy "on the peer link, OpenBao does not become active" openbao 0 0
+check "starts the apps again" called "start apps"
+check "records no hash" not_called "record .*"
+check "fails" test "$status" -ne 0
+check "says why" said "has not become active within 90 seconds"
+BAO_NOT_ACTIVE=0
+PEER_LINK=0
+
+deploy "off the peer link, OpenBao changed" openbao 0 0
+check "does not wait for OpenBao to be active" not_called "wait for bao active"
 check "succeeds" test "$status" -eq 0
 
 echo

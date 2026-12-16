@@ -323,6 +323,9 @@ remote scrape targets. The `appliance` label goes on the `prometheus.remote_writ
 component as `external_labels`, so every series from that machine carries it.
 The other labels belong on the FilOne components, and every rule below matches
 the Compose project, so those other workloads keep their own service names.
+The `filone_machine` label goes on both writers as `external_labels`; [Add a
+machine to a node](runbook/add-machine-to-node.md#a-machine-whose-host-owns-alloy)
+says how.
 
 Add the following rules to the existing Docker log relabel rules, after any
 generic `service_name` rule, and pass those rules to the existing
@@ -489,6 +492,12 @@ same as the snapshot's but for `matches = "_SYSTEMD_UNIT=filone-postgres-backup.
 `service = "filone-postgres-backup"`. Staging archives its Postgres WAL, and every base backup logs
 its result to that unit's journal, which the host's other sources do not ship with the appliance's
 labels.
+
+The OpenBao peer link's two units, on staging's machine a, get two more of the same shape:
+`loki.source.journal "filone_openbao_peer"` for `filone-openbao-peer.service` and
+`loki.source.journal "filone_openbao_firewall"` for `filone-openbao-firewall.service`, each with
+the unit's name less `.service` as `service`. The first logs why a report left a series out, the
+second why the firewall table did not load at boot.
 
 The host Caddy's runtime log is `/root/storacha/logs/caddy/caddy.log`. Caddy writes and rolls
 that file itself, through a `log` block in the global options of `/root/storacha/caddy/Caddyfile`,
@@ -1201,8 +1210,9 @@ systemctl enable --now filone-seal-token-renew.timer
 systemctl list-timers | grep filone
 ```
 
-On a node whose state is on a ZFS pool, `prod/us-east-2` today, enable the pool report as well. It
-writes what the last scrub found and the pool's error counters for Alloy, every five minutes:
+On a node whose state is on a ZFS pool, `prod/us-east-2` and staging's machine A today, enable the
+pool report as well. It writes what the last scrub found and the pool's error counters for Alloy,
+every five minutes:
 
 ```sh
 systemctl enable --now filone-pool-health.timer
@@ -1223,6 +1233,13 @@ added by hand, before a deploy that reads it:
 ```sh
 grep -q '^FILONE_MACHINE=' /etc/fil-one/node.conf || echo FILONE_MACHINE=a >>/etc/fil-one/node.conf
 ```
+
+A node can run on more than one machine. [Add a machine to a node](runbook/add-machine-to-node.md)
+brings up a machine whose OpenBao joins the node's store, as staging's machine b does.
+[Upgrade a platform image one machine at a time](runbook/rolling-upgrade-platform-images.md) pins a
+new image on one machine before the other, and
+[Rotate a machine's OpenBao peer certificate](runbook/rotate-openbao-peer-certificate.md) replaces
+the certificate the machines pin, and says what the pin alert means.
 
 Finish with the node's smoke test:
 
@@ -2338,7 +2355,8 @@ Everything below is about Piri. A node whose Ingot hostname *does* change is a d
 the end of this section.
 
 **1. Rebuild.** Give the node empty control storage at its control directory
-(`FILONE_CONTROL_DIR` in `node.env`), then run `provision-platform.sh`. It initialises an empty OpenBao and generates new
+(`FILONE_CONTROL_DIR` in `node.env`), then run `provision-platform.sh`, with `--first-machine` on a node whose machines share OpenBao,
+on the machine that runs the apps. It initialises an empty OpenBao and generates new
 identities. The new OpenBao prints a new root token and recovery key: replace the 1Password entry,
 and run `make store-appliance-root-credentials` in infra-central again to replace central's copy. The transit key at central is per-node, not per-identity, so it stays. The unseal token
 lives on the root disk and survives unless the host was rebuilt too; if it was, ask central for a
@@ -2875,8 +2893,9 @@ recorded, and the added pieces are not proven. The contract records no faults wh
 
 **Act within a day.** Blobs folded into an aggregate more than 10 minutes ago are still waiting for
 AddRoots to add the aggregate on chain. They stay readable but are not proven until they land.
-AddRoots sends a batch within 30 seconds and waits about 4 minutes for it to confirm, so a healthy
-Piri's oldest waiting blob is under 5 minutes old. After about 3.5 hours of failing retries Piri
+AddRoots sends a batch within 30 seconds and the transaction confirms in about a minute, so a
+healthy Piri's oldest waiting blob is under 2 minutes old. AddRoots gives up waiting for a
+confirmation after 4 minutes and retries. After about 3.5 hours of failing retries Piri
 gives up on a batch, and its blobs wait until it is freed.
 
 1. If "Piri's chain head is stale" or "Piri is reporting but has no chain head" is also firing for
@@ -2890,7 +2909,7 @@ gives up on a batch, and its blobs wait until it is freed.
    ```
 
    - **`AddRoots transaction confirmed successfully` lines keep appearing up to now:** batches are
-     landing, but aggregates are folded faster than AddRoots sends them. Go to step 4.
+     landing, but AddRoots is behind or skips the oldest batches. Go to step 4.
    - **Anything else** (errors, or no AddRoots lines at all): go to step 3. If there are no lines at
      all, run `piri status` in the Piri's shell first; if it fails, read the error as in [Before you
      start](#before-you-start), step 4.
@@ -2944,13 +2963,92 @@ gives up on a batch, and its blobs wait until it is freed.
      on the incident and post it in `#filone-eng` on Slack. Go to step 5 once the error is
      understood and fixed, or straight away if the logs showed no error, since the batch may have
      failed on something that has passed.
-4. AddRoots sends at most 10 aggregates per transaction, three transactions at a time, so a Piri
-   folding more than about 30 aggregates every 5 minutes falls behind. The node can't change this.
-   Post the alert and the logs' rate of confirmed transactions in `#filone-eng`; the fix is a larger
-   `pdp.aggregation.manager.batch_size` in Piri's base config, or larger aggregates.
+4. Each AddRoots transaction adds up to `pdp.aggregation.manager.batch_size` aggregates. The node's
+   apps `compose.yml` sets it with `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE`: 50 on staging and
+   prod. Piri's default is 10. Three transactions run at once and each confirms in about a minute,
+   so a Piri adds about 3 × batch size aggregates a minute, 150 at 50. 98% of prod aggregates hold
+   one blob, so that is also about the number of blobs a minute, and larger aggregates would barely
+   raise it. Count the queued AddRoots tasks in the Piri's database:
+
+   ```sh
+   docker exec filone-platform-postgres-1 psql -U admin -d "piri_${n:?}" -Atc \
+     "SELECT count(*) FROM curio.harmony_task WHERE name = 'PDPAddRoots' AND owner_id IS NULL"
+   ```
+
+   - **More than 1,000:** the oldest batches may be stuck at the head of the queue. Curio's
+     scheduler reads at most 1,000 queued tasks of one type, in no set order, so the oldest tasks
+     can miss every pick while newer ones go out. The oldest waiting blob then ages a second per
+     second although confirmed lines keep appearing. Those tasks go out once fewer than 1,000 are
+     queued. The fix is filecoin-project/curio#1732 and a Piri release with that Curio.
+   - **1,000 or fewer:** aggregates are folded faster than AddRoots adds them.
+
+   In both cases a larger batch size helps: fewer, larger tasks drain the queue faster and keep it
+   under 1,000. Raise `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE` in the node's apps `compose.yml`
+   through a PR; Piri accepts 1 to 500. It is an env var because `piri init` ignores
+   `[pdp.aggregation]` in the base config. A new batch size applies only to aggregates folded after
+   the deploy; queued tasks keep theirs, so the current backlog still drains at the old rate. Post
+   the alert, the queued task count and the logs' rate of confirmed transactions in `#filone-eng`.
 5. [Free stranded batches](#free-stranded-batches). Then, after 5 minutes, read the logs as in step
    2 again: `AddRoots transaction confirmed successfully` should appear. If AddRoots fails again,
    go back to step 3. The alert clears when the oldest waiting blob is under 10 minutes old again.
+
+### Piri Postgres pool is saturated
+
+**Act if uploads slowed.** The alert fires when more than 10% of the requests for a connection from
+Piri's PDP Postgres pool had to wait, over 15 minutes, for 30 minutes. The pool holds
+`pool_max_conns` connections, set in `PIRI_DB_POSTGRES_URL` in the node's apps `compose.yml`: 16 on
+every node. On prod/us-east-2 on 2026-12-15, Piri's CPU ran out before its connections did. In
+5-minute averages, the share of waits passed 15% where Piri used 11 to 16 of its 16 CPUs, mostly
+over 13.8, and stayed under 2% where it used 7.7 to 12.2. The time each request held a connection
+grew from about 2 ms to about 65 ms as Piri reached its limit, while Postgres stayed under 0.5 of
+its 16 CPUs and spent about 1.5 ms of CPU per request. A larger pool would only have let more work
+wait for the same CPUs.
+
+Piri holds an accepted blob for `pdp.aggregation.commp.delay`, 1 hour by default, then computes its
+CommP and aggregates it, and that work filled the CPU. A burst of uploads therefore loads Piri
+twice: while the uploads arrive, and an hour later. Uploads slow only where the two overlap; after
+that, PDP tasks wait for each other and nobody outside Piri notices.
+
+1. Read Piri's CPU against its limit, and the share of waits, for the alert's last two hours. Set
+   `node` and `name` to the alert's node and Piri:
+
+   ```promql
+   sum(rate(container_cpu_usage_seconds_total{node="prod/us-east-2", name="filone-piri-0", cpu="total"}[5m]))
+   sum(container_spec_cpu_quota{node="prod/us-east-2", name="filone-piri-0"}
+     / container_spec_cpu_period{node="prod/us-east-2", name="filone-piri-0"})
+   sum(rate(piri_pdp_db_pool_acquires_waited_total{instance="prod/us-east-2/piri-0"}[5m]))
+     / sum(rate(piri_pdp_db_pool_acquires_total{instance="prod/us-east-2/piri-0"}[5m]))
+   ```
+
+   - **The waits rise and fall with Piri's CPU near its limit:** CPU is the bottleneck. Leave
+     `pool_max_conns` alone and go to step 2.
+   - **The waits stay high while Piri is well below its limit:** connections are the bottleneck.
+     Go to step 3.
+2. Check whether uploads slowed. Piri serves `blob/accept` and its other UCAN invocations as
+   `POST /`:
+
+   ```promql
+   histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{instance="prod/us-east-2/piri-0", http_route="/", http_request_method="POST"}[5m])))
+   ```
+
+   When idle it answers in under 0.1 s at p99. If it took seconds, or returned 5xx, while Piri sat
+   at its limit, raise `cpus` for the Piri in the apps `compose.yml` if the host has idle cores
+   (`node_cpu_seconds_total{mode="idle"}`), and post both graphs in `#filone-eng`. The new limit
+   recreates the container but does not re-run init. If `POST /` stayed fast, the alert clears by
+   itself once the burst's PDP work is done.
+3. Raise `pool_max_conns` in `PIRI_DB_POSTGRES_URL`. Every pool on the node shares Postgres's
+   `max_connections`, 100 unless the platform's `compose.yml` passes `-c max_connections`. Prod's
+   Ingot sets no `pool_max_conns` in its DSN, so pgx lets its pool grow to one connection per host
+   CPU. Read the connections in use before choosing a size:
+
+   ```sh
+   docker exec filone-platform-postgres-1 psql -U admin -d admin -c 'SHOW max_connections' \
+     -c 'SELECT usename, state, count(*) FROM pg_stat_activity GROUP BY 1, 2 ORDER BY 1, 2'
+   ```
+
+   The entrypoint hashes `piri init`'s arguments, so a new URL re-runs init on the next start and
+   the redeploy restarts the Piri. `piri_pdp_db_pool_max_connections` reports the new size once it
+   is serving.
 
 ### Piri or Ingot uses too much memory
 

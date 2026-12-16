@@ -39,6 +39,11 @@ x-piri-base: &piri-base
     # reads it and init does not, so a change does not re-run init. A Piri
     # image older than fil-forge/piri#266 ignores it.
     PIRI_SERVER_PPROF_ADDRESS: 127.0.0.1:6060
+    # Roots per AddRoots transaction, up from Piri's default of 10 (Shortcut
+    # 2167). Serve reads it and init does not, so a change does not re-run
+    # init. It is an env var because `piri init` ignores `[pdp.aggregation]`
+    # in piri-base-config.toml.
+    PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 50
   healthcheck:
     test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/readyz | grep -qE '\"status\":[[:space:]]*\"ok\"'"]
     start_interval: 2s
@@ -52,8 +57,12 @@ x-piri-base: &piri-base
   # with 502s, so this node's Piri gets 16 of the host's 128 cores. At 16 GiB
   # it was OOM-killed eight times in one evening, each time when uploads that
   # failed together all retried at once; it holds in-flight blobs in memory.
+  # On 2026-12-15 it sat at 16 CPUs while uploads overlapped the CommP work
+  # of blobs accepted an hour before, Ingot's calls to the upload service
+  # went from 0.25 to 3.6 s at p99, and the host had 86 cores idle, so it
+  # gets 32 (Shortcut 2167).
   mem_limit: 32g
-  cpus: 16
+  cpus: 32
   restart: unless-stopped
   networks: [filone]
 
@@ -70,7 +79,10 @@ services:
       PUBLIC_URL: https://piri-0.${PIRI_HOSTNAME_SUFFIX}
       # pool_max_conns sizes the PDP pipeline's connection pool, as on staging.
       # The entrypoint counts init's arguments among its inputs, so a change
-      # here re-runs init on the next start.
+      # here re-runs init on the next start. In the bursts behind Shortcut 1615
+      # and 2167, the pool's waits came with Piri at its CPU limit and Postgres
+      # nearly idle, so a larger pool would not have helped; "Piri Postgres
+      # pool is saturated" in docs/RUNBOOK.md says when one would.
       PIRI_DB_POSTGRES_URL: postgres://piri:${PIRI_POSTGRES_PASSWORD}@postgres:5432/piri_0?sslmode=disable&pool_max_conns=16
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=${FILONE_NODE}/piri-0
     volumes:

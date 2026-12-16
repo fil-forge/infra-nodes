@@ -466,6 +466,281 @@ for name in PIRI_S3_ENDPOINT PIRI_S3_PATH PIRI_S3_ACCESS_KEY_ID PIRI_S3_SECRET_A
   check "its Piri base config renders $name" grep -qF "\${$name}" "$template"
 done
 
+echo "==> the machines of a node"
+
+# A node directory with machines a and b, b's machine.env setting its own
+# control directory, and the given extra lines in b's files.
+# machine_node <machine.env extra line> <platform-versions.env contents>
+machine_node() {
+  NODE_DIR="$CASE/node"
+  "$REAL_MKDIR" -p "$NODE_DIR/machines/a" "$NODE_DIR/machines/b"
+  echo 'FILONE_CONTROL_DIR=/mnt/a/control' >"$NODE_DIR/machines/a/machine.env"
+  printf '%s\n' 'FILONE_CONTROL_DIR=/mnt/b/control' "$1" >"$NODE_DIR/machines/b/machine.env"
+  [ -z "$2" ] || printf '%s\n' "$2" >"$NODE_DIR/machines/b/platform-versions.env"
+}
+# Run load_machine_env as filone_init does, then print what it set.
+load_machine() { # load_machine <FILONE_MACHINE, or - for unset>
+  status=0
+  (
+    FILONE_NODE=test/node FILONE_NODE_DIR="$NODE_DIR" FILONE_CONTROL_DIR=/mnt/node/control
+    if [ "$1" = - ]; then unset FILONE_MACHINE; else FILONE_MACHINE="$1"; fi
+    load_machine_env
+    printf '%s|%s\n' "${FILONE_MACHINE_DIR#"$NODE_DIR/"}" "$FILONE_CONTROL_DIR"
+  ) >"$CASE/stdout" 2>"$CASE/stderr" || status=$?
+}
+printed() { [ "$(cat "$CASE/stdout")" = "$1" ]; }
+
+new_case "load_machine_env, a node without machines"
+NODE_DIR="$CASE/node"
+"$REAL_MKDIR" -p "$NODE_DIR"
+load_machine a
+check "keeps node.env's paths and loads no machine" printed "|/mnt/node/control"
+
+new_case "load_machine_env, machine b"
+machine_node "" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
+load_machine b
+check "loads b's machine.env over node.env" printed "machines/b|/mnt/b/control"
+
+# description | FILONE_MACHINE, or - for unset | the extra machine.env line |
+# platform-versions.env | what the refusal says
+while IFS='|' read -r description machine extra versions refused; do
+  new_case "load_machine_env, $description"
+  machine_node "$extra" "$versions"
+  load_machine "$machine"
+  # shellcheck disable=SC2016 # expanded by eval
+  check "refuses, saying '$refused'" eval '[ "$status" -ne 0 ] && said "$refused"'
+done <<'CASES'
+FILONE_MACHINE unset|-|||does not say which one this box is
+FILONE_MACHINE not a letter|bb|||not a single lowercase letter
+a machine the node does not have|c|||there is no
+machine.env renaming the node|b|FILONE_NODE=other/node||are the only statements of those
+machine.env renaming the machine|b|FILONE_MACHINE=a||are the only statements of those
+platform-versions.env setting more than an image|b||POSTGRES_ARCHIVE_MODE=off|may only pin images
+CASES
+
+# description | FILONE_POSTGRES, or - for unset | the status, or die
+while IFS='|' read -r description setting expected; do
+  new_case "machine_runs_postgres, $description"
+  status=0
+  (
+    if [ "$setting" = - ]; then unset FILONE_POSTGRES; else FILONE_POSTGRES="$setting"; fi
+    machine_runs_postgres
+  ) 2>"$CASE/stderr" || status=$?
+  if [ "$expected" = die ]; then
+    # shellcheck disable=SC2016 # expanded by eval
+    check "refuses, saying it must be true or false" \
+      eval '[ "$status" -ne 0 ] && said "must be true or false"'
+  else
+    check "returns $expected" test "$status" -eq "$expected"
+  fi
+done <<'CASES'
+left out|-|0
+true|true|0
+false|false|1
+anything else|no|die
+CASES
+
+new_case "require_postgres_machine, FILONE_POSTGRES=false"
+status=0
+(FILONE_POSTGRES=false require_postgres_machine) 2>"$CASE/stderr" || status=$?
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+check "refuses, saying the machine runs no apps" \
+  eval '[ "$status" -ne 0 ] && said "so it runs no apps"'
+
+for script in deploy-apps.sh provision-apps.sh; do
+  current="$script"
+  check "refuses a machine without Postgres before anything else" \
+    test "$(grep -nx 'require_postgres_machine' "$SCRIPTS/$script" | cut -d: -f1)" \
+    -eq "$(($(grep -nx 'filone_init' "$SCRIPTS/$script" | cut -d: -f1) + 1))"
+done
+
+# The arguments compose_platform gives docker, one a line, under a machine b
+# whose node.conf sets FILONE_POSTGRES, and whose machine.env ships telemetry
+# when the second argument is telemetry.
+platform_args() { # platform_args <FILONE_POSTGRES> [telemetry]
+  (
+    FILONE_NODE_DIR=/n FILONE_SECRETS_DIR=/s FILONE_POSTGRES="$1"
+    FILONE_MACHINE_DIR="$NODE_DIR/machines/b"
+    if [ "${2:-}" = telemetry ]; then
+      GRAFANA_LOGS_URL=x GRAFANA_LOGS_USER=1 GRAFANA_METRICS_URL=x GRAFANA_METRICS_USER=1
+      GRAFANA_TRACES_URL=x GRAFANA_TRACES_USER=1
+    fi
+    platform_project_args
+    printf '%s\n' "${FILONE_PLATFORM_ARGS[@]}"
+  )
+}
+has_args() { grep -qxF -- "$1" <<<"$args"; }
+lacks_args() { ! has_args "$1"; }
+
+new_case "platform_project_args, machine b without Postgres, shipping its telemetry"
+machine_node "" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
+args="$(platform_args false telemetry)"
+check "adds without-postgres.yml" has_args /n/platform/without-postgres.yml
+check "enables the alloy profile" has_args alloy
+check "reads b's machine.env" has_args "$NODE_DIR/machines/b/machine.env"
+check "reads b's own pins" has_args "$NODE_DIR/machines/b/platform-versions.env"
+check "reads b's pins after versions.env" \
+  test "$(grep -nxF /n/platform/versions.env <<<"$args" | cut -d: -f1)" \
+  -lt "$(grep -nxF "$NODE_DIR/machines/b/platform-versions.env" <<<"$args" | cut -d: -f1)"
+
+new_case "platform_project_args, a machine with Postgres whose host ships its telemetry"
+machine_node "" ""
+args="$(platform_args true)"
+check "keeps Postgres" lacks_args /n/platform/without-postgres.yml
+check "leaves the alloy profile off" lacks_args alloy
+check "reads no pins of its own when it has none" \
+  lacks_args "$NODE_DIR/machines/b/platform-versions.env"
+
+# The platform's services as project_definition leaves them, comma-separated.
+compose_json='{"services": {
+  "openbao": {"restart": "unless-stopped"},
+  "postgres": {"restart": "unless-stopped", "profiles": ["never"]},
+  "alloy": {"restart": "unless-stopped", "profiles": ["alloy"]}
+}}'
+definition_services() { # definition_services <FILONE_POSTGRES> [telemetry]
+  (
+    FILONE_NODE_DIR=nodes/test FILONE_POSTGRES="$1" FILONE_MACHINE_DIR=""
+    if [ "${2:-}" = telemetry ]; then
+      GRAFANA_LOGS_URL=x GRAFANA_LOGS_USER=1 GRAFANA_METRICS_URL=x GRAFANA_METRICS_USER=1
+      GRAFANA_TRACES_URL=x GRAFANA_TRACES_USER=1
+    fi
+    project_definition platform | jq -r '.services | keys | join(",")'
+  )
+}
+new_case "project_definition, a machine shipping its telemetry"
+printf '%s\n' "$compose_json" >"$STUB_STATE/compose.json"
+check "keeps Alloy and leaves out a never-enabled profile" \
+  test "$(definition_services false telemetry)" = alloy,openbao
+new_case "project_definition, a machine whose host ships its telemetry"
+printf '%s\n' "$compose_json" >"$STUB_STATE/compose.json"
+check "leaves out Alloy" test "$(definition_services true)" = openbao
+new_case "stopped_services, a machine whose host ships its telemetry"
+printf '%s\n' "$compose_json" >"$STUB_STATE/compose.json"
+check "reports OpenBao missing and neither Alloy nor Postgres" \
+  test "$(FILONE_NODE_DIR=nodes/test stopped_services platform)" = "openbao missing"
+
+# create_volume_dirs on the control volume, reading the given bind source, in
+# which @CONTROL@ stands for the case's control directory.
+volume_case() { # volume_case <description> <source>
+  new_case "create_volume_dirs, $1"
+  echo "$CONTROL" >>"$STUB_STATE/mounts"
+  jq -n --arg source "${2//@CONTROL@/$CONTROL}" \
+    '{services: {openbao: {volumes: [{type: "bind", source: $source, target: "/openbao/file"}]}}}' \
+    >"$STUB_STATE/compose.json"
+  status=0
+  (
+    FILONE_NODE=test FILONE_NODE_DIR=nodes/test FILONE_CONTROL_DIR="$CONTROL"
+    FILONE_DATA_DIR="$CASE/data"
+    create_volume_dirs platform
+  ) 2>"$CASE/stderr" || status=$?
+}
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+volume_case "a source under \${FILONE_CONTROL_DIR}" '${FILONE_CONTROL_DIR}/alloy'
+check "creates it at the path the variable names" test -d "$CONTROL/alloy"
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+volume_case "a source under \$FILONE_CONTROL_DIR" '$FILONE_CONTROL_DIR/bao-new'
+check "creates it" test -d "$CONTROL/bao-new"
+volume_case "a literal source" @CONTROL@/literal
+check "creates it" test -d "$CONTROL/literal"
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+volume_case "a source naming another variable" '${SOMEWHERE}/alloy'
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+check "refuses, naming it" eval '[ "$status" -ne 0 ] && said "names SOMEWHERE"'
+
+echo "==> the OpenBao peer link"
+
+# A node with machines a, b and c: a and b on the link, c not, and b's
+# address set twice, as an edit that appends a line leaves it.
+peer_node() {
+  NODE_DIR="$CASE/node"
+  "$REAL_MKDIR" -p "$NODE_DIR/machines/a" "$NODE_DIR/machines/b" "$NODE_DIR/machines/c"
+  printf '%s\n' OPENBAO_ADDRESS=192.0.2.10 >"$NODE_DIR/machines/a/machine.env"
+  printf '%s\n' OPENBAO_ADDRESS=198.51.100.1 OPENBAO_ADDRESS=198.51.100.20 \
+    >"$NODE_DIR/machines/b/machine.env"
+  printf '%s\n' OPENBAO_NODE_ID=c >"$NODE_DIR/machines/c/machine.env"
+}
+
+new_case "machine_setting"
+peer_node
+check "reads the last line for the setting" \
+  test "$(machine_setting "$NODE_DIR" b OPENBAO_ADDRESS)" = 198.51.100.20
+check "prints nothing for a setting the file lacks" \
+  test -z "$(machine_setting "$NODE_DIR" c OPENBAO_ADDRESS)"
+check "prints nothing for a machine the node lacks" \
+  test -z "$(machine_setting "$NODE_DIR" d OPENBAO_ADDRESS)"
+
+new_case "openbao_peers"
+peer_node
+check "lists the other machines on the link" test "$(openbao_peers "$NODE_DIR" a)" = "b 198.51.100.20"
+check "lists them for a machine off the link too" \
+  test "$(openbao_peers "$NODE_DIR" c)" = "$(printf '%s\n' "a 192.0.2.10" "b 198.51.100.20")"
+"$REAL_MKDIR" -p "$CASE/plain"
+check "lists nothing on a node without machines" test -z "$(openbao_peers "$CASE/plain" a)"
+
+# require_openbao_peer_link_ready on machine a with the given files in its TLS
+# directory, and a firewall script that says the table is loaded when the file
+# table-loaded is in the stub state.
+peer_ready() { # peer_ready <file>...
+  local file
+  "$REAL_MKDIR" -p "$CONTROL/openbao-tls" "$CASE/checkout/scripts/host"
+  for file in "$@"; do echo pem >"$CONTROL/openbao-tls/$file"; done
+  # shellcheck disable=SC2016 # expanded by the stub, not here
+  printf '#!/usr/bin/env bash
+[ "$1" = loaded ] && [ -e "%s" ]
+' "$STUB_STATE/table-loaded" \
+    >"$CASE/checkout/scripts/host/openbao-firewall.sh"
+  "$REAL_CHMOD" +x "$CASE/checkout/scripts/host/openbao-firewall.sh"
+  run env_peer_ready
+}
+env_peer_ready() {
+  FILONE_MACHINE=a FILONE_MACHINE_DIR="$CASE/node/machines/a" OPENBAO_ADDRESS=192.0.2.10 \
+    FILONE_CHECKOUT="$CASE/checkout" require_openbao_peer_link_ready
+}
+
+new_case "require_openbao_peer_link_ready, off the link"
+run require_openbao_peer_link_ready
+check "passes" test "$status" -eq 0
+
+# description | files in the TLS directory | table loaded | what the refusal says, or nothing
+while IFS='|' read -r description files loaded refused; do
+  new_case "require_openbao_peer_link_ready, $description"
+  [ "$loaded" != yes ] || touch "$STUB_STATE/table-loaded"
+  # shellcheck disable=SC2086 # one file name per word
+  peer_ready $files
+  if [ -z "$refused" ]; then
+    check "passes" test "$status" -eq 0
+  else
+    # shellcheck disable=SC2016 # expanded by eval
+    check "refuses, saying '$refused'" eval '[ "$status" -ne 0 ] && said "$refused"'
+  fi
+done <<'CASES'
+ready|openbao.key openbao.crt peers.crt|yes|
+no key|openbao.crt peers.crt|yes|Run openbao-peer-cert.sh init
+no certificate|openbao.key peers.crt|yes|Run openbao-peer-cert.sh init
+no peers.crt|openbao.key openbao.crt|yes|Run openbao-peer-cert.sh install
+no firewall table|openbao.key openbao.crt peers.crt|no|Run openbao-firewall.sh
+CASES
+
+new_case "start_openbao on the peer link without its key"
+peer_ready openbao.crt peers.crt
+touch "$STUB_STATE/table-loaded"
+status=0
+(
+  # Stubs for what start_openbao calls around the check under test.
+  # shellcheck disable=SC2329 # invoked by start_openbao
+  write_openbao_env() { :; }
+  # shellcheck disable=SC2329
+  compose_platform() { echo "compose $*" >>"$STUB_STATE/calls"; }
+  # shellcheck disable=SC2329
+  wait_for_bao() { :; }
+  FILONE_CONTROL_DIR="$CONTROL"
+  FILONE_MACHINE=a FILONE_MACHINE_DIR="$CASE/node/machines/a" OPENBAO_ADDRESS=192.0.2.10 \
+    FILONE_CHECKOUT="$CASE/checkout" start_openbao
+) 2>"$CASE/stderr" || status=$?
+# shellcheck disable=SC2016 # expanded by eval
+check "refuses, saying 'Run openbao-peer-cert.sh init'" eval '[ "$status" -ne 0 ] && said "Run openbao-peer-cert.sh init"'
+check "before it starts OpenBao" not_called "^compose "
+
 echo "==> the state directory's mount"
 
 # description | FILONE_STATE_DIR_IS_MOUNT, or - to leave it unset | the state
@@ -517,6 +792,22 @@ check "checks the state directory's mount before it creates the directory" \
 check "exports FILONE_MACHINE after it reads node.conf" \
   test "$(grep -nx '  \. /etc/fil-one/node.conf' "$SCRIPTS/lib.sh" | cut -d: -f1)" \
   -lt "$(grep -nx '  export FILONE_MACHINE' "$SCRIPTS/lib.sh" | cut -d: -f1)"
+
+echo "==> the filone_machine label"
+
+# Every Alloy that runs in compose labels both writers with the machine, and
+# its compose.yml refuses to start it without FILONE_MACHINE: sys.env gives ""
+# for an unset variable, and Alloy then drops the label without a word.
+for config in "$NODES"/*/*/platform/config/alloy/config.alloy; do
+  node="${config#"$NODES/"}"
+  node="${node%/platform/*}"
+  new_case "$node's Alloy"
+  check "both writers label filone_machine from FILONE_MACHINE" \
+    test "$(grep -c '^[[:space:]]*filone_machine = sys.env("FILONE_MACHINE"),$' "$config")" -eq 2
+  # shellcheck disable=SC2016 # the literal guard grep looks for
+  check "compose.yml refuses to start it without FILONE_MACHINE" \
+    grep -qF -- '- FILONE_MACHINE=${FILONE_MACHINE:?' "$NODES/$node/platform/compose.yml"
+done
 
 echo "==> node.env placeholders"
 
@@ -1239,7 +1530,7 @@ current="deploy-platform.sh"
 # shellcheck disable=SC2016 # the literal lines grep looks for
 check "asks before anything it starts or stops" \
   test "$(grep -nx 'require_reset_for_postgres_18' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)" \
-  -lt "$(grep -nx 'create_volume_dirs "$FILONE_NODE_DIR/platform"' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)"
+  -lt "$(grep -nx 'create_volume_dirs platform' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)"
 
 echo
 if [ "$failures" -ne 0 ]; then

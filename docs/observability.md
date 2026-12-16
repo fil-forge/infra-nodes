@@ -2,9 +2,12 @@
 
 Every appliance ships its host journal, its container logs and its host metrics to the Filecoin
 Foundation Grafana Cloud stack through Grafana Alloy. On `prod/us-east-2`, Alloy is a platform
-container and its config is `nodes/prod/us-east-2/platform/config/alloy/config.alloy`. On the
-eu-central-3 appliance the host owns Alloy and its config lives outside this repository; the staging section of the [runbook](RUNBOOK.md) says what
-that config has to contain. This page says what arrives, under which labels, and the queries that
+container and its config is `nodes/prod/us-east-2/platform/config/alloy/config.alloy`. On
+`staging/eu-central-3`, machine `a`'s host owns Alloy and its config lives outside this repository;
+the staging section of the [runbook](RUNBOOK.md) says what that config has to contain. Machine `b`
+runs Alloy as a platform container with `nodes/staging/eu-central-3/platform/config/alloy/config.alloy`,
+which ships its journal, its containers' logs, its host and container metrics and its textfile
+directory. This page says what arrives, under which labels, and the queries that
 find it. Why the pipeline is shaped this way is in the [telemetry section of the initial
 design](decisions/2026-08-initial-design.md#telemetry).
 
@@ -34,8 +37,8 @@ Ingot's metrics arrive under `job="forge/ingot"`, among them `ingot_local_blobs_
 `ingot_local_blobs_budget_bytes`, which infra-central's "Ingot local disk over budget" alert reads.
 On `prod/us-east-2`, the import service also pushes its metrics over OTLP, every minute, under
 `job="forge/import-service"`; [The import service](#the-import-service) below lists them.
-On `prod/us-east-2`, whose state is on a ZFS mirror, the pool's state and what its last scrub found;
-[The ZFS pool](#the-zfs-pool) below says what arrives.
+On a node whose state is on ZFS, `prod/us-east-2` and staging's machine A, the pool's state and
+what its last scrub found; [The ZFS pool](#the-zfs-pool) below says what arrives.
 
 **Traces.** Whatever spans Piri and Ingot record, pushed over OTLP to Alloy and on to the stack's
 Tempo unchanged apart from the node's identity.
@@ -63,15 +66,17 @@ A container started by hand with `docker run` has no Compose service, so its log
 
 `filone_machine` is not called `machine` because node exporter's `node_uname_info` already carries
 `machine="x86_64"`, and Alloy's `external_labels` never override a label a series already has. On
-prod it comes from `FILONE_MACHINE` in `/etc/fil-one/node.conf`, and the platform's `compose.yml`
-refuses to start Alloy without it. Traces do not carry it.
+prod and on staging's machine `b` it comes from `FILONE_MACHINE` in `/etc/fil-one/node.conf`, and
+the platform's `compose.yml` refuses to start Alloy without it. Staging's machine `a` sets it by hand
+in the host's Alloy; [Add a machine to a node](runbook/add-machine-to-node.md#a-machine-whose-host-owns-alloy)
+says where. Traces do not carry it.
 
 | Label          | Example                          | Meaning                                                                                                                                                        |
 | -------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `appliance`    | `staging-eu-central-3`           | `<stage>-<region>`. One matcher for everything the appliance ships. On staging it is also on the host's other metrics, since it sits on the metrics writer.   |
 | `node`         | `staging/eu-central-3`, `prod/us-east-2` | The box. `FILONE_NODE`, which is the node's path under `nodes/`.                                                                                                                          |
 | `region`       | `eu-central-3`, `us-east-2`      | `REGION_LABEL` in `node.env`.                                                                                                                                  |
-| `filone_machine` | `a`                            | The machine within the node that sent it. A node can run on more than one machine; `a` is the only one today, on prod and staging. |
+| `filone_machine` | `a`, `b`                       | The machine within the node that sent it, a letter. Prod runs on machine `a`; staging runs on `a` and `b`, and `b` runs only OpenBao and Alloy. Both machines of a node carry the same `node`, so this is what tells their host and container series apart. |
 | `service_name` | `appliance-staging-eu-central-3-piri` | `appliance-<stage>-<region>-<service>`. `<service>` is the Compose service name, or `host` for the journal and the host metrics. The Piris `piri-0` to `piri-2` all ship as `piri` and are told apart by `instance`. Two nodes in one stage and region share it and are told apart by `node`. Absent on a container started by hand; select that one by `container`. |
 
 ## Logs
@@ -203,6 +208,14 @@ labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri'
 `<node>/import-service/<host name>` on their OTLP series), and
 `job`, which is `integrations/unix` for the host, `cadvisor` for containers, `caddy` for Caddy and
 `forge/piri` for Piri.
+
+staging/eu-central-3 ships every host series twice. The host's own Alloy, which the host owner runs
+and FilOne leaves intact, has its own `prometheus.exporter.unix` and ships the same `node_*` series
+with `job="integrations/unix"` and `instance="calibnetsp-forge-staging"`. Its metrics writer adds
+`appliance` and `filone_machine`, but not `service_name`, `node` or `region`. A query over host
+metrics selects FilOne's copy with `service_name=~"appliance-.*-host"` or `node!=""`, as
+infra-central's alerts and the Forge Regions dashboard do. Matching on `appliance` or `job` alone
+returns both.
 
 Free space on the prod/us-east-2 appliance's filesystems:
 
@@ -717,6 +730,50 @@ it carries the `-host` service name with the unit on the `unit` label, as on pro
 {service_name="appliance-staging-eu-central-3-host", unit="filone-openbao-snapshot.service"}
 ```
 
+### The OpenBao peer link
+
+On a node whose machines each run OpenBao, joined into one Raft cluster over the peer link that
+`scripts/host/lib/openbao.sh` describes, `scripts/host/report-openbao-peer.sh` writes three
+families to `openbao_peer.prom` in the textfile collector every five minutes, from
+`filone-openbao-peer.timer`. Each machine reports its own view, and Alloy adds its
+`filone_machine` label. A machine off the link gets no file.
+
+| Metric | Value |
+|---|---|
+| `openbao_peer_tls_not_after_timestamp_seconds` | when the machine's own peer certificate, in `openbao-tls/openbao.crt` on the control volume, expires, as Unix time |
+| `openbao_peer_pin_match{peer}` | 1 when the peer's API port, 8210, serves the certificate committed as `nodes/<node>/machines/<peer>/openbao.crt`, else 0. A peer with no committed certificate, or one that does not answer within ten seconds, counts as 0 |
+| `openbao_raft_voters` | the voters in the Raft configuration the machine's OpenBao holds, read with the host token |
+
+The machine that runs the apps is the node's only voter, so any other count means a machine
+joined as a voter or the leader was removed. A pin that does not match means a joining machine
+would refuse the peer, and a client a standby redirects there would too; replication between
+machines already joined goes on, on OpenBao's own cluster certificates. When OpenBao cannot be
+read, the run leaves `openbao_raft_voters` out, writes the rest and fails. A machine with no peer
+on the link yet reports no `openbao_peer_pin_match`.
+[Rotate a machine's OpenBao peer certificate](runbook/rotate-openbao-peer-certificate.md) says what
+to do about either alert below.
+
+A certificate that expires within 30 days:
+
+```promql
+openbao_peer_tls_not_after_timestamp_seconds - time() < 30 * 86400
+```
+
+A peer that does not serve its pin, and a node whose voter count is wrong:
+
+```promql
+openbao_peer_pin_match == 0
+openbao_raft_voters != 1
+```
+
+Each run logs to the journal of `filone-openbao-peer.service`, and the firewall table's load at
+boot to that of `filone-openbao-firewall.service`. Staging's machine a ships both with the
+`-host` service name, through the journal sources the [runbook](RUNBOOK.md) lists:
+
+```logql
+{service_name="appliance-staging-eu-central-3-host", unit=~"filone-openbao-(peer|firewall).service"}
+```
+
 ### Postgres's WAL rate
 
 Two series measure what archiving Postgres's WAL would cost before archiving is turned on: how fast
@@ -872,7 +929,8 @@ WAL-G's errors for each segment go to the Postgres container's log, here staging
 
 `prod/us-east-2` keeps its state on one ZFS pool, `data`, a mirror of two drives. When one drive
 fails the pool runs on the other and every container keeps serving, so the pool's own state is the
-only sign.
+only sign. Staging's machine A, a host that also runs other workloads, keeps the Piris and OpenBao on
+its pool `sp-pool`.
 
 The state comes from the node exporter's zfs collector, which reads it from the kernel on every
 scrape. `node_zfs_zpool_state` has one series per pool and state (`online`, `degraded`, `faulted`,
@@ -888,6 +946,13 @@ What the last scrub found is not in the kernel's statistics. `scripts/host/repor
 reads it from `zpool status` every five minutes, from `filone-pool-health.timer`, and writes
 `zfs_pool.prom` to the textfile collector. The timer runs only where the runbook's timer step
 enables it.
+
+On OpenZFS 2.3 and later the script reads `zpool status -j --json-int`, which prod's ZFS 2.4
+prints. Machine A runs Ubuntu 24.04's ZFS 2.2, whose `zpool status` has no JSON output, so there the
+script reads the text of `zpool status -p` instead; `zpool version` decides which. The text gives
+no error count for a scan that is still running or was canceled, so on A such a scan reports its end
+time and no `zfs_pool_scan_errors`. A scan line the script does not know, or a pool whose text has
+no vdev rows or no `errors:` line, fails the run instead.
 
 | Metric | Labels | Value |
 |---|---|---|
@@ -930,11 +995,21 @@ count by (node) (node_zfs_zpool_state)
   unless on (node) count by (node) (node_textfile_mtime_seconds{file="/metrics/zfs_pool.prom"})
 ```
 
-Each run logs to the journal of `filone-pool-health.service`:
+Each run logs to the journal of `filone-pool-health.service`. Machine A's host Alloy ships its
+journal under `hostname="curio"`, without the node label:
 
 ```logql
 {node="prod/us-east-2", unit="filone-pool-health.service"}
+{hostname="curio", filone_machine="a", unit="filone-pool-health.service"}
 ```
+
+On staging, infra-central's pool rules read only the report. They match the appliance's host
+series, `service_name=~"appliance-.*-host"`, and machine A's `node_zfs_zpool_state` comes from the
+host's own Alloy with neither that label nor `node`, so a degraded `sp-pool` raises nothing. A's
+report does carry the appliance labels, so "Appliance ZFS pool has data errors" warns on scrub and
+data errors in `sp-pool`. Its `file` label is the path on the host,
+`/mnt/data/fil-one/control/state/metrics/zfs_pool.prom`, which "Appliance ZFS pool health is not
+reporting" does not match, so a report on A that stops raises nothing.
 
 ### The ZFS ARC
 

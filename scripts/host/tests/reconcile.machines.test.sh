@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# Tests for scripts/host/reconcile.sh on a node with machines, run from any
+# machine:
+#
+#   scripts/host/tests/reconcile.machines.test.sh
+#
+# A machine without Postgres deploys no apps, a commit to one machine's own
+# files deploys that machine alone, and a node with machines refuses a box that
+# does not say which one it is. On a machine on the OpenBao peer link, every
+# pass loads its firewall table and installs its peers' pins. reconcile.testlib.sh holds the stubs and
+# helpers, and says how each case runs.
+set -euo pipefail
+
+# shellcheck source=reconcile.testlib.sh
+. "$(dirname "$0")/reconcile.testlib.sh"
+
+echo "==> the machines of a node"
+
+# Commit <content> to <path> in the node's repository and push it to origin,
+# where the next pass fetches it.
+push_change() { # push_change <path> <content>
+  mkdir -p "$(dirname "$ORIGIN_WORK/$1")"
+  printf '%s\n' "$2" >"$ORIGIN_WORK/$1"
+  git -C "$ORIGIN_WORK" add -A
+  git -C "$ORIGIN_WORK" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
+    commit --quiet -m "change $1"
+  git -C "$ORIGIN_WORK" push --quiet "$ORIGIN" main
+}
+
+# The node gains machines a and b, and this box is <machine>, with Postgres or
+# without it. Both machines keep their state where the case's root has it.
+as_machine() { # as_machine <letter> <FILONE_POSTGRES>
+  local letter
+  for letter in a b; do
+    push_change "nodes/$NODE/machines/$letter/machine.env" \
+      "FILONE_CONTROL_DIR=$ROOT/mnt/fil-one/control"
+  done
+  git -C "$CHECKOUT" pull --quiet
+  printf 'FILONE_MACHINE=%s\nFILONE_POSTGRES=%s\n' "$1" "$2" >>"$ROOT/etc/fil-one/node.conf"
+}
+
+new_case "machine b without Postgres, never deployed"
+as_machine b false
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys the platform" deployed deploy-platform.sh
+check "deploys no apps" not_deployed deploy-apps.sh
+check "says it runs no apps" said "this machine runs without Postgres, so it runs no apps"
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "machine b without Postgres, deployed, with retries left from before"
+as_machine b false
+deployed_at_head
+rm "$ROOT/run/fil-one/apps-deployed"
+touch "$ROOT/mnt/fil-one/control/state/rag-retry" "$ROOT/mnt/fil-one/control/state/import-retry"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys nothing, though no apps deploy ran since boot" no_deploys
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+# The renewal would go through machine a's OpenBao, and fail every pass on b
+# while a is down. Without the token, a renewal would fail the pass here too.
+new_case "machine b without Postgres, its OpenBao running"
+as_machine b false
+deployed_at_head
+rm "$STUB_STATE/bao/ingot/regionkey_token"
+before=$failures
+run_reconcile
+check "exits zero, renewing no region-key token" succeeded
+show_output_on_failure "$before"
+
+new_case "machine b without Postgres, a Postgres report left from before"
+as_machine b false
+deployed_at_head
+mkdir -p "$ROOT/mnt/fil-one/control/state/metrics"
+echo "postgres_wal_position_bytes 1" >"$(postgres_report)"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "removes the report" not_reported
+# shellcheck disable=SC2016 # expanded by eval
+check "does not ask Docker for Postgres" \
+  eval '! grep -q "label=com.docker.compose.service=postgres" "$STUB_STATE/calls"'
+check "does not warn that Postgres is not running" not_said "Postgres is not running"
+show_output_on_failure "$before"
+
+new_case "machine b, a commit to b's own files"
+as_machine b false
+deployed_at_head
+push_change "nodes/$NODE/machines/b/platform-versions.env" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys b's platform" deployed deploy-platform.sh
+show_output_on_failure "$before"
+
+new_case "machine a, a commit to b's own files"
+as_machine a true
+deployed_at_head
+push_change "nodes/$NODE/machines/b/platform-versions.env" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys nothing" no_deploys
+show_output_on_failure "$before"
+
+new_case "machine a, a commit to a's own files"
+as_machine a true
+deployed_at_head
+push_change "nodes/$NODE/machines/a/platform-versions.env" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys a's platform" deployed deploy-platform.sh
+check "and not the apps" not_deployed deploy-apps.sh
+show_output_on_failure "$before"
+
+new_case "machine a, a commit to a's machine.env"
+as_machine a true
+deployed_at_head
+push_change "nodes/$NODE/machines/a/machine.env" \
+  "FILONE_CONTROL_DIR=$ROOT/mnt/fil-one/control
+PIRI_HOSTNAME_SUFFIX=a.example.invalid"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys a's platform" deployed deploy-platform.sh
+check "and its apps, which read machine.env too" deployed deploy-apps.sh
+show_output_on_failure "$before"
+
+# Machine a on the OpenBao peer link, at a documentation address (RFC 5737).
+peer_link_env() {
+  printf 'FILONE_CONTROL_DIR=%s\nOPENBAO_ADDRESS=192.0.2.10' "$ROOT/mnt/fil-one/control"
+}
+
+new_case "machine a, put on the peer link by the commit the pass fetches"
+as_machine a true
+deployed_at_head
+push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "loads the OpenBao firewall table, installs the pins, then deploys the platform and apps" \
+  only_deployed "$(printf '%s\n' openbao-firewall.sh openbao-peer-cert.sh deploy-platform.sh deploy-apps.sh)"
+show_output_on_failure "$before"
+
+new_case "machine a on the peer link, nothing changed"
+as_machine a true
+push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)"
+git -C "$CHECKOUT" pull --quiet
+deployed_at_head
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "loads the firewall table and installs the pins all the same" \
+  only_deployed "$(printf '%s\n' openbao-firewall.sh openbao-peer-cert.sh)"
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "machine a on the peer link, its firewall table fails to load"
+as_machine a true
+push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)"
+git -C "$CHECKOUT" pull --quiet
+deployed_at_head
+touch "$STUB_STATE/fail-openbao-firewall.sh"
+before=$failures
+run_reconcile
+check "exits non-zero" failed
+check "still installs the pins" deployed openbao-peer-cert.sh
+check "says why" said "the OpenBao peer firewall table could not be loaded"
+check "stamps no reconcile pass" eval '! stamped reconcile'
+show_output_on_failure "$before"
+
+new_case "a node with machines, FILONE_MACHINE left out"
+as_machine "" true
+before=$failures
+run_reconcile
+check "exits non-zero" failed
+check "says which setting is missing" said "does not say which one this box is"
+check "deploys nothing" no_deploys
+show_output_on_failure "$before"
+
+finish
