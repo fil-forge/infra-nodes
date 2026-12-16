@@ -1,11 +1,9 @@
-# A node runs on machines, configured from this repository
+# A node runs on multiple machines, configured from this repository
 
 A node can run on more than one machine. Staging's `eu-central-3` runs on machine `a`
-(23.83.66.244), which runs everything, and machine `b` (172.255.232.182), which runs OpenBao,
-joined to `a`'s store as a Raft non-voter, and Alloy. `b` is the standby of the
-[standby RFC](https://github.com/fil-one/RFC/pull/47). This record covers how a machine is named,
-configured and joined. The runtime role, which says which machine serves the apps, Postgres on `b`
-and the switchover are later work.
+(23.83.66.244), which runs everything, and machine `b` (172.255.232.182), which runs
+in standby mode (see [standby RFC](https://github.com/fil-one/RFC/pull/47)). This record covers how
+a machine is named, configured and joined.
 
 ## Naming a machine
 
@@ -22,12 +20,12 @@ store was created with, until its first rejoin empties the store; it becomes `â€
 
 ## What lives where
 
-| File | Holds |
-|---|---|
-| `machines/<letter>/machine.env` | the machine's control and data paths, its OpenBao node id and address, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
-| `machines/<letter>/platform-versions.env` | image pins that override `platform/versions.env` on that machine alone. Empty outside a rolling upgrade. |
-| `machines/<letter>/openbao.crt` | the machine's OpenBao certificate, which its peers pin |
-| `/etc/fil-one/node.conf` | `FILONE_MACHINE`, and temporary switches such as `FILONE_POSTGRES=false` |
+| File                                      | Holds                                                                                                                                                                                                             |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `machines/<letter>/machine.env`           | the machine's control and data paths, its OpenBao node id and address, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
+| `machines/<letter>/platform-versions.env` | image pins that override `platform/versions.env` on that machine alone. Empty outside a rolling upgrade.                                                                                                          |
+| `machines/<letter>/openbao.crt`           | the machine's OpenBao certificate, which its peers pin                                                                                                                                                            |
+| `/etc/fil-one/node.conf`                  | `FILONE_MACHINE`, and temporary switches such as `FILONE_POSTGRES=false`                                                                                                                                          |
 
 A commit to one machine's files redeploys that machine alone. A machine's pins are its platform's,
 and its `machine.env` feeds both of its projects, as `node.env` does.
