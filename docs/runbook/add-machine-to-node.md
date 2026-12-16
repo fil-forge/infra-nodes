@@ -156,10 +156,12 @@ In Grafana, `deploy_last_success_timestamp{filone_machine="b", project="reconcil
 A restore from a snapshot, a drill with `simulate-openbao-loss.sh`, or a rebuild with
 `provision-platform.sh --first-machine` gives machine `a` a store that no longer lists the other
 machines. Their OpenBao stays sealed or keeps an outdated copy. On each of them, once `a` is back,
-stop OpenBao, move its store aside, leave an empty directory with the same owner and mode, and join
-again:
+stop reconciliation and OpenBao, move the store aside, leave an empty directory with the same owner
+and mode, and join again. A reconcile pass left running would start OpenBao on the old store
+between the stop and the move, and the join would then find it initialised and skip.
 
 ```sh
+systemctl stop filone-reconcile.timer filone-reconcile.service
 docker stop filone-openbao
 cd /mnt/dbstorage/fil-one/control
 mv openbao openbao.old
@@ -169,8 +171,15 @@ cd /opt/fil-one/infra-nodes
 scripts/host/join-openbao.sh a
 ```
 
-Delete `openbao.old` once the join passes. The machine keeps its unseal token and its host token's
-file, but the token in that file died with the old store: run `provision-host-token.sh` again.
+The machine keeps its unseal token and its host token's file, but the token in that file died with
+the old store. Mint a new one, then turn reconciliation back on:
+
+```sh
+scripts/host/provision-host-token.sh
+systemctl start filone-reconcile.timer
+```
+
+Delete `openbao.old` once the next reconcile pass succeeds.
 
 ## Remove a machine
 

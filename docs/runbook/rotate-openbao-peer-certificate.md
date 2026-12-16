@@ -28,12 +28,16 @@ certificate the machine serves.
    the old certificate until it restarts.
 
 2. Commit both certificates in `openbao.crt`, the new one first and the old one after it, and merge.
-   Within five minutes every peer reconciles, and its `peers.crt` trusts both. Check on each peer
-   that the pin still matches:
+   Within five minutes every peer reconciles, and its `peers.crt` trusts both. On each peer, check
+   that its checkout has the merge and that reconcile wrote the new pins since:
 
-   ```promql
-   openbao_peer_pin_match{peer="<letter>"}
+   ```sh
+   git -C "$(. /etc/fil-one/node.conf; echo "$FILONE_CHECKOUT")" merge-base --is-ancestor <merge commit> HEAD && echo merged
+   journalctl -u filone-reconcile.service --since '<merge time>' | grep 'peer pins written'
    ```
+
+   `openbao_peer_pin_match` cannot show this step: the machine still serves the old certificate,
+   which both pins accept, so it reads 1 before and after.
 
 3. Restart the machine's OpenBao, so it serves the new certificate:
 
