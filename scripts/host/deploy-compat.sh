@@ -106,6 +106,20 @@ teardown() {
     "$FILONE_REVISIONS_DIR/compat" "$compat_retry"
 }
 
+# Every failure, a teardown's included, ends with a WARNING line, which
+# docs/observability.md queries the reconcile journal for. failure_warning says
+# what was left undone.
+failure_warning="could not be switched off and may still be running"
+docker_config=""
+finish() {
+  local status="$1"
+  [ -z "$docker_config" ] || rm -rf "$docker_config"
+  [ "$status" -eq 0 ] && return 0
+  echo "WARNING: the compatibility server $failure_warning." >&2
+  echo "         Piri and Ingot are not affected; the next reconcile pass retries it." >&2
+}
+trap 'finish $?' EXIT
+
 if ! compat_defined; then
   teardown
   exit 0
@@ -131,15 +145,7 @@ fi
 # Written first and removed only once every service passes its health wait, so
 # any failure on the way, a die included, leaves it for the next pass.
 touch "$compat_retry"
-docker_config=""
-finish() {
-  local status="$1"
-  [ -z "$docker_config" ] || rm -rf "$docker_config"
-  [ "$status" -eq 0 ] && return 0
-  echo "WARNING: the compatibility server is not deployed and healthy." >&2
-  echo "         Piri and Ingot are not affected; the next reconcile pass retries it." >&2
-}
-trap 'finish $?' EXIT
+failure_warning="is not deployed and healthy"
 
 bao_is_unsealed || die "OpenBao is sealed; run deploy-platform.sh first"
 
