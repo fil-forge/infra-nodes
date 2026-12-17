@@ -240,6 +240,7 @@ deploy "switched off, and the drain fails" "" "${ALL[@]}"
 unset STUB_RUNNING STUB_DRAIN_FAILS
 check "fails" test "$status" -ne 0
 check "leaves the server running" not_called '^stop '
+check "warns as the observability doc's query expects" said "WARNING: the compatibility server could not be switched off"
 check "restarts it, so its daemons serve again" called '^restart -t 960 filone-compat-server$'
 check "removes nothing" not_called '^rm '
 
