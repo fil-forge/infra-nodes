@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepare the Servers.com VM for machine b of the staging/eu-central-3 FilOne
-# appliance, which runs OpenBao and Alloy and no Postgres.
+# appliance, which runs OpenBao, Caddy and Alloy and no Postgres.
 #
 # One host, as with the other bootstrap scripts: the checkout path, the data
 # disk and the checks below are this machine's.
@@ -24,7 +24,7 @@
 #
 # It never changes a firewall rule or the SSH configuration: SSH is the only
 # way into this VM. UFW does not filter the ports Docker publishes, so
-# openbao-firewall.sh guards OpenBao's. It does not enable the timers either:
+# openbao-firewall.sh guards OpenBao's and Caddy's. It does not enable the timers either:
 # docs/runbook/add-machine-to-node.md says when.
 set -euo pipefail
 
@@ -185,7 +185,8 @@ fi
 # --- 3. FilOne's paths, network, node.conf and units -------------------------
 
 # The platform's compose file binds these with create_host_path: false, so a
-# deploy fails if one is missing. openbao-peer-cert.sh creates openbao-tls.
+# deploy fails if one is missing. openbao-peer-cert.sh creates openbao-tls,
+# and deploy-platform.sh Caddy's two.
 install -d -m 0755 \
   "$DATA_MOUNT/fil-one/control/openbao" \
   "$DATA_MOUNT/fil-one/control/alloy" \

@@ -14,8 +14,9 @@ design](decisions/2026-08-initial-design.md#telemetry).
 ## What ships
 
 **Logs.** Every line each FilOne container writes to stdout or stderr: Piri, Ingot, OpenBao,
-Postgres, and on prod also Caddy and Alloy itself. On staging, Caddy is the host's, and the runtime
-log it writes for itself ships under the `-caddy` service name. The host journal too: on prod the
+Postgres, and on prod also Caddy and Alloy itself. On staging's machine `a`, Caddy is the host's,
+and the runtime log it writes for itself ships under the `-caddy` service name; machine `b` runs
+Caddy in a container, as prod does. The host journal too: on prod the
 whole journal, which is where Docker and a failed unit are legible; on staging only the reconcile,
 OpenBao snapshot and Postgres base backup units, since the rest of that host's journal is not the
 appliance's.
@@ -77,7 +78,7 @@ says where. Traces do not carry it.
 | `appliance`    | `staging-eu-central-3`           | `<stage>-<region>`. One matcher for everything the appliance ships. On staging it is also on the host's other metrics, since it sits on the metrics writer.   |
 | `node`         | `staging/eu-central-3`, `prod/us-east-2` | The box. `FILONE_NODE`, which is the node's path under `nodes/`.                                                                                                                          |
 | `region`       | `eu-central-3`, `us-east-2`      | `REGION_LABEL` in `node.env`.                                                                                                                                  |
-| `filone_machine` | `a`, `b`                       | The machine within the node that sent it, a letter. Prod runs on machine `a`; staging runs on `a` and `b`, and `b` runs only OpenBao and Alloy. Both machines of a node carry the same `node`, so this is what tells their host and container series apart. |
+| `filone_machine` | `a`, `b`                       | The machine within the node that sent it, a letter. Prod runs on machine `a`; staging runs on `a` and `b`, and `b` runs OpenBao, Caddy and Alloy and no apps. Both machines of a node carry the same `node`, so this is what tells their host and container series apart. |
 | `service_name` | `appliance-staging-eu-central-3-piri` | `appliance-<stage>-<region>-<service>`. `<service>` is the Compose service name, or `host` for the journal and the host metrics. The Piris `piri-0` to `piri-2` all ship as `piri` and are told apart by `instance`. Two nodes in one stage and region share it and are told apart by `node`. Absent on a container started by hand; select that one by `container`. |
 
 ## Logs
@@ -153,6 +154,10 @@ maintenance, config loads, the per-request error entries Caddy writes when an up
 on prod the Compose healthcheck reading the admin API every fifteen seconds, which is most of prod's
 lines. No node has access logs. On prod the stream is the Caddy container's stdout. On staging it is
 `/root/storacha/logs/caddy/caddy.log`, which the host Caddy writes and rolls itself.
+Staging's machine `b` runs Caddy in a container, behind machine `a`'s. Its stdout and its request
+metrics ship under the same `-caddy` service name with `filone_machine="b"`, so a query for
+staging's Caddy reads both machines unless it selects one. infra-central's Caddy alerts add the
+two machines' series up per site, and a request machine `a` routes to `b` is counted by both.
 Most runtime entries name no site, so the staging stream covers every site that Caddy serves,
 Guppy's and Curio's included. The per-request error entries do name one, in the `request.host`
 field, which `| json` flattens to `request_host`.
