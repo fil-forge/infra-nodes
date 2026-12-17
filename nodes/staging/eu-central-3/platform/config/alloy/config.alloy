@@ -2,8 +2,8 @@
 // container logs, host and container metrics and the textfile collector, all
 // pushed to Grafana Cloud. Machine A's host owns its own Alloy; this one runs
 // where the alloy profile is on, today only machine B, which runs OpenBao and
-// nothing else. Prod's config.alloy is the model, less Caddy, the OTLP
-// receiver for the apps and ZFS, none of which such a machine has.
+// Caddy. Prod's config.alloy is the model, less the OTLP receiver for the apps
+// and ZFS, neither of which such a machine has.
 //
 // Push-only credentials, so this is a one-way pipe: nothing in Grafana Cloud
 // can reach back into the node.
@@ -254,6 +254,43 @@ prometheus.relabel "containers" {
 	}
 
 	// Same reason as the host relabel above: name the node, not the scrape.
+	rule {
+		replacement  = sys.env("FILONE_NODE")
+		target_label = "instance"
+	}
+}
+
+// Caddy's own metrics: request counts, durations and sizes per site, handler,
+// method and status code. Every response this machine gives a client passes
+// through Caddy, so this is the one scrape that sees all of them.
+// Caddy serves them on an unpublished HTTP listener that only this network
+// reaches; prod/us-east-2's Caddyfile says why it is not the admin API.
+prometheus.scrape "caddy" {
+	targets         = [{__address__ = "caddy:2020"}]
+	job_name        = "caddy"
+	forward_to      = [prometheus.relabel.caddy.receiver]
+	scrape_interval = "60s"
+}
+
+prometheus.relabel "caddy" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// Caddy counts this scrape's own requests like any other. They would sit
+	// in every denominator, so the series recorded under the metrics server
+	// are dropped here. `up` carries no server label and passes through.
+	rule {
+		source_labels = ["server"]
+		regex         = "metrics"
+		action        = "drop"
+	}
+
+	rule {
+		replacement  = sys.env("SERVICE_NAME_PREFIX") + "-caddy"
+		target_label = "service_name"
+	}
+
+	// Same reason as the host relabel above: the scrape's instance label would
+	// be `caddy:2020`, and the node name is the value every other series uses.
 	rule {
 		replacement  = sys.env("FILONE_NODE")
 		target_label = "instance"
