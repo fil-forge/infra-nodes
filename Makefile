@@ -56,7 +56,7 @@ check-shell:
 	done; \
 	exit "$$status"
 	find nodes -name '*.sh' -exec shellcheck {} +
-	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh
+	shellcheck scripts/ci/*.sh scripts/ci/*/*.sh scripts/dev/*.sh
 
 # Every *.test.sh in the repository, at any depth, committed or new. Listed
 # through git, so a git worktree nested in the checkout, such as one under

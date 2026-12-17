@@ -6,16 +6,16 @@
 # to prod.
 #
 # Usage:
-#   scripts/ci/addroots-load-test.sh <node>
-#   scripts/ci/addroots-load-test.sh <node> --cleanup
+#   scripts/dev/addroots-load-test.sh <node>
+#   scripts/dev/addroots-load-test.sh <node> --cleanup
 #
 # Example:
 #   export HILT_PARTNER_KEY="$(AWS_PROFILE=filone-sandbox AWS_REGION=us-east-2 \
 #     aws ssm get-parameter --name /forge-central/staging/hilt/partner-key \
 #     --with-decryption --query Parameter.Value --output text)"
 #   export E2E_RUN_ID=loadtest1
-#   scripts/ci/addroots-load-test.sh staging/eu-central-3
-#   scripts/ci/addroots-load-test.sh staging/eu-central-3 --cleanup
+#   scripts/dev/addroots-load-test.sh staging/eu-central-3
+#   scripts/dev/addroots-load-test.sh staging/eu-central-3 --cleanup
 #
 # The test runs e2e-test.sh to create a tenant and a bucket, then uploads
 # random objects to the bucket in parallel. Ingot splits each object into
@@ -55,7 +55,7 @@
 #   - curl, jq and the AWS CLI v2
 set -euo pipefail
 
-usage="usage: scripts/ci/addroots-load-test.sh <node> [--cleanup]"
+usage="usage: scripts/dev/addroots-load-test.sh <node> [--cleanup]"
 case "${1-}" in
   -h|--help) sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   "")        echo "$usage" >&2; exit 2 ;;
@@ -171,7 +171,7 @@ echo "  Blobs held before CommP, due for it, or waiting to be added on chain:"
 echo "    max by (instance) (piri_pdp_commp_held_blobs{node=\"$NODE\"} + piri_pdp_commp_due_blobs{node=\"$NODE\"} + piri_pdp_aggregated_blobs{node=\"$NODE\"})"
 echo
 echo "When the last query is 0 for every Piri, and not before, run:"
-echo "  scripts/ci/addroots-load-test.sh $NODE --cleanup"
+echo "  scripts/dev/addroots-load-test.sh $NODE --cleanup"
 
 [ "$xargs_status" -eq 0 ] || die "xargs exited $xargs_status: an upload worker died, so the count above is not reliable"
 [ "$failed" -eq 0 ] || die "$failed uploads failed; their numbers are in $FAILED"
