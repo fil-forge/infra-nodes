@@ -25,18 +25,17 @@
 #
 # Piri holds an accepted blob for pdp.aggregation.commp.delay, 10 minutes on
 # staging, so AddRoots starts that long after the uploads do. The script
-# prints the Grafana queries that show the result:
-#   - `added roots` lines with "count" equal to the batch size, each followed
-#     by `AddRoots transaction confirmed successfully` for the same transaction
-#   - no `failed to add roots` lines
-#   - piri_pdp_aggregated_blobs_oldest_seconds back at 0 once the Piris are done
+# prints the Grafana queries that show the result. The test passed when:
+#   - every Piri's largest `added roots` count equals the batch size
+#   - there are no `failed to add roots` lines
 # A faster upload fills batches more often. On 2026-12-15, 600 objects at 2 a
 # second filled batches of 50.
 #
 # --cleanup deletes the objects, then runs e2e-test.sh --cleanup, which deletes
-# the bucket and the tenant. Run it only after AddRoots has finished: deleting
-# an object sooner removes its blobs before they are added. The tenant's S3
-# key expires 2 hours after the test starts, so clean up within that time.
+# the bucket and the tenant. Run it only once no Piri has a blob held, due or
+# waiting, which the last query shows: deleting an object sooner removes its
+# blobs before they are added. The tenant's S3 key expires 2 hours after the
+# test starts, so clean up within that time.
 #
 # Environment:
 #   HILT_PARTNER_KEY  bearer key for the node's Hilt Tenant API; never printed
@@ -52,7 +51,7 @@ set -euo pipefail
 
 usage="usage: scripts/ci/addroots-load-test.sh <node> [--cleanup]"
 case "${1-}" in
-  -h|--help) sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   "")        echo "$usage" >&2; exit 2 ;;
   -*)        echo "unknown option: $1" >&2; exit 2 ;;
 esac
@@ -98,12 +97,22 @@ use_tenant_key() {
 }
 
 if [ "$MODE" = cleanup ]; then
-  (
-    use_tenant_key
-    aws s3 rm "s3://$BUCKET/$PREFIX/" --recursive --only-show-errors
-  )
-  echo "Deleted the load test's objects from $BUCKET"
-  echo
+  # Only where the end-to-end test recorded the bucket and left a key, so a
+  # cleanup after a failed setup, or a second one after the bucket has gone,
+  # still reaches e2e-test.sh, which deletes whatever is left.
+  if [ -f "$STATE/bucket" ] && [ -f "$STATE/aws-credentials" ]; then
+    (
+      use_tenant_key
+      if err="$(aws s3 rm "s3://$BUCKET/$PREFIX/" --recursive --only-show-errors 2>&1)"; then
+        echo "Deleted the load test's objects from $BUCKET"
+      elif grep -q NoSuchBucket <<<"$err"; then
+        echo "The bucket $BUCKET does not exist"
+      else
+        die "delete the load test's objects — $(tail -3 <<<"$err" | tr '\n' ' ')"
+      fi
+    )
+    echo
+  fi
   exec scripts/ci/e2e-test.sh "$NODE" --cleanup
 fi
 
@@ -132,8 +141,11 @@ echo
 
 started="$(date -u +%H:%M:%S)"
 start="$(date +%s)"
+# upload_one records a failed upload and returns 0, so xargs fails only when a
+# worker died without recording anything, and the count below is then wrong.
+xargs_status=0
 # shellcheck disable=SC2016  # $1 is for the inner bash
-seq 1 "$OBJECTS" | xargs -P "$PARALLEL" -I{} bash -c 'upload_one "$1"' upload_one {} || true
+seq 1 "$OBJECTS" | xargs -P "$PARALLEL" -I{} bash -c 'upload_one "$1"' upload_one {} || xargs_status=$?
 elapsed=$(($(date +%s) - start))
 [ "$elapsed" -gt 0 ] || elapsed=1
 
@@ -145,11 +157,15 @@ echo "  Uploaded $uploaded objects in $elapsed s, $((uploaded * 60 / elapsed)) a
 echo "  Uploads ran from $started to $(date -u +%H:%M:%S) UTC"
 echo
 echo "AddRoots starts one CommP delay after $started UTC. In Grafana, read:"
-echo "  {service_name=\"$service\"} |= \"added roots\""
-echo "  {service_name=\"$service\"} |= \"failed to add roots\""
-echo "  max by (instance) (piri_pdp_aggregated_blobs_oldest_seconds{node=\"$NODE\"})"
+echo "  The largest transaction on each Piri, which should equal the batch size:"
+echo "    max by (instance) (max_over_time({service_name=\"$service\"} |= \"added roots\" | regexp \`\"count\": (?P<n>[0-9]+)\` | unwrap n [1h]))"
+echo "  Failures, of which there should be none:"
+echo "    {service_name=\"$service\"} |= \"failed to add roots\""
+echo "  Blobs held before CommP, due for it, or waiting to be added on chain:"
+echo "    max by (instance) (piri_pdp_commp_held_blobs{node=\"$NODE\"} + piri_pdp_commp_due_blobs{node=\"$NODE\"} + piri_pdp_aggregated_blobs{node=\"$NODE\"})"
 echo
-echo "When the last query is back at 0, run:"
+echo "When the last query is 0 for every Piri, and not before, run:"
 echo "  scripts/ci/addroots-load-test.sh $NODE --cleanup"
 
+[ "$xargs_status" -eq 0 ] || die "xargs exited $xargs_status: an upload worker died, so the count above is not reliable"
 [ "$failed" -eq 0 ] || die "$failed uploads failed; their numbers are in $FAILED"
