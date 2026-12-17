@@ -66,6 +66,7 @@ recreates a service only when its image, its definition or a file it reads chang
 
 Before it recreates a running server it drains it: the drain stops the daemons, so clients
 disconnect and no new commit is queued, and waits until every queued commit has run. A drain that
-fails stops the deploy and leaves the server as it is, with its daemons stopped until the container
-restarts; the next reconcile pass drains it again and recreates it. Every recreate drops every
+fails has already stopped the daemons, so the deploy restarts the server, which finishes its running
+commits and keeps the queue, and stops there; the next reconcile pass drains it again and
+recreates it. Every recreate drops every
 client's session.

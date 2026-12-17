@@ -20,7 +20,8 @@
 # each recreated only when something it reads changed. A running server is
 # drained before it is recreated: the drain stops the daemons and waits for
 # every queued commit, so no commit worker is killed mid-write. A drain that
-# fails stops the deploy and leaves the running server as it is.
+# fails has already stopped the daemons, so the server is restarted to serve
+# again, and the deploy stops; the next pass drains it again.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -64,6 +65,15 @@ drain_server() {
   docker exec "$SERVER_CONTAINER" /opt/py3/bin/python3 /opt/fork-server/shards.py drain
 }
 
+# After a failed drain the daemons stay down until the container restarts, so
+# the server serves nobody. Restart it: the stop finishes the running commits
+# and keeps the queue for the next start, as the image's README says.
+restart_after_failed_drain() {
+  echo "  restarting $SERVER_CONTAINER, whose daemons the failed drain stopped" >&2
+  docker restart -t "$STOP_SECONDS" "$SERVER_CONTAINER" >/dev/null ||
+    echo "  could not restart $SERVER_CONTAINER; it serves nobody until it restarts" >&2
+}
+
 # Drain the server if it runs, then stop and remove every container of the
 # project, its network and its secrets, and forget its deploy so the deadman
 # metric does not watch a project that is meant to be off. By label, so it
@@ -73,7 +83,10 @@ teardown() {
   ids="$(compat_containers)" || die "could not list the compat project's containers"
   if [ -n "$ids" ]; then
     if container_running "$SERVER_CONTAINER"; then
-      drain_server || die "the drain failed; $SERVER_CONTAINER is left running. Its output above says why."
+      if ! drain_server; then
+        restart_after_failed_drain
+        die "the drain failed, so $SERVER_CONTAINER is restarted and left running. Its output above says why."
+      fi
       docker stop -t "$STOP_SECONDS" "$SERVER_CONTAINER" >/dev/null ||
         die "could not stop $SERVER_CONTAINER"
     fi
@@ -319,8 +332,10 @@ deploy_one() { # deploy_one <service> <changed> <health timeout>
   fi
   if [ "$changed" -eq 1 ]; then
     if [ "$service" = "$SERVER" ] && container_running "$SERVER_CONTAINER"; then
-      drain_server ||
-        die "the drain failed, so $SERVER_CONTAINER is not recreated. Its output above says why."
+      if ! drain_server; then
+        restart_after_failed_drain
+        die "the drain failed, so $SERVER_CONTAINER is restarted, not recreated. Its output above says why."
+      fi
     fi
     compose_compat up -d --force-recreate --no-deps "$service"
   else

@@ -8,7 +8,7 @@
 # deploy (secrets rendered from OpenBao, the private image pulled, both
 # PgBouncers healthy before the server starts, the server pointed at them), a
 # pass with nothing changed, a new server pin (the running server drained before
-# it is recreated), and a drain that fails (the server left as it is and the
+# it is recreated), and a drain that fails (the server restarted, not recreated, and the
 # retry marker kept).
 #
 # deploy-compat.sh runs from a copy in a temporary directory, next to a stub
@@ -165,7 +165,7 @@ case "$1" in
   exec)
     log "drain $2"
     [ "${STUB_DRAIN_FAILS:-0}" != 1 ] || exit 2 ;;
-  stop | rm) log "$*" ;;
+  stop | rm | restart) log "$*" ;;
   network)
     case "$2" in
       inspect) [ "${STUB_RUNNING:-0}" = 1 ] ;;
@@ -238,6 +238,7 @@ deploy "switched off, and the drain fails" "" "${ALL[@]}"
 unset STUB_RUNNING STUB_DRAIN_FAILS
 check "fails" test "$status" -ne 0
 check "leaves the server running" not_called '^stop '
+check "restarts it, so its daemons serve again" called '^restart -t 960 filone-compat-server$'
 check "removes nothing" not_called '^rm '
 
 echo "==> placeholders"
@@ -301,6 +302,7 @@ unset STUB_RUNNING STUB_NEW_PIN STUB_DRAIN_FAILS
 check "fails" test "$status" -ne 0
 check "says why" said "the drain failed"
 check "does not recreate the server" not_called '--force-recreate --no-deps compat-server$'
+check "restarts it, so its daemons serve again" called '^restart -t 960 filone-compat-server$'
 check "keeps the retry" test -e "$STUB_STATE/state/compat-retry"
 
 echo
