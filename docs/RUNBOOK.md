@@ -2964,11 +2964,11 @@ gives up on a batch, and its blobs wait until it is freed.
      understood and fixed, or straight away if the logs showed no error, since the batch may have
      failed on something that has passed.
 4. Each AddRoots transaction adds up to `pdp.aggregation.manager.batch_size` aggregates. The node's
-   apps `compose.yml` sets it with `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE`: 50 on staging and
-   prod. Piri's default is 10. Three transactions run at once and each confirms in about a minute,
-   so a Piri adds about 3 × batch size aggregates a minute, 150 at 50. 98% of prod aggregates hold
-   one blob, so that is also about the number of blobs a minute, and larger aggregates would barely
-   raise it. Count the queued AddRoots tasks in the Piri's database:
+   apps `compose.yml` sets it with `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE`: 200 on staging and
+   50 on prod. Piri's default is 10. Three transactions run at once and each confirms in about a
+   minute, so a Piri adds about 3 × batch size aggregates a minute: 150 at 50, 600 at 200. 98% of
+   prod aggregates hold one blob, so that is also about the number of blobs a minute, and larger
+   aggregates would barely raise it. Count the queued AddRoots tasks in the Piri's database:
 
    ```sh
    docker exec filone-platform-postgres-1 psql -U admin -d "piri_${n:?}" -Atc \

@@ -40,7 +40,7 @@ x-piri-base: &piri-base
     # 2167). Serve reads it and init does not, so a change does not re-run
     # init. It is an env var because `piri init` ignores `[pdp.aggregation]`
     # in piri-base-config.toml.
-    PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 50
+    PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 200
     # How long an accepted blob waits before CommP, down from Piri's default
     # of 1h so test uploads reach AddRoots sooner (Shortcut 2167). Serve reads
     # it and init does not, so a change does not re-run init.
