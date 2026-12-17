@@ -78,6 +78,12 @@ if [ "$1" = inspect ]; then
     exit 1
   fi
 fi
+# The compat project's containers, listed by compose label, are the ids in a
+# file compat-containers.
+if [ "$1" = ps ] && [[ " $* " == *" label=com.docker.compose.project=filone-compat "* ]]; then
+  cat "$STUB_STATE/compat-containers" 2>/dev/null || true
+  exit 0
+fi
 # The import service's containers, listed by compose label, are the ids in a
 # file import-replicas, and those also in a file unhealthy report unhealthy.
 # A file docker-restart-fails makes `docker restart` fail.
