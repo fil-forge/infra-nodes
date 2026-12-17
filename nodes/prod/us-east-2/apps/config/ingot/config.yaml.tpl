@@ -36,6 +36,11 @@ postgres_dsn: "postgres://ingot:${INGOT_POSTGRES_PASSWORD}@postgres:5432/ingot?s
 # two, prod's PUTs waited ~50 s for their commit.
 task_workers:
   bucket: 32
+# At the 5 s default, staging's 150 buckets sealed ~23 catalog segments/s and
+# Ingot shipped ~12 even with 32 workers, so the backlog grew (sc-104). Each
+# bucket's commits wait behind its pending ship, and prod's writes land on
+# few buckets, so fewer, larger segments help them most.
+seal_age: 60s
 upload_service_url: "${SPRUE_URL}"
 upload_service_did: "${SPRUE_DID}"
 upload_receipts_url: "${SPRUE_URL}/receipt"
