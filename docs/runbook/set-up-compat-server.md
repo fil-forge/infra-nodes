@@ -1,0 +1,71 @@
+# Set up the IST-1 compatibility server on the prod/us-east-2 appliance
+
+The compatibility server is the `compat` Compose project in `nodes/prod/us-east-2/compat/`: the
+fork server image, running 32 shards in one container, behind two PgBouncers. Reconcile runs
+`scripts/host/deploy-compat.sh` when the project or `node.env` changes, while its retry marker is
+present, when one of its services should be running and is not, and when the project is switched
+off but containers are left. Its failures are warnings: Piri, Ingot and the import service are
+never touched.
+
+It stays off until `COMPAT_ENABLED=true` in `node.env`, and even then starts nothing while a
+setting is a placeholder. Clearing the flag drains the server, stops it, removes the project's
+containers and network, and forgets its deploy.
+
+No route reaches it from clients yet: the routers and their public addresses come in a later
+change.
+
+## Before switching it on
+
+- **The tunnel and the database VPN are up.** compat-pgbouncer reaches the legacy account database over the
+  WireGuard tunnel, and compat-ledger-pgbouncer reaches the pack ledger in Aurora over
+  [the database VPN](set-up-database-vpn.md).
+- **The legacy account database has the shards' topology rows**: the data center, 32 one-node clusters and nodes,
+  and their `service_workers` rows.
+- **The data volume.** `/mnt/data/fil-one/compat` is a dataset on drives mirrored across two
+  devices: an upload exists only there until it commits. The bind has `create_host_path: false`,
+  so the server does not start until the dataset is mounted.
+- **The lab check.** A commit killed halfway, and an Ingot upload that fails, both still land.
+
+## Settings
+
+In `nodes/prod/us-east-2/node.env`:
+
+| Setting | What it is |
+|---|---|
+| `COMPAT_ENABLED` | `true` to run the project |
+| `COMPAT_DATA_CENTER_NAME` | the shards' data center name in the account database's topology rows; each shard is the cluster `<name>-NN`, and the name is the server's serving lease name |
+| `COMPAT_PACK_S3_BUCKET` | the bucket new packs go to when there is no bucket list |
+
+The recovery public key is the import service's, `IMPORT_SERVICE_RECOVERY_PUBLIC_KEY`: one
+appliance is one site. The server's image is pinned in `compat/versions.env`.
+
+In the node's OpenBao, path `compat`:
+
+| Field | What it is |
+|---|---|
+| `accounts_dsn` | the account database's DSN in keyword form, without a password and without TLS: `host`, `port`, `dbname`, optionally `connect_timeout` |
+| `db_password_storage_server`, `db_password_locker` | the passwords of the account database's roles `pandora_storage_server` and `locker` |
+| `ledger_dsn` | the pack ledger's DSN in keyword form, without a password, with `sslmode=verify-full` |
+| `ledger_password` | the ledger role's password |
+| `s3_access_key_id`, `s3_secret_key` | the server's Ingot credential, with access to the import service's buckets |
+| `registry_username`, `registry_token` | a read-only pull credential for the server's private image |
+
+The site secret and the bucket list are the import service's, `import-service#site_secret` and
+`import-service#buckets`, so the server opens the packs the import service recorded and writes new
+ones across the same buckets.
+
+The database passwords are minted in central's secret store, which has no path into the node's
+OpenBao yet; they are copied in by hand.
+
+## Deploys
+
+`deploy-compat.sh` renders the secrets into `/run/fil-one/secrets/compat/` and `compat.env`, pulls
+the server's image with a registry login that lives on the secrets tmpfs only for the pull, then
+deploys compat-pgbouncer, compat-ledger-pgbouncer and the server, each healthy before the next. It
+recreates a service only when its image, its definition or a file it reads changed.
+
+Before it recreates a running server it drains it: the drain stops the daemons, so clients
+disconnect and no new commit is queued, and waits until every queued commit has run. A drain that
+fails stops the deploy and leaves the server as it is, with its daemons stopped until the container
+restarts; the next reconcile pass drains it again and recreates it. Every recreate drops every
+client's session.

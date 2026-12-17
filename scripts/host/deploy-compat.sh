@@ -1,0 +1,342 @@
+#!/usr/bin/env bash
+# Bring the IST-1 compatibility server to what the checkout says, on a node
+# whose checkout has a compat project. It touches the compat project's
+# containers only: never a Piri, Ingot, the import service or the platform.
+#
+# reconcile.sh runs it when the compat project or node.env changed, while its
+# retry marker is present, when one of its containers should be running and is
+# not, and when the project is switched off but still has containers. A failure
+# logs a warning, exits non-zero and leaves the marker, and the next pass runs
+# it again. Piri and Ingot are not affected either way.
+#
+# With COMPAT_ENABLED anything but true in node.env, it drains and removes the
+# project's containers, forgets its deploy, and exits 0. With a setting
+# compat_placeholders checks still unset, it says which, does the same, and
+# exits 0: there is nothing to retry until a commit fills them.
+#
+# Otherwise, in order: its secrets from OpenBao into the secrets tmpfs; its
+# images, the server's pulled with a registry login that lives only in the
+# secrets tmpfs for the length of the pull; then each PgBouncer and the server,
+# each recreated only when something it reads changed. A running server is
+# drained before it is recreated: the drain stops the daemons and waits for
+# every queued commit, so no commit worker is killed mid-write. A drain that
+# fails stops the deploy and leaves the running server as it is.
+set -euo pipefail
+
+# shellcheck source=lib.sh
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+filone_init
+take_deploy_lock
+
+SERVER=compat-server
+SERVER_CONTAINER=filone-compat-server
+ACCOUNTS_PGBOUNCER=compat-pgbouncer
+LEDGER_PGBOUNCER=compat-ledger-pgbouncer
+# PgBouncer's image user and group, which compose.yml runs both as.
+PGBOUNCER_UID=998
+PGBOUNCER_GID=996
+# The shards' user in the server image, which reads its files on the tmpfs.
+SERVER_UID=10001
+COMPAT_SECRETS="$FILONE_SECRETS_DIR/compat"
+SERVER_SECRETS="$COMPAT_SECRETS/server"
+ACCOUNTS_PGBOUNCER_SECRETS="$COMPAT_SECRETS/pgbouncer"
+LEDGER_PGBOUNCER_SECRETS="$COMPAT_SECRETS/ledger-pgbouncer"
+# The OpenBao paths, under the node's mount. The site secret and the bucket list
+# are the import service's: one appliance is one site.
+BAO_PATH=compat
+IMPORT_BAO_PATH=import-service
+# Longer than the image's COMPAT_STOP_GRACE_SECONDS default, 900, which the
+# shards wait for running commits on a stop. compose.yml's stop_grace_period
+# matches.
+STOP_SECONDS=960
+# The server's health check allows ten minutes to start 32 shards.
+SERVER_HEALTH_SECONDS=900
+
+# reconcile.sh reads this as a reason to run this script on its next pass.
+compat_retry="$FILONE_STATE_DIR/compat-retry"
+
+# Drain the running server: stop its daemons and wait for every queued commit.
+# Fails, naming the reason, when the drain does; the image's README lists its
+# exit statuses.
+drain_server() {
+  echo "  draining $SERVER_CONTAINER: no new sessions, every queued commit finished"
+  docker exec "$SERVER_CONTAINER" /opt/py3/bin/python3 /opt/fork-server/shards.py drain
+}
+
+# Drain the server if it runs, then stop and remove every container of the
+# project, its network and its secrets, and forget its deploy so the deadman
+# metric does not watch a project that is meant to be off. By label, so it
+# works when the project's files are gone from the checkout.
+teardown() {
+  local ids
+  ids="$(compat_containers)" || die "could not list the compat project's containers"
+  if [ -n "$ids" ]; then
+    if container_running "$SERVER_CONTAINER"; then
+      drain_server || die "the drain failed; $SERVER_CONTAINER is left running. Its output above says why."
+      docker stop -t "$STOP_SECONDS" "$SERVER_CONTAINER" >/dev/null ||
+        die "could not stop $SERVER_CONTAINER"
+    fi
+    echo "  removing the compat project's containers"
+    # shellcheck disable=SC2086 # one id per word
+    docker rm -f $ids >/dev/null || die "could not remove the compat project's containers"
+  fi
+  if docker network inspect filone-compat >/dev/null 2>&1; then
+    docker network rm filone-compat >/dev/null || die "could not remove the filone-compat network"
+  fi
+  rm -rf "$COMPAT_SECRETS" "$FILONE_SECRETS_DIR/compat.env"
+  rm -f "$FILONE_STATE_DIR"/compat-*.sha256 "$FILONE_STATE_DIR/deploys/compat" \
+    "$FILONE_REVISIONS_DIR/compat" "$compat_retry"
+}
+
+if ! compat_defined; then
+  teardown
+  exit 0
+fi
+
+echo "=== deploy the compatibility server ($FILONE_NODE) ==="
+
+if ! compat_enabled; then
+  echo "  COMPAT_ENABLED is not true in nodes/$FILONE_NODE/node.env, so the project is off"
+  teardown
+  exit 0
+fi
+
+unset_settings="$(compat_placeholders)"
+if [ -n "$unset_settings" ]; then
+  echo "  not configured, so not started. Still a placeholder:"
+  while read -r name; do echo "    $name"; done <<<"$unset_settings"
+  echo "  docs/runbook/set-up-compat-server.md says where each comes from."
+  teardown
+  exit 0
+fi
+
+# Written first and removed only once every service passes its health wait, so
+# any failure on the way, a die included, leaves it for the next pass.
+touch "$compat_retry"
+docker_config=""
+finish() {
+  local status="$1"
+  [ -z "$docker_config" ] || rm -rf "$docker_config"
+  [ "$status" -eq 0 ] && return 0
+  echo "WARNING: the compatibility server is not deployed and healthy." >&2
+  echo "         Piri and Ingot are not affected; the next reconcile pass retries it." >&2
+}
+trap 'finish $?' EXIT
+
+bao_is_unsealed || die "OpenBao is sealed; run deploy-platform.sh first"
+
+pinned() { [[ "$1" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; }
+for pin in COMPAT_SERVER_IMAGE COMPAT_PGBOUNCER_IMAGE; do
+  pinned "$(compat_pin "$pin")" ||
+    die "$pin in nodes/$FILONE_NODE/compat/versions.env is not pinned as
+       <image>:<tag>@sha256:<digest>."
+done
+COMPAT_SERVER_IMAGE="$(compat_pin COMPAT_SERVER_IMAGE)"
+import_recovery_key_is_hex "$IMPORT_SERVICE_RECOVERY_PUBLIC_KEY" ||
+  die "IMPORT_SERVICE_RECOVERY_PUBLIC_KEY in nodes/$FILONE_NODE/node.env is not hex, two
+       digits a byte."
+
+# --- 1. Render --------------------------------------------------------------
+
+echo "[1/3] Rendering the project's secrets"
+
+# A value written into the single-quoted env file or the password file: one
+# line, no quote. Named in the message, never printed.
+plain_value() { # plain_value <path#field> <value>
+  case "$2" in
+    *"'"* | *$'\n'* | *$'\r'*)
+      die "OpenBao's $FILONE_BAO_MOUNT/$1 holds a quote or a line break, which the
+       server's env file cannot carry. Store it again without one." ;;
+  esac
+}
+
+install -d -m 0711 "$COMPAT_SECRETS"
+install -d -m 0500 -o "$SERVER_UID" -g "$SERVER_UID" "$SERVER_SECRETS"
+install -d -m 0500 -o "$PGBOUNCER_UID" -g "$PGBOUNCER_GID" "$ACCOUNTS_PGBOUNCER_SECRETS"
+install -d -m 0500 -o "$PGBOUNCER_UID" -g "$PGBOUNCER_GID" "$LEDGER_PGBOUNCER_SECRETS"
+
+# Remove a rendered file that is no longer wanted, answering "changed" as
+# write_secret_file does: 0 when there was one to remove.
+remove_if_present() { # remove_if_present <file>
+  [ -e "$1" ] || return 1
+  rm -f "$1" || die "could not remove $1"
+}
+
+# Each read in its own assignment before it is used, so a missing secret ends
+# the run instead of rendering an empty one. Each changed file forgets its
+# service's recorded hash at once, so a run that dies part way through still
+# leaves the service marked changed for the next pass.
+server_rendered=0
+accounts_rendered=0
+ledger_rendered=0
+render_server() { mark server_rendered forget_hash_on_change "compat-$SERVER" "$@"; }
+render_accounts() { mark accounts_rendered forget_hash_on_change "compat-$ACCOUNTS_PGBOUNCER" "$@"; }
+render_ledger() { mark ledger_rendered forget_hash_on_change "compat-$LEDGER_PGBOUNCER" "$@"; }
+
+# The site secret every pack's keys derive from: the import service's, so the
+# server opens the packs the import service recorded.
+site_secret="$(bao_get "$IMPORT_BAO_PATH" site_secret)"
+render_server import_site_secret_file "$FILONE_BAO_MOUNT/$IMPORT_BAO_PATH#site_secret" \
+  "$SERVER_SECRETS/site-secret" "$site_secret"
+unset site_secret
+
+s3_secret_key="$(bao_get "$BAO_PATH" s3_secret_key)"
+render_server write_secret_file "$SERVER_SECRETS/s3-secret-key" "$s3_secret_key"
+unset s3_secret_key
+
+# The import service's bucket list, when it has one, which the server writes new
+# packs across. Without one every new pack goes to COMPAT_PACK_S3_BUCKET.
+if bao_has "$IMPORT_BAO_PATH" "$ESTATE_BUCKETS_BAO_FIELD"; then
+  buckets="$(bao_get "$IMPORT_BAO_PATH" "$ESTATE_BUCKETS_BAO_FIELD")"
+  if ! why="$(bucket_list_valid "$buckets")"; then
+    die "OpenBao's $FILONE_BAO_MOUNT/$IMPORT_BAO_PATH#$ESTATE_BUCKETS_BAO_FIELD is not a list the
+       server would read: $why"
+  fi
+  render_server write_secret_file "$SERVER_SECRETS/buckets" "$buckets
+"
+  COMPAT_BUCKETS_FILE_LINE="COMPAT_PACK_S3_BUCKETS_FILE='/run/compat/buckets'"
+  echo "  $(grep -c . <<<"$buckets") buckets to write packs across"
+  unset buckets
+else
+  render_server remove_if_present "$SERVER_SECRETS/buckets"
+  COMPAT_BUCKETS_FILE_LINE="# No bucket list: every new pack goes to COMPAT_PACK_S3_BUCKET."
+fi
+export COMPAT_BUCKETS_FILE_LINE
+
+# The pack ledger, behind compat-ledger-pgbouncer. Its database line, timeouts
+# and keepalives come from the DSN; the server gets a DSN that names the
+# PgBouncer instead, and the password in a password file, which libpq reads
+# when the DSN carries none.
+ledger_dsn="$(bao_get "$BAO_PATH" ledger_dsn)"
+plain_value "$BAO_PATH#ledger_dsn" "$ledger_dsn"
+if ledger_dsn_has_password "$ledger_dsn"; then
+  die "OpenBao's $FILONE_BAO_MOUNT/$BAO_PATH#ledger_dsn carries a password. Store the DSN
+       without it; the password goes in #ledger_password."
+fi
+import_ledger_fields_export "$FILONE_BAO_MOUNT/$BAO_PATH#ledger_dsn" "$ledger_dsn"
+unset ledger_dsn
+ledger_password="$(bao_get "$BAO_PATH" ledger_password)"
+plain_value "$BAO_PATH#ledger_password" "$ledger_password"
+render_server write_secret_file "$SERVER_SECRETS/pgpass" "$(import_pgpass_line "$ledger_password")
+"
+render_ledger render_template \
+  "$FILONE_NODE_DIR/compat/templates/ledger-pgbouncer.ini.tpl" "$LEDGER_PGBOUNCER_SECRETS/pgbouncer.ini"
+render_ledger write_secret_file "$LEDGER_PGBOUNCER_SECRETS/userlist.txt" \
+  "$(import_pgbouncer_auth_line "$LEDGER_USER" "$ledger_password")"
+unset ledger_password
+COMPAT_LEDGER_DSN="host=$LEDGER_PGBOUNCER port=6432 dbname=$LEDGER_DBNAME user=$LEDGER_USER"
+COMPAT_LEDGER_DSN+=" sslmode=disable connect_timeout=$LEDGER_CONNECT_TIMEOUT"
+COMPAT_LEDGER_DSN+="${LEDGER_APPLICATION_NAME:+ application_name=$LEDGER_APPLICATION_NAME}"
+unset LEDGER_HOST LEDGER_PORT LEDGER_DBNAME LEDGER_USER LEDGER_CONNECT_TIMEOUT \
+  LEDGER_APPLICATION_NAME LEDGER_CONNECT_QUERY LEDGER_TCP_KEEPALIVE LEDGER_TCP_KEEPIDLE \
+  LEDGER_TCP_KEEPINTVL LEDGER_TCP_KEEPCNT
+
+# The legacy account database, behind compat-pgbouncer. The server names its
+# two roles itself and sends their passwords, which PgBouncer checks against
+# its auth file and passes on to the database.
+accounts_dsn="$(bao_get "$BAO_PATH" accounts_dsn)"
+plain_value "$BAO_PATH#accounts_dsn" "$accounts_dsn"
+accounts_fields_export "$FILONE_BAO_MOUNT/$BAO_PATH#accounts_dsn" "$accounts_dsn"
+unset accounts_dsn
+render_accounts render_template \
+  "$FILONE_NODE_DIR/compat/templates/pgbouncer.ini.tpl" "$ACCOUNTS_PGBOUNCER_SECRETS/pgbouncer.ini"
+unset ACCOUNTS_HOST ACCOUNTS_PORT ACCOUNTS_DBNAME ACCOUNTS_CONNECT_TIMEOUT
+COMPAT_DB_PASSWORD_STORAGE_SERVER="$(bao_get "$BAO_PATH" db_password_storage_server)"
+COMPAT_DB_PASSWORD_LOCKER="$(bao_get "$BAO_PATH" db_password_locker)"
+plain_value "$BAO_PATH#db_password_storage_server" "$COMPAT_DB_PASSWORD_STORAGE_SERVER"
+plain_value "$BAO_PATH#db_password_locker" "$COMPAT_DB_PASSWORD_LOCKER"
+render_accounts write_secret_file "$ACCOUNTS_PGBOUNCER_SECRETS/userlist.txt" \
+  "$(import_pgbouncer_auth_line pandora_storage_server "$COMPAT_DB_PASSWORD_STORAGE_SERVER")
+$(import_pgbouncer_auth_line locker "$COMPAT_DB_PASSWORD_LOCKER")"
+
+COMPAT_S3_ACCESS_KEY_ID="$(bao_get "$BAO_PATH" s3_access_key_id)"
+plain_value "$BAO_PATH#s3_access_key_id" "$COMPAT_S3_ACCESS_KEY_ID"
+export COMPAT_LEDGER_DSN COMPAT_DB_PASSWORD_STORAGE_SERVER COMPAT_DB_PASSWORD_LOCKER \
+  COMPAT_S3_ACCESS_KEY_ID
+render_server render_template \
+  "$FILONE_NODE_DIR/compat/templates/compat.env.tpl" "$FILONE_SECRETS_DIR/compat.env"
+unset COMPAT_LEDGER_DSN COMPAT_DB_PASSWORD_STORAGE_SERVER COMPAT_DB_PASSWORD_LOCKER \
+  COMPAT_S3_ACCESS_KEY_ID COMPAT_BUCKETS_FILE_LINE
+
+# Each container reads its files as its own user; compose reads the env file as
+# root.
+chown "$SERVER_UID:$SERVER_UID" "$SERVER_SECRETS"/* ||
+  die "could not give $SERVER_SECRETS to the server's user"
+chown "$PGBOUNCER_UID:$PGBOUNCER_GID" "$ACCOUNTS_PGBOUNCER_SECRETS"/* "$LEDGER_PGBOUNCER_SECRETS"/* ||
+  die "could not give the PgBouncer files to PgBouncer's user"
+
+# --- 2. Pull ----------------------------------------------------------------
+
+# Only when the host lacks the pinned image. The server image is private: the
+# login goes into a Docker config directory on the secrets tmpfs, used for this
+# one pull and removed with it, so no registry credential is left on the disk.
+echo "[2/3] Images"
+if docker image inspect "$COMPAT_SERVER_IMAGE" >/dev/null 2>&1; then
+  echo "  the server's image is present"
+else
+  registry="${COMPAT_SERVER_IMAGE%%/*}"
+  registry_username="$(bao_get "$BAO_PATH" registry_username)"
+  registry_token="$(bao_get "$BAO_PATH" registry_token)"
+  docker_config="$(mktemp -d "$FILONE_SECRETS_DIR/.docker.XXXXXX")" ||
+    die "mktemp failed in $FILONE_SECRETS_DIR"
+  DOCKER_CONFIG="$docker_config" docker login "$registry" \
+    --username "$registry_username" --password-stdin <<<"$registry_token" >/dev/null ||
+    die "could not log in to $registry with $FILONE_BAO_MOUNT/$BAO_PATH#registry_username"
+  unset registry_token
+  DOCKER_CONFIG="$docker_config" docker pull --quiet "$COMPAT_SERVER_IMAGE" >/dev/null ||
+    die "could not pull $COMPAT_SERVER_IMAGE"
+  rm -rf "$docker_config"
+  docker_config=""
+  echo "  the server's image pulled"
+fi
+# PgBouncer's is public.
+compose_compat pull --quiet --policy missing "$ACCOUNTS_PGBOUNCER" "$LEDGER_PGBOUNCER"
+
+# --- 3. Deploy --------------------------------------------------------------
+
+# Same change detection as deploy-import.sh's: --no-recreate alone would never
+# apply a new digest or a re-rendered file to a running container.
+echo "[3/3] The services"
+
+# Deploy one service, recreated when <changed> is 1 or its image or definition
+# differs from what was recorded, and wait for it. A running server is drained
+# first. A service whose image and definition match what was recorded is
+# started if it is not running, and recreated if it went unhealthy.
+deploy_one() { # deploy_one <service> <changed> <health timeout>
+  local service="$1" changed="$2" timeout="$3" hash ids unhealthy
+  mark changed image_differs compose_compat "$service"
+  hash="$(compose_config_hash compose_compat "$service")"
+  mark changed config_changed "compat-$service" "$hash"
+  if [ "$changed" -eq 0 ]; then
+    ids="$(compose_compat ps -aq "$service")" || die "could not list $service's containers"
+    # shellcheck disable=SC2086 # one id per word
+    unhealthy="$(unhealthy_containers $ids)" || die "could not inspect $service's containers"
+    if [ -n "$unhealthy" ]; then
+      echo "  $service: nothing changed, but it is unhealthy; recreating it"
+      changed=1
+    fi
+  fi
+  if [ "$changed" -eq 1 ]; then
+    if [ "$service" = "$SERVER" ] && container_running "$SERVER_CONTAINER"; then
+      drain_server ||
+        die "the drain failed, so $SERVER_CONTAINER is not recreated. Its output above says why."
+    fi
+    compose_compat up -d --force-recreate --no-deps "$service"
+  else
+    echo "  $service: nothing changed"
+    compose_compat up -d --no-recreate --no-deps "$service"
+  fi
+  wait_healthy compose_compat "$timeout" "$service"
+  config_hash_record "compat-$service" "$hash"
+}
+
+# The PgBouncers first and healthy: a shard that starts before its database
+# answers fails its start.
+deploy_one "$ACCOUNTS_PGBOUNCER" "$accounts_rendered" 180
+deploy_one "$LEDGER_PGBOUNCER" "$ledger_rendered" 180
+deploy_one "$SERVER" "$server_rendered" "$SERVER_HEALTH_SECONDS"
+
+rm -f "$compat_retry"
+stamp_deploy_success compat
+echo "=== compatibility server deploy complete ==="

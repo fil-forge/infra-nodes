@@ -639,6 +639,24 @@ stops, as it does for every appliance container. Nothing alerts on an engine tha
 requests, or that a deploy never started or left unhealthy; the two queries above cover those. Add alerts for them
 before the engine runs on a node that serves customers.
 
+### The compatibility server
+
+On prod/us-east-2, the IST-1 compatibility server's three containers ship their logs and cAdvisor
+metrics like the other containers, under `service_name="appliance-prod-us-east-2-compat-server"`,
+`...-compat-pgbouncer` and `...-compat-ledger-pgbouncer`. Each shard's lines carry the prefix
+`so-shard-NN <process>: `. While the project is switched on, infra-central's "Appliance container
+is not running" alert covers all three. A deploy that fails, a drain that fails included, logs a
+warning to the reconcile journal and is retried on the next pass:
+
+```logql
+{node="prod/us-east-2", unit="filone-reconcile.service"} |= "WARNING: the compatibility server"
+```
+
+A successful deploy stamps `deploy_last_success_timestamp{project="compat"}`; switching the project
+off removes the stamp. Nothing yet alerts on a shard that runs and fails its commits, or on the
+data volume filling. [Set up the compatibility server](runbook/set-up-compat-server.md) covers its
+settings and deploys.
+
 ### The import service
 
 On prod/us-east-2, `import-service` ships its container logs and cAdvisor metrics like the other
