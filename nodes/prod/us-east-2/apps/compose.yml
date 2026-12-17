@@ -175,9 +175,12 @@ services:
       start_period: 60s
     # Under the IST-1 load test Ingot ran at 3.3 of the 4 cores it had, sat at
     # its 2 GiB limit, and was OOM-killed twice when the Piri restarted under
-    # it, so it gets 16 cores and 16 GiB of the 128-core, 499 GB host.
+    # it, so it gets 16 GiB of the 128-core, 499 GB host. An import on
+    # 2026-12-16 held it above 80% of 16 cores for nearly 8 hours in 24, and
+    # at 16 at its peak, while 51 or more of the host's cores were idle, so it
+    # gets 32 cores, as the Piri does.
     mem_limit: 16g
-    cpus: 16
+    cpus: 32
     restart: unless-stopped
     networks: [filone]
 
