@@ -72,6 +72,7 @@ filone_init() {
 }
 take_deploy_lock() { :; }
 bao_is_unsealed() { :; }
+is_mount_root() { [ "${STUB_DATA_UNMOUNTED:-0}" != 1 ]; }
 ESTATE_BUCKETS_BAO_FIELD=buckets
 bao_has() { return 1; }
 bao_get() {
@@ -192,7 +193,8 @@ deploy() {
   case_count=$((case_count + 1))
   STUB_STATE="$WORK/case$case_count"
   mkdir -p "$STUB_STATE/node" "$STUB_STATE/secrets/compat/server" "$STUB_STATE/state/revisions" \
-    "$STUB_STATE/state/deploys"
+    "$STUB_STATE/state/deploys" "$STUB_STATE/data"
+  export COMPAT_DATA_DIR="$STUB_STATE/data"
   # What an earlier deploy recorded, so a case can see it forgotten.
   echo rev >"$STUB_STATE/state/revisions/compat"
   echo 1 >"$STUB_STATE/state/deploys/compat"
@@ -275,6 +277,16 @@ check "drains nothing, with no server running" not_called '^drain '
 check "records the server once it is healthy" before '^healthy compat-server$' '^record compat-compat-server$'
 check "stamps the deploy" called '^stamp compat$'
 check "leaves no retry" test ! -e "$STUB_STATE/state/compat-retry"
+check "gives the data directory to the shards' user before starting the server" \
+  before '^chown 10001:10001 .*/data$' ' up .* compat-server$'
+
+export STUB_DATA_UNMOUNTED=1
+deploy "the data directory not mounted" true
+unset STUB_DATA_UNMOUNTED
+check "fails" test "$status" -ne 0
+check "says why" said "is not a mount point"
+check "starts nothing" not_called ' up '
+check "keeps the retry" test -e "$STUB_STATE/state/compat-retry"
 
 echo "==> later deploys"
 

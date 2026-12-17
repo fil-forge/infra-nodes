@@ -23,7 +23,8 @@ change.
   and their `service_workers` rows.
 - **The data volume.** `/mnt/data/fil-one/compat` is a dataset on drives mirrored across two
   devices: an upload exists only there until it commits. The bind has `create_host_path: false`,
-  so the server does not start until the dataset is mounted.
+  so the server does not start until the dataset is mounted. `deploy-compat.sh` stops while it
+  is not a mount point, and gives its root to the shards' user, uid 10001, the first time.
 - **The lab check.** A commit killed halfway, and an Ingot upload that fails, both still land.
 
 ## Settings
