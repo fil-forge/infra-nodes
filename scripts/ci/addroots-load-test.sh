@@ -18,18 +18,24 @@
 #   scripts/ci/addroots-load-test.sh staging/eu-central-3 --cleanup
 #
 # The test runs e2e-test.sh to create a tenant and a bucket, then uploads
-# random objects to the bucket in parallel. Ingot splits each object into one
-# piece per Piri, and at 16 MiB an object's pieces are large enough for Piri to
-# add each on chain as a root of its own, so 600 objects are about 600 roots
-# on every Piri.
+# random objects to the bucket in parallel. Ingot splits each object into
+# pieces across the node's Piris, and each Piri folds the pieces it gets into
+# roots. On staging/eu-central-3 on 2026-12-17, 600 objects of 16 MiB were
+# about 1,300 blobs and 450 roots on each of its six Piris, arriving at about
+# 12 roots a minute from a 10 MiB/s uplink.
 #
 # Piri holds an accepted blob for pdp.aggregation.commp.delay, 10 minutes on
-# staging, so AddRoots starts that long after the uploads do. The script
-# prints the Grafana queries that show the result. The test passed when:
+# staging. It then sends a batch as soon as batch_size roots are queued, and
+# otherwise sends the roots that are queued once every
+# pdp.aggregation.manager.poll_interval, 30 seconds by default. At 12 roots a
+# minute the largest transaction carried 20 roots, so for the test set
+# PIRI_PDP_AGGREGATION_MANAGER_POLL_INTERVAL on the node to longer than the
+# roots take to queue, 30m for a batch of 200, and remove it afterwards.
+#
+# The script prints the Grafana queries that show the result. The test passed
+# when:
 #   - every Piri's largest `added roots` count equals the batch size
 #   - there are no `failed to add roots` lines
-# A faster upload fills batches more often. On 2026-12-15, 600 objects at 2 a
-# second filled batches of 50.
 #
 # --cleanup deletes the objects, then runs e2e-test.sh --cleanup, which deletes
 # the bucket and the tenant. Run it only once no Piri has a blob held, due or
@@ -51,7 +57,7 @@ set -euo pipefail
 
 usage="usage: scripts/ci/addroots-load-test.sh <node> [--cleanup]"
 case "${1-}" in
-  -h|--help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   "")        echo "$usage" >&2; exit 2 ;;
   -*)        echo "unknown option: $1" >&2; exit 2 ;;
 esac
