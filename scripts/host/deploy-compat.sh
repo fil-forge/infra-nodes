@@ -22,6 +22,10 @@
 # every queued commit, so no commit worker is killed mid-write. A drain that
 # fails has already stopped the daemons, so the server is restarted to serve
 # again, and the deploy stops; the next pass drains it again.
+#
+# It runs under reconcile's deploy lock, so a server recreate, its drain, stop
+# and health wait, can keep every other deploy on the node waiting for about
+# 45 minutes; the runbook says so.
 set -euo pipefail
 
 # shellcheck source=lib.sh
