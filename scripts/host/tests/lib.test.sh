@@ -624,6 +624,18 @@ printf '%s\n' "$compose_json" >"$STUB_STATE/compose.json"
 check "reports OpenBao missing and none of Alloy, Caddy and Postgres" \
   test "$(FILONE_HOST_CADDY=true FILONE_NODE_DIR=nodes/test stopped_services platform)" = "openbao missing"
 
+new_case "publish_node_status, on a machine that has deployed nothing"
+(
+  FILONE_NODE=test/zone-1 STAGE=test FILONE_MACHINE=b
+  FILONE_STATE_DIR="$CASE/state-dir" FILONE_REVISIONS_DIR="$CASE/state-dir/revisions"
+  "$REAL_MKDIR" -p "$FILONE_REVISIONS_DIR"
+  piri_containers() { :; }
+  publish_node_status
+)
+check "names the node, the stage and the machine" \
+  test "$(jq -c 'del(.published_at)' "$CASE/state-dir/filone-node-status.json")" \
+  = '{"node":"test/zone-1","stage":"test","machine":"b","projects":{},"images":{"ingot":null}}'
+
 # create_volume_dirs on the control volume, reading the given bind source, in
 # which @CONTROL@ stands for the case's control directory.
 volume_case() { # volume_case <description> <source>
