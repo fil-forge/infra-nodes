@@ -41,6 +41,13 @@ x-piri-base: &piri-base
     # init. It is an env var because `piri init` ignores `[pdp.aggregation]`
     # in piri-base-config.toml.
     PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 200
+    # How often a Piri sends the roots that have not filled a batch, up from
+    # Piri's default of 30s for the load test of the batch size above. A full
+    # batch still goes out at once, so roots queue until there are 200 however
+    # slowly the test uploads. Remove it after the test: until then a blob can
+    # wait 30 minutes to be added on chain, and "Piri is not adding aggregates
+    # on chain" fires for staging. Serve reads it and init does not.
+    PIRI_PDP_AGGREGATION_MANAGER_POLL_INTERVAL: 30m
     # How long an accepted blob waits before CommP, down from Piri's default
     # of 1h so test uploads reach AddRoots sooner (Shortcut 2167). Serve reads
     # it and init does not, so a change does not re-run init.
