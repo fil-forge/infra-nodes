@@ -105,6 +105,10 @@ services:
     environment:
       COMPAT_SHARDS: "0-31"
       COMPAT_DATA_CENTER_NAME: ${COMPAT_DATA_CENTER_NAME}
+      # Each shard's stats server takes a dump lock of its own. Unset, all 32
+      # would queue on the lock the legacy fleet's stats servers share, and
+      # a dump across the WAN would hold up theirs.
+      COMPAT_STATS_DUMP_LOCK_PER_NODE: "1"
       COMPAT_DATABASE_HOST: compat-pgbouncer
       COMPAT_DATABASE_PORT: "6432"
       # The ledger's password, for the DSN compat.env names; the account
