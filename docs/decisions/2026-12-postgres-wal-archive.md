@@ -189,7 +189,7 @@ history file, the background uploads inherit the history file's overwrite check.
 ordinary segments, which the writer key may not read, and fail with a 403.
 
 The lower value also bounds memory, and `wal-push` runs inside Postgres's own cgroup, which is
-capped at 4 GiB on prod and 32 GiB on staging. In the Docker test, one `wal-push` peaked at about
+capped at 32 GiB on prod and on staging. In the Docker test, one `wal-push` peaked at about
 86 MiB with nothing waiting. While it drained a backlog, peak resident memory was 105 MiB at a
 concurrency of 1, 163 MiB at 2, 315 MiB at 4 and 1,001 MiB at 16, WAL-G's default.
 
