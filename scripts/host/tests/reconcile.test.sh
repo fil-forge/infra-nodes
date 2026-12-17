@@ -116,6 +116,18 @@ check "exits zero" succeeded
 check "deploys nothing" no_deploys
 show_output_on_failure "$before"
 
+export CASE_COMPAT=1
+new_case "the compatibility server switched off, containers left"
+unset CASE_COMPAT
+deployed_at_head
+echo compat-server-id >"$STUB_STATE/compat-containers"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "runs the compat deploy, which removes them" deployed deploy-compat.sh
+check "and nothing else" only_deployed deploy-compat.sh
+show_output_on_failure "$before"
+
 new_case "the compatibility server's directory removed, containers left"
 deployed_at_head
 echo compat-server-id >"$STUB_STATE/compat-containers"
