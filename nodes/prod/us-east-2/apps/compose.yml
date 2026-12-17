@@ -170,7 +170,9 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      # Ingot allows itself 60 s to start, and its start recovers every
+      # unshipped catalog segment (staging: 18.8 s for 119k, #370).
+      start_period: 60s
     # Under the IST-1 load test Ingot ran at 3.3 of the 4 cores it had, sat at
     # its 2 GiB limit, and was OOM-killed twice when the Piri restarted under
     # it, so it gets 16 cores and 16 GiB of the 128-core, 499 GB host.

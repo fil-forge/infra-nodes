@@ -2997,7 +2997,7 @@ gives up on a batch, and its blobs wait until it is freed.
 **Act if uploads slowed.** The alert fires when more than 10% of the requests for a connection from
 Piri's PDP Postgres pool had to wait, over 15 minutes, for 30 minutes. The pool holds
 `pool_max_conns` connections, set in `PIRI_DB_POSTGRES_URL` in the node's apps `compose.yml`: 16 on
-every node. On prod/us-east-2 on 2026-12-15, Piri's CPU ran out before its connections did. In
+prod/us-east-2 and 8 on each of staging's six Piris. On prod/us-east-2 on 2026-12-15, Piri's CPU ran out before its connections did. In
 5-minute averages, the share of waits passed 15% where Piri used 11 to 16 of its 16 CPUs, mostly
 over 13.8, and stayed under 2% where it used 7.7 to 12.2. The time each request held a connection
 grew from about 2 ms to about 65 ms as Piri reached its limit, while Postgres stayed under 0.5 of
@@ -3038,8 +3038,9 @@ that, PDP tasks wait for each other and nobody outside Piri notices.
    itself once the burst's PDP work is done.
 3. Raise `pool_max_conns` in `PIRI_DB_POSTGRES_URL`. Every pool on the node shares Postgres's
    `max_connections`, 100 unless the platform's `compose.yml` passes `-c max_connections`. Prod's
-   Ingot sets no `pool_max_conns` in its DSN, so pgx lets its pool grow to one connection per host
-   CPU. Read the connections in use before choosing a size:
+   Ingot caps its pool at 60 with `pool_max_conns` in its DSN (its `config.yaml.tpl`), so a larger
+   Piri pool comes out of the 21 that leaves for deploys and admin sessions. Read the connections in
+   use before choosing a size:
 
    ```sh
    docker exec filone-platform-postgres-1 psql -U admin -d admin -c 'SHOW max_connections' \
