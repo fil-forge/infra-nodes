@@ -3,8 +3,8 @@
 #
 # Every bind below from /mnt sits on a ZFS dataset
 # scripts/host/bootstrap-prod-us-east-2.sh creates under /mnt/data/fil-one,
-# which its test checks. OpenBao and Postgres carry staging's limits; Caddy and
-# Alloy have none.
+# which its test checks. OpenBao carries staging's limits, Postgres has its own
+# below, and Caddy and Alloy have none.
 #
 # Run through scripts/host/deploy-platform.sh, which supplies the env files and
 # renders the secrets these definitions point at.
@@ -76,6 +76,12 @@ services:
     # or a new key needs no restart (config/postgres/wal-push.sh).
     command:
       - postgres
+      # A quarter of mem_limit, as on staging (#379). The 128 MB default is far
+      # below the catalogue's working set (sc-104). On this node the ZFS ARC
+      # caches the same pages as well, so a read that misses shared_buffers
+      # usually comes from RAM rather than the pool.
+      - -c
+      - shared_buffers=8GB
       - -c
       - archive_mode=${POSTGRES_ARCHIVE_MODE:?versions.env sets POSTGRES_ARCHIVE_MODE}
       - -c
@@ -116,7 +122,20 @@ services:
       timeout: 3s
       retries: 10
       start_period: 10s
-    mem_limit: 4g
+    # Parallel queries allocate in /dev/shm. Docker's 64 MB default failed the
+    # Piris' proving query on staging (#377, sc-104).
+    shm_size: 2gb
+    # Twice shared_buffers. The ARC holds the pool's pages outside this
+    # limit, so it covers shared_buffers, /dev/shm and the backends: 8 + 2 GiB
+    # and 100 backends at the 4 MB work_mem default. Staging's 32g also holds
+    # page cache from its ext4 disk (#377). 16 GiB of the host's 499 GiB
+    # counts against the ARC cap; docs/decisions/2026-11-prod-us-east-2.md has
+    # the sum.
+    mem_limit: 16g
+    # A fast shutdown writes a checkpoint of up to 8 GB of shared_buffers.
+    # Past Docker's 10 s default Postgres is killed and runs crash recovery at
+    # its next start.
+    stop_grace_period: 120s
     # Ingot's catalog queries ran Postgres at or above 3.8 of 4 CPUs in 76% of
     # samples during the IST-1 capture (about 12 queries per S3 HEAD), and
     # Ingot's query p99 rose from 8 to 64 ms. 16 matches Ingot's and Piri's
