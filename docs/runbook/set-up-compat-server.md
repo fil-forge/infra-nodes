@@ -69,5 +69,9 @@ Before it recreates a running server it drains it: the drain stops the daemons, 
 disconnect and no new commit is queued, and waits until every queued commit has run. A drain that
 fails has already stopped the daemons, so the deploy restarts the server, which finishes its running
 commits and keeps the queue, and stops there; the next reconcile pass drains it again and
-recreates it. Every recreate drops every
-client's session.
+recreates it. Every recreate drops every client's session.
+
+A server recreate holds the node's deploy lock while it runs: up to 15 minutes for the drain, 16
+for the stop and 15 for the health wait, about 45 at worst. Every other deploy on the node waits
+for it, Piri's and Ingot's included, and gives up after an hour. Merge a new server pin when no
+other deploy is due; a window that limits server recreates to set hours comes in a later change.
