@@ -24,7 +24,18 @@ cors_allowed_origins:
 identity:
   key_file: /keys/ingot.pem
   service_id: ${INGOT_DID}
-postgres_dsn: "postgres://ingot:${INGOT_POSTGRES_PASSWORD}@postgres:5432/ingot?sslmode=disable"
+# Postgres allows 100 connections, 3 of them reserved for superusers, and
+# piri-0 takes up to 16 (its DSN, compose.yml). 60 leaves about 21 for admin
+# sessions. Ingot's migrations run on its own pool, and a deploy stops the old
+# Ingot before starting the new one. Unset, pgx sizes the pool from the host's
+# CPUs, and Ingot took every free connection until PutObject failed with "too
+# many clients".
+postgres_dsn: "postgres://ingot:${INGOT_POSTGRES_PASSWORD}@postgres:5432/ingot?sslmode=disable&pool_max_conns=60"
+# Two workers shipped 1.5 catalog segments/s while 150 buckets sealed ~16/s on
+# staging, and a bucket's commits queue behind its pending ship (sc-104). With
+# two, prod's PUTs waited ~50 s for their commit.
+task_workers:
+  bucket: 32
 upload_service_url: "${SPRUE_URL}"
 upload_service_did: "${SPRUE_DID}"
 upload_receipts_url: "${SPRUE_URL}/receipt"
