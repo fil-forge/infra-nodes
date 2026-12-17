@@ -71,6 +71,12 @@ fails has already stopped the daemons, so the deploy restarts the server, which 
 commits and keeps the queue, and stops there; the next reconcile pass drains it again and
 recreates it. Every recreate drops every client's session.
 
+Switched on, the server serves no account until one is placed on its clusters, but it is not idle
+against the legacy account database: the pools hold connections, and every shard's stats server
+dumps its stats there every 15 minutes. Each takes a dump lock of its own
+(`COMPAT_STATS_DUMP_LOCK_PER_NODE` in `compose.yml`), so none of them waits on, or holds up, the
+legacy fleet's stats servers, which share one lock.
+
 A server recreate holds the node's deploy lock while it runs: up to 15 minutes for the drain, 16
 for the stop and 15 for the health wait, about 45 at worst. Every other deploy on the node waits
 for it, Piri's and Ingot's included, and gives up after an hour. Merge a new server pin when no
