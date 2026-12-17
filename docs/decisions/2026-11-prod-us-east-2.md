@@ -85,16 +85,16 @@ The cap is what the host's RAM leaves after everything else, measured on 2026-11
 
 | Use | GiB | Source |
 |---|---|---|
-| Containers with a memory limit: Ingot 16, Piri 32, Postgres 32, OpenBao 0.5 | 80.5 | their `mem_limit` |
+| Containers with a memory limit: Ingot 16, Piri 32, Postgres 16, OpenBao 0.5 | 64.5 | their `mem_limit` |
 | Containers without one: Caddy, the import service, Alloy | 7 | 3.3 measured, doubled |
 | Kernel memory outside the ARC | 11.5 | measured |
 | Processes outside containers | 0.5 | 0.2 measured |
 | `arc_sys_free`, the memory ZFS keeps free for the rest of the system | 16.3 | measured |
-| Room to grow | 4 | one Piri's limit, 32, less the 28 GiB added to Postgres's limit on 2026-12-16 |
+| Room to grow | 20 | one Piri's limit, 32, less the 12 GiB added to Postgres's limit on 2026-12-16 |
 | The IST-1 server instances planned for this host | 80 | reserved ahead of them |
 | Total | 199.8 | |
 
-499.3 − 199.8 is 299.5 GiB, rounded to 300 GiB. A container limit raised past the 4 GiB of room,
+499.3 − 199.8 is 299.5 GiB, rounded to 300 GiB. A container limit raised past the 20 GiB of room,
 or a new container beyond the server instances, means lowering the cap.
 
 The smaller ARC costs little. Over five minutes on 2026-11-30 it served 389,089 demand reads with
