@@ -2984,7 +2984,9 @@ gives up on a batch, and its blobs wait until it is freed.
 
    In both cases a larger batch size helps: fewer, larger tasks drain the queue faster and keep it
    under 1,000. Raise `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE` in the node's apps `compose.yml`
-   through a PR; Piri accepts 1 to 500. It is an env var because `piri init` ignores
+   through a PR; Piri accepts 1 to 500. Try a value on staging first:
+   `scripts/ci/addroots-load-test.sh` loads its Piris so that batches fill, and says how to read
+   the result. It is an env var because `piri init` ignores
    `[pdp.aggregation]` in the base config. A new batch size applies only to aggregates folded after
    the deploy; queued tasks keep theirs, so the current backlog still drains at the old rate. Post
    the alert, the queued task count and the logs' rate of confirmed transactions in `#filone-eng`.

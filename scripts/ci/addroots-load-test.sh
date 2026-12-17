@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Load a node's Piris with enough new roots to fill AddRoots batches, to check
+# that a transaction of pdp.aggregation.manager.batch_size roots lands on
+# chain. Run it against staging after changing
+# PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE there and before copying the value
+# to prod.
+#
+# Usage:
+#   scripts/ci/addroots-load-test.sh <node>
+#   scripts/ci/addroots-load-test.sh <node> --cleanup
+#
+# Example:
+#   export HILT_PARTNER_KEY="$(AWS_PROFILE=filone-sandbox AWS_REGION=us-east-2 \
+#     aws ssm get-parameter --name /forge-central/staging/hilt/partner-key \
+#     --with-decryption --query Parameter.Value --output text)"
+#   export E2E_RUN_ID=loadtest1
+#   scripts/ci/addroots-load-test.sh staging/eu-central-3
+#   scripts/ci/addroots-load-test.sh staging/eu-central-3 --cleanup
+#
+# The test runs e2e-test.sh to create a tenant and a bucket, then uploads
+# random objects to the bucket in parallel. Ingot splits each object into one
+# piece per Piri, and at 16 MiB an object's pieces are large enough for Piri to
+# add each on chain as a root of its own, so 600 objects are about 600 roots
+# on every Piri.
+#
+# Piri holds an accepted blob for pdp.aggregation.commp.delay, 10 minutes on
+# staging, so AddRoots starts that long after the uploads do. The script
+# prints the Grafana queries that show the result:
+#   - `added roots` lines with "count" equal to the batch size, each followed
+#     by `AddRoots transaction confirmed successfully` for the same transaction
+#   - no `failed to add roots` lines
+#   - piri_pdp_aggregated_blobs_oldest_seconds back at 0 once the Piris are done
+# A faster upload fills batches more often. On 2026-12-15, 600 objects at 2 a
+# second filled batches of 50.
+#
+# --cleanup deletes the objects, then runs e2e-test.sh --cleanup, which deletes
+# the bucket and the tenant. Run it only after AddRoots has finished: deleting
+# an object sooner removes its blobs before they are added. The tenant's S3
+# key expires 2 hours after the test starts, so clean up within that time.
+#
+# Environment:
+#   HILT_PARTNER_KEY  bearer key for the node's Hilt Tenant API; never printed
+#   E2E_RUN_ID        names the tenant and bucket, as for e2e-test.sh
+#   E2E_STATE_DIR     where e2e-test.sh keeps the S3 key; the same for both runs
+#   LOAD_OBJECTS      objects to upload; default 600
+#   LOAD_OBJECT_MIB   size of each object in MiB; default 16
+#   LOAD_PARALLEL     uploads in flight at once; default 32
+#
+# Prerequisites:
+#   - curl, jq and the AWS CLI v2
+set -euo pipefail
+
+usage="usage: scripts/ci/addroots-load-test.sh <node> [--cleanup]"
+case "${1-}" in
+  -h|--help) sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  "")        echo "$usage" >&2; exit 2 ;;
+  -*)        echo "unknown option: $1" >&2; exit 2 ;;
+esac
+
+NODE="$1"
+MODE="${2-test}"
+case "$MODE" in
+  test) ;;
+  --cleanup) MODE=cleanup ;;
+  *) echo "ERROR: unexpected argument: $MODE" >&2; exit 2 ;;
+esac
+
+die() { echo "ERROR: $1" >&2; exit 1; }
+
+[ -n "${E2E_RUN_ID-}" ] || die "set E2E_RUN_ID to name this run's tenant and bucket"
+
+OBJECTS="${LOAD_OBJECTS:-600}"
+OBJECT_MIB="${LOAD_OBJECT_MIB:-16}"
+PARALLEL="${LOAD_PARALLEL:-32}"
+for n in "$OBJECTS" "$OBJECT_MIB" "$PARALLEL"; do
+  [[ "$n" =~ ^[1-9][0-9]*$ ]] || die "LOAD_OBJECTS, LOAD_OBJECT_MIB and LOAD_PARALLEL must be positive numbers"
+done
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+# The names e2e-test.sh derives from the same inputs.
+BUCKET="infra-nodes-e2e-${NODE//\//-}-$E2E_RUN_ID"
+STATE="${E2E_STATE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/filone-e2e-$BUCKET}"
+PREFIX="addroots-load-test"
+
+# use_tenant_key — point the S3 client at the files e2e-test.sh left, and at
+# nothing else: an operator's own AWS profile or region in the environment
+# takes precedence over them, and Ingot then rejects the requests.
+use_tenant_key() {
+  [ -f "$STATE/aws-credentials" ] || die "no S3 key in $STATE; was the test run with this E2E_RUN_ID and E2E_STATE_DIR?"
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE \
+    AWS_DEFAULT_PROFILE AWS_REGION AWS_DEFAULT_REGION AWS_ENDPOINT_URL AWS_ENDPOINT_URL_S3
+  export AWS_CONFIG_FILE="$STATE/aws-config"
+  export AWS_SHARED_CREDENTIALS_FILE="$STATE/aws-credentials"
+  export AWS_EC2_METADATA_DISABLED=true
+  export AWS_PAGER=""
+}
+
+if [ "$MODE" = cleanup ]; then
+  (
+    use_tenant_key
+    aws s3 rm "s3://$BUCKET/$PREFIX/" --recursive --only-show-errors
+  )
+  echo "Deleted the load test's objects from $BUCKET"
+  echo
+  exec scripts/ci/e2e-test.sh "$NODE" --cleanup
+fi
+
+scripts/ci/e2e-test.sh "$NODE"
+echo
+use_tenant_key
+
+SIZE=$((OBJECT_MIB * 1024 * 1024))
+FAILED="$STATE/addroots-load-test.failed"
+: >"$FAILED"
+
+# upload_one <n> — upload one object of random bytes. Each line appended to
+# $FAILED is shorter than PIPE_BUF, so parallel appends do not interleave.
+upload_one() {
+  head -c "$SIZE" /dev/urandom |
+    aws s3 cp - "s3://$BUCKET/$PREFIX/$1.bin" --expected-size "$SIZE" --only-show-errors ||
+    echo "$1" >>"$FAILED"
+}
+export -f upload_one
+export BUCKET PREFIX SIZE FAILED
+
+echo "=== AddRoots load test of the $NODE node ==="
+echo "  Bucket:  $BUCKET"
+echo "  Objects: $OBJECTS of $OBJECT_MIB MiB, $PARALLEL at a time"
+echo
+
+started="$(date -u +%H:%M:%S)"
+start="$(date +%s)"
+# shellcheck disable=SC2016  # $1 is for the inner bash
+seq 1 "$OBJECTS" | xargs -P "$PARALLEL" -I{} bash -c 'upload_one "$1"' upload_one {} || true
+elapsed=$(($(date +%s) - start))
+[ "$elapsed" -gt 0 ] || elapsed=1
+
+failed="$(wc -l <"$FAILED" | tr -d ' ')"
+uploaded=$((OBJECTS - failed))
+service="appliance-${NODE//\//-}-piri"
+
+echo "  Uploaded $uploaded objects in $elapsed s, $((uploaded * 60 / elapsed)) a minute; $failed failed"
+echo "  Uploads ran from $started to $(date -u +%H:%M:%S) UTC"
+echo
+echo "AddRoots starts one CommP delay after $started UTC. In Grafana, read:"
+echo "  {service_name=\"$service\"} |= \"added roots\""
+echo "  {service_name=\"$service\"} |= \"failed to add roots\""
+echo "  max by (instance) (piri_pdp_aggregated_blobs_oldest_seconds{node=\"$NODE\"})"
+echo
+echo "When the last query is back at 0, run:"
+echo "  scripts/ci/addroots-load-test.sh $NODE --cleanup"
+
+[ "$failed" -eq 0 ] || die "$failed uploads failed; their numbers are in $FAILED"
