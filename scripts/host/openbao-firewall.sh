@@ -17,6 +17,11 @@
 # (openbao_peers in lib.sh), which are public; a node whose other machines are
 # not on the link yet drops every connection.
 #
+# A machine whose machine.env sets CADDY_ADMITS_PEERS_ONLY=true has the same
+# rule cover its compose Caddy's ports, 80 and 443: staging's machine b, which
+# clients reach only through machine a's host Caddy. Without the setting those
+# ports stay open, as they must be on a machine clients connect to.
+#
 # The table is replaced whole, in one atomic load, and a run whose peers match
 # the loaded table loads nothing. Docker and UFW never flush it.
 #
@@ -46,8 +51,9 @@ main() {
   esac
 }
 
-# The peers' addresses into PEERS, space-separated. Dies when this machine is
-# not on the peer link, or a peer's address is not a plain IPv4 address.
+# The peers' addresses into PEERS, space-separated, and the ports only they may
+# reach into PORTS. Dies when this machine is not on the peer link, or a peer's
+# address is not a plain IPv4 address.
 load_peers() {
   local node_dir letter address
   [ -r "$NODE_CONF" ] || die "$NODE_CONF is missing"
@@ -66,6 +72,15 @@ load_peers() {
       die "OPENBAO_ADDRESS in machines/$letter/machine.env is '$address', not an IPv4 address"
     PEERS="${PEERS:+$PEERS }$address"
   done <<<"$(openbao_peers "$node_dir" "$FILONE_MACHINE")"
+
+  # Ascending, as nft lists a set.
+  PORTS="$FILONE_OPENBAO_CLUSTER_PORT, $FILONE_OPENBAO_API_PORT"
+  CADDY_ADMITS_PEERS_ONLY="$(machine_setting "$node_dir" "$FILONE_MACHINE" CADDY_ADMITS_PEERS_ONLY)"
+  case "${CADDY_ADMITS_PEERS_ONLY:=false}" in
+    true) PORTS="80, 443, $PORTS" ;;
+    false) ;;
+    *) die "CADDY_ADMITS_PEERS_ONLY in machines/$FILONE_MACHINE/machine.env is '$CADDY_ADMITS_PEERS_ONLY'; it must be true or false" ;;
+  esac
 }
 
 nft_ruleset() {
@@ -83,11 +98,11 @@ NFT
   }
 
   # Ahead of Docker's filter chains, so a drop here is final. Only connections
-  # Docker translated to OpenBao's ports, matched in the direction the peer
-  # opened them, so OpenBao's answers are never dropped.
+  # Docker translated to the guarded ports, matched in the direction the peer
+  # opened them, so the answers are never dropped.
   chain forward {
     type filter hook forward priority filter - 10; policy accept;
-    ct direction original ct status dnat tcp dport { $FILONE_OPENBAO_CLUSTER_PORT, $FILONE_OPENBAO_API_PORT } ip saddr != @peers drop
+    ct direction original ct status dnat tcp dport { $PORTS } ip saddr != @peers drop
   }
 }
 NFT
@@ -127,6 +142,7 @@ describe_peers() {
   else
     echo "admitted to OpenBao's peer ports: $PEERS"
   fi
+  [ "$CADDY_ADMITS_PEERS_ONLY" = false ] || echo "Caddy's ports 80 and 443 admit the same addresses"
 }
 
 apply() {
