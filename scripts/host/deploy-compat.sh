@@ -159,9 +159,9 @@ COMPAT_DATA_DIR="${COMPAT_DATA_DIR:-/mnt/data/fil-one/compat}"
        docs/runbook/set-up-compat-server.md says how to create its dataset."
 if [ "$(stat -c %u:%g "$COMPAT_DATA_DIR")" != "$SERVER_UID:$SERVER_UID" ]; then
   echo "  giving $COMPAT_DATA_DIR to the shards' user, uid $SERVER_UID"
-  chown "$SERVER_UID:$SERVER_UID" "$COMPAT_DATA_DIR" &&
-    chmod 0750 "$COMPAT_DATA_DIR" ||
+  chown "$SERVER_UID:$SERVER_UID" "$COMPAT_DATA_DIR" ||
     die "could not give $COMPAT_DATA_DIR to uid $SERVER_UID"
+  chmod 0750 "$COMPAT_DATA_DIR" || die "could not set $COMPAT_DATA_DIR's mode"
 fi
 
 pinned() { [[ "$1" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; }
