@@ -671,8 +671,8 @@ platform_project_args() {
 # Usage: project_definition <platform|apps>
 project_definition() {
   local project="$1" definition profiles=()
-  if [ "$project" = apps ]; then
-    docker compose --project-directory "$FILONE_NODE_DIR/apps" -p filone-apps \
+  if [ "$project" = apps ] || [ "$project" = compat ]; then
+    docker compose --project-directory "$FILONE_NODE_DIR/$project" -p "filone-$project" \
       config --no-interpolate --format json
     return
   fi
@@ -992,6 +992,129 @@ apps_core_services() {
     config --no-interpolate --services)" ||
     die "could not read the services in nodes/$FILONE_NODE/apps/compose.yml"
   grep -vxE 'rag-embed|rag-engine|import-service|import-lb|import-pgbouncer' <<<"$services" || true
+}
+
+# --- The IST-1 compatibility server -----------------------------------------
+
+# The compat project, as deploy-compat.sh runs it: node.env, the machine's
+# machine.env when it has one, and the project's own versions.env. Its secrets
+# reach the server through compat.env, which compose.yml names itself.
+compose_compat() {
+  local machine_env=()
+  [ -z "$FILONE_MACHINE_DIR" ] || machine_env=(--env-file "$FILONE_MACHINE_DIR/machine.env")
+  docker compose \
+    --project-directory "$FILONE_NODE_DIR/compat" \
+    -p filone-compat \
+    --env-file "$FILONE_NODE_DIR/node.env" \
+    ${machine_env[@]+"${machine_env[@]}"} \
+    --env-file "$FILONE_NODE_DIR/compat/versions.env" \
+    "$@"
+}
+
+# Whether the node has a compat project in its checkout.
+compat_defined() {
+  [ -f "$FILONE_NODE_DIR/compat/compose.yml" ]
+}
+
+# Whether node.env switches the compat project on. Anything but the exact word
+# true leaves it off.
+compat_enabled() {
+  [ "${COMPAT_ENABLED:-}" = true ]
+}
+
+# The image the node's compat versions.env pins under <name>, or nothing.
+compat_pin() { # compat_pin <name>
+  sed -n "s/^$1=//p" "$FILONE_NODE_DIR/compat/versions.env" | tail -n 1
+}
+
+# The compat project's settings still empty or PLACEHOLDER, one name per line,
+# or nothing once every one is set: the server's image pin and the node.env
+# values compat/compose.yml interpolates. deploy-compat.sh leaves the project
+# stopped while this prints anything. The recovery key is the import service's,
+# since one appliance is one site.
+compat_placeholders() {
+  local name
+  case "$(compat_pin COMPAT_SERVER_IMAGE)" in "" | PLACEHOLDER) echo COMPAT_SERVER_IMAGE ;; esac
+  for name in COMPAT_DATA_CENTER_NAME COMPAT_PACK_S3_BUCKET IMPORT_SERVICE_RECOVERY_PUBLIC_KEY; do
+    case "${!name:-}" in "" | PLACEHOLDER) echo "$name" ;; esac
+  done
+}
+
+# The ids of every container of the compat project, by compose label, as
+# stopped_services finds containers, so it answers when the project's files are
+# gone from the checkout. Fails when Docker does not answer.
+compat_containers() {
+  docker ps -aq --filter label=com.docker.compose.project=filone-compat
+}
+
+# What PgBouncer needs from the legacy account database's DSN, which OpenBao
+# holds in libpq's keyword form, one NAME=value line each: ACCOUNTS_HOST,
+# ACCOUNTS_PORT (5432 when unnamed), ACCOUNTS_DBNAME and
+# ACCOUNTS_CONNECT_TIMEOUT (10 when unnamed). The database is reached over the
+# tunnel with no TLS, so sslmode may only be absent or disable. Any other
+# keyword, a URI, several hosts or a backslash stop the deploy, with a message
+# naming the keyword and never the DSN.
+accounts_dsn_fields() { # accounts_dsn_fields <dsn>
+  python3 -c '
+import re, sys
+
+dsn = sys.argv[1]
+
+def refuse(message):
+    sys.exit("the legacy account database DSN " + message)
+
+if "://" in dsn:
+    refuse("is a URI; store it in keyword form, host=... port=... dbname=...")
+if "\\" in dsn:
+    refuse("holds a backslash, which libpq reads as an escape; store it without one")
+
+fields, rest = {}, dsn
+while True:
+    rest = rest.lstrip()
+    if not rest:
+        break
+    match = re.match(r"([A-Za-z_]+)\s*=\s*(\S*)", rest)
+    if not match:
+        refuse("is not in keyword form")
+    fields[match.group(1)] = match.group(2)
+    rest = rest[match.end():]
+
+for name in fields:
+    if name not in {"host", "port", "dbname", "sslmode", "connect_timeout"}:
+        refuse("sets %s, which PgBouncer would not carry; take it out or map it in lib.sh" % name)
+if fields.get("sslmode", "disable") != "disable":
+    refuse("sets sslmode to something other than disable; the account database is reached over the tunnel without TLS")
+for name in ("host", "dbname"):
+    if not fields.get(name):
+        refuse("names no %s" % name)
+if "," in fields["host"]:
+    refuse("names several hosts in host; PgBouncer takes one")
+
+def number(name, default, low, high):
+    value = fields.get(name, default)
+    if not re.fullmatch(r"[0-9]+", value) or not low <= int(value) <= high:
+        refuse("sets %s to %r, not a whole number from %d to %d" % (name, value, low, high))
+    return value
+
+print("ACCOUNTS_HOST=" + fields["host"])
+print("ACCOUNTS_PORT=" + number("port", "5432", 1, 65535))
+print("ACCOUNTS_DBNAME=" + fields["dbname"])
+print("ACCOUNTS_CONNECT_TIMEOUT=" + number("connect_timeout", "10", 1, 3600))
+' "$1"
+}
+
+# Export accounts_dsn_fields's ACCOUNTS_* fields of <dsn>, which compat-pgbouncer's template
+# reads, or stop naming <label>, the DSN's OpenBao field.
+accounts_fields_export() { # accounts_fields_export <label> <dsn>
+  local fields line
+  fields="$(accounts_dsn_fields "$2")" ||
+    die "OpenBao's $1 cannot be carried to PgBouncer, as the line above says."
+  while IFS= read -r line; do
+    case "${line%%=*}" in
+      ACCOUNTS_*) export "${line%%=*}=${line#*=}" ;;
+      *) die "accounts_dsn_fields printed '${line%%=*}', which is not a ACCOUNTS_ field" ;;
+    esac
+  done <<<"$fields"
 }
 
 # --- The import service ----------------------------------------------------

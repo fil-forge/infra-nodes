@@ -7,6 +7,8 @@
 #
 # Deliberately narrow. It updates the checkout, works out which of the two
 # compose projects the new commits touch, and calls the ordinary deploy scripts.
+# A node with the IST-1 compatibility server has a third, compat, which
+# deploy-compat.sh runs when it changed or is meant to be off.
 # It creates nothing and prompts for nothing. The one secret it touches is the
 # node's own host token, which it renews and never prints.
 #
@@ -238,6 +240,36 @@ if [ "$runs_apps" -eq 1 ] && [ "$deploy_apps" -eq 0 ] && [ -e "$FILONE_STATE_DIR
   retry_import=1
 fi
 
+# The IST-1 compatibility server, the compat project, on a node whose checkout
+# has one and only where the apps run. deploy-compat.sh never starts, stops or
+# recreates any other project's container, and decides itself whether the
+# project should run: switched on with COMPAT_ENABLED and configured, it deploys
+# it; otherwise it drains and removes whatever is left. So it runs when the
+# project or node.env changed, when its retry marker is present, when one of its
+# services should be running and is not, and when it is off but containers are
+# left.
+deploy_compat=0
+if [ "$runs_apps" -eq 1 ] && compat_defined; then
+  compat_paths="$shared_paths|^nodes/$FILONE_NODE/compat/"
+  if compat_enabled; then
+    if project_is_stale compat "$compat_paths"; then
+      deploy_compat=1
+    elif [ -e "$FILONE_STATE_DIR/compat-retry" ]; then
+      echo "  the compatibility server has a deploy to retry"
+      deploy_compat=1
+    else
+      stopped="$(stopped_services compat)"
+      if [ -n "$stopped" ]; then
+        log_stopped compat "$stopped"
+        deploy_compat=1
+      fi
+    fi
+  elif [ -n "$(compat_containers)" ]; then
+    echo "  the compatibility server is switched off but has containers left"
+    deploy_compat=1
+  fi
+fi
+
 # --- 4. Renew the local OpenBao token ---------------------------------------
 
 # Every pass, including a pass that deploys nothing, because a node can go days
@@ -299,8 +331,16 @@ else
   fi
 fi
 
+# Last, and outside this pass's success, as the import service's retry: a
+# failure is a warning that leaves the marker for the next pass. Piri and Ingot
+# are not involved.
+if [ "$deploy_compat" -eq 1 ]; then
+  echo "==> deploying the compatibility server"
+  "$FILONE_CHECKOUT/scripts/host/deploy-compat.sh" || true
+fi
+
 if [ "$deploy_platform" -eq 0 ] && [ "$deploy_apps" -eq 0 ] && [ "$retry_rag" -eq 0 ] &&
-  [ "$retry_import" -eq 0 ]; then
+  [ "$retry_import" -eq 0 ] && [ "$deploy_compat" -eq 0 ]; then
   echo "  nothing to deploy"
 fi
 

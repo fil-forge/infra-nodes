@@ -1066,6 +1066,26 @@ check "refuses options it cannot turn into one SET" \
 check "refuses a backslash, which libpq reads as an escape" \
   refused_naming 'host=db\.example dbname=ledger user=import sslmode=verify-full' backslash
 
+# The fields compat-pgbouncer needs from the legacy account database's DSN.
+# Made-up hosts and names only.
+new_case "the account database DSN's fields for PgBouncer"
+accounts_fields() { accounts_dsn_fields "$1" 2>"$CASE/stderr"; }
+has_accounts_field() { grep -qxF -- "$2" <<<"$(accounts_fields "$1")"; }
+accounts_refused_naming() { ! accounts_fields "$1" >/dev/null && grep -qF -- "$2" "$CASE/stderr"; }
+check "reads the host" has_accounts_field 'host=db.example dbname=pandora' ACCOUNTS_HOST=db.example
+check "reads the database" has_accounts_field 'host=db.example dbname=pandora' ACCOUNTS_DBNAME=pandora
+check "takes 5432 for a port it does not name" \
+  has_accounts_field 'host=db.example dbname=pandora' ACCOUNTS_PORT=5432
+check "reads a port" has_accounts_field 'host=db.example port=5433 dbname=pandora' ACCOUNTS_PORT=5433
+check "accepts sslmode disable" \
+  has_accounts_field 'host=db.example dbname=pandora sslmode=disable' ACCOUNTS_HOST=db.example
+check "refuses another sslmode, since the tunnel carries no TLS" \
+  accounts_refused_naming 'host=db.example dbname=pandora sslmode=require' sslmode
+check "refuses a password keyword" \
+  accounts_refused_naming 'host=db.example dbname=pandora password=x' password
+check "refuses a URI" accounts_refused_naming 'postgresql://db.example/pandora' 'keyword form'
+check "refuses a DSN without a host" accounts_refused_naming 'dbname=pandora' host
+
 new_case "the ledger DSN's fields, exported for the PgBouncer template"
 check "exports each field" test "$(
   import_ledger_fields_export filone/import-service#ledger_dsn \

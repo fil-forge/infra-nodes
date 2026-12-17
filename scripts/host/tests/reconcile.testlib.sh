@@ -259,13 +259,20 @@ STAGE=test
 REGION_LABEL=test-1
 FILONE_TAKES_BACKUPS=false
 IMPORT_SERVICE_REPLICAS=${CASE_REPLICAS:-}
+COMPAT_ENABLED=${CASE_COMPAT_ENABLED:-}
 ENV
   echo "services: {}" >"$ORIGIN_WORK/nodes/$NODE/apps/compose.yml"
   echo "services: {}" >"$ORIGIN_WORK/nodes/$NODE/platform/compose.yml"
+  # A compat project, the IST-1 compatibility server, when CASE_COMPAT is set.
+  if [ -n "${CASE_COMPAT:-}" ]; then
+    mkdir -p "$ORIGIN_WORK/nodes/$NODE/compat"
+    echo "services: {}" >"$ORIGIN_WORK/nodes/$NODE/compat/compose.yml"
+  fi
   write_deploy_stub deploy-platform.sh
   write_deploy_stub deploy-apps.sh
   write_deploy_stub deploy-rag.sh
   write_deploy_stub deploy-import.sh
+  write_deploy_stub deploy-compat.sh
   write_deploy_stub import-firewall.sh
   write_deploy_stub openbao-firewall.sh
   write_deploy_stub openbao-peer-cert.sh
@@ -345,6 +352,8 @@ deployed_at_head() {
   mkdir -p "$state/revisions"
   git -C "$CHECKOUT" rev-parse HEAD >"$state/revisions/platform"
   git -C "$CHECKOUT" rev-parse HEAD >"$state/revisions/apps"
+  [ ! -d "$CHECKOUT/nodes/$NODE/compat" ] ||
+    git -C "$CHECKOUT" rev-parse HEAD >"$state/revisions/compat"
   touch "$ROOT/run/fil-one/apps-deployed"
 }
 

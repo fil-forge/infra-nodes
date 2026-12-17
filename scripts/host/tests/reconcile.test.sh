@@ -4,7 +4,8 @@
 #   scripts/host/tests/reconcile.test.sh
 #
 # Covers what a pass deploys: the platform and the apps, the Bucket
-# Intelligence and import service retries, the import service's firewall, an
+# Intelligence and import service retries, the import service's firewall, the
+# compatibility server's project, an
 # unhealthy import replica restarted alone, and that a failed apps deploy or an
 # unreachable OpenBao fails the pass. reconcile.postgres-wal.test.sh covers the
 # Postgres WAL report every pass writes, and reconcile.machines.test.sh a node
@@ -69,6 +70,39 @@ run_reconcile
 check "exits zero" succeeded
 check "retried it" deployed deploy-import.sh
 check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+export CASE_COMPAT=1 CASE_COMPAT_ENABLED=true
+new_case "the compatibility server switched on, never deployed"
+unset CASE_COMPAT CASE_COMPAT_ENABLED
+deployed_at_head
+rm "$ROOT/mnt/fil-one/control/state/revisions/compat"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys the compatibility server" deployed deploy-compat.sh
+check "and nothing else" only_deployed deploy-compat.sh
+show_output_on_failure "$before"
+
+current="the compatibility server deployed, its deploy fails on a retry"
+git -C "$CHECKOUT" rev-parse HEAD >"$ROOT/mnt/fil-one/control/state/revisions/compat"
+touch "$ROOT/mnt/fil-one/control/state/compat-retry" "$STUB_STATE/fail-deploy-compat.sh"
+before=$failures
+run_reconcile
+check "exits zero, since Piri and Ingot are not involved" succeeded
+check "retried it" deployed deploy-compat.sh
+check "says so" said "the compatibility server has a deploy to retry"
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+export CASE_COMPAT=1
+new_case "the compatibility server switched off, nothing left"
+unset CASE_COMPAT
+deployed_at_head
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys nothing" no_deploys
 show_output_on_failure "$before"
 
 new_case "deployed, the import service deployed before"
