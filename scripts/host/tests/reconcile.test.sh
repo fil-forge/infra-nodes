@@ -105,6 +105,17 @@ check "exits zero" succeeded
 check "deploys nothing" no_deploys
 show_output_on_failure "$before"
 
+export CASE_COMPAT=1 CASE_COMPAT_ENABLED=true CASE_COMPAT_DC_NAME=PLACEHOLDER
+new_case "the compatibility server switched on, a setting still a placeholder"
+unset CASE_COMPAT CASE_COMPAT_ENABLED CASE_COMPAT_DC_NAME
+deployed_at_head
+rm "$ROOT/mnt/fil-one/control/state/revisions/compat"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys nothing" no_deploys
+show_output_on_failure "$before"
+
 new_case "the compatibility server's directory removed, containers left"
 deployed_at_head
 echo compat-server-id >"$STUB_STATE/compat-containers"
@@ -112,7 +123,7 @@ before=$failures
 run_reconcile
 check "exits zero" succeeded
 check "runs the compat deploy, which removes them" deployed deploy-compat.sh
-check "says so" said "the compatibility server is switched off or removed but has containers left"
+check "says so" said "the compatibility server is switched off, unconfigured or removed but has containers left"
 show_output_on_failure "$before"
 
 new_case "deployed, the import service deployed before"

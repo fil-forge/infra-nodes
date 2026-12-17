@@ -246,12 +246,14 @@ fi
 # project should run: switched on with COMPAT_ENABLED and configured, it deploys
 # it; otherwise it drains and removes whatever is left. So it runs when the
 # project or node.env changed, when its retry marker is present, when one of its
-# services should be running and is not, and when it is off, or its directory
-# is gone from the checkout, but containers are left.
+# services should be running and is not, and when it is off, still has a
+# placeholder, or its directory is gone from the checkout, but containers are
+# left. A project with a placeholder records no revision, so without that last
+# condition it would run every pass until the settings are filled in.
 deploy_compat=0
 if [ "$runs_apps" -eq 1 ]; then
   compat_paths="$shared_paths|^nodes/$FILONE_NODE/compat/"
-  if compat_defined && compat_enabled; then
+  if compat_defined && compat_enabled && [ -z "$(compat_placeholders)" ]; then
     if project_is_stale compat "$compat_paths"; then
       deploy_compat=1
     elif [ -e "$FILONE_STATE_DIR/compat-retry" ]; then
@@ -265,7 +267,7 @@ if [ "$runs_apps" -eq 1 ]; then
       fi
     fi
   elif [ -n "$(compat_containers)" ]; then
-    echo "  the compatibility server is switched off or removed but has containers left"
+    echo "  the compatibility server is switched off, unconfigured or removed but has containers left"
     deploy_compat=1
   fi
 fi

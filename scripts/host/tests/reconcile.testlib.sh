@@ -273,6 +273,13 @@ ENV
   if [ -n "${CASE_COMPAT:-}" ]; then
     mkdir -p "$ORIGIN_WORK/nodes/$NODE/compat"
     echo "services: {}" >"$ORIGIN_WORK/nodes/$NODE/compat/compose.yml"
+    echo "COMPAT_SERVER_IMAGE=registry.example/fork-server:v1@sha256:$(printf '0%.0s' {1..64})" \
+      >"$ORIGIN_WORK/nodes/$NODE/compat/versions.env"
+    cat >>"$ORIGIN_WORK/nodes/$NODE/node.env" <<ENV
+COMPAT_DATA_CENTER_NAME=${CASE_COMPAT_DC_NAME-test-dc}
+COMPAT_PACK_S3_BUCKET=test-bucket
+IMPORT_SERVICE_RECOVERY_PUBLIC_KEY=00
+ENV
   fi
   write_deploy_stub deploy-platform.sh
   write_deploy_stub deploy-apps.sh
