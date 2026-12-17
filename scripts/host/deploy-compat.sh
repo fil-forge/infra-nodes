@@ -139,6 +139,21 @@ trap 'finish $?' EXIT
 
 bao_is_unsealed || die "OpenBao is sealed; run deploy-platform.sh first"
 
+# The server's data directory, compose.yml's bind onto /var/pandora: a dataset
+# of its own, since an upload lives only there until it commits. The image
+# gives /var/pandora to the shards' user, and the bind hides that, so the
+# mount's root is given to that user here; nothing below it is touched.
+COMPAT_DATA_DIR="${COMPAT_DATA_DIR:-/mnt/data/fil-one/compat}"
+{ [ -d "$COMPAT_DATA_DIR" ] && is_mount_root "$COMPAT_DATA_DIR"; } ||
+  die "the server's data directory $COMPAT_DATA_DIR is not a mount point.
+       docs/runbook/set-up-compat-server.md says how to create its dataset."
+if [ "$(stat -c %u:%g "$COMPAT_DATA_DIR")" != "$SERVER_UID:$SERVER_UID" ]; then
+  echo "  giving $COMPAT_DATA_DIR to the shards' user, uid $SERVER_UID"
+  chown "$SERVER_UID:$SERVER_UID" "$COMPAT_DATA_DIR" &&
+    chmod 0750 "$COMPAT_DATA_DIR" ||
+    die "could not give $COMPAT_DATA_DIR to uid $SERVER_UID"
+fi
+
 pinned() { [[ "$1" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; }
 for pin in COMPAT_SERVER_IMAGE COMPAT_PGBOUNCER_IMAGE; do
   pinned "$(compat_pin "$pin")" ||
