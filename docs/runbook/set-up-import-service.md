@@ -355,7 +355,7 @@ rm -rf /run/fil-one/secrets/import-service /run/fil-one/secrets/import-service.e
 
 ## Testing
 
-The service runs on prod/us-east-2 as two replicas. Its scripts have stub tests
+The service runs on prod/us-east-2 as four replicas. Its scripts have stub tests
 (`scripts/host/tests/import-firewall.test.sh`, `deploy-import.test.sh`, `import-ca.test.sh` and
 `report-import-certs.test.sh`, and the import service's cases in `lib.test.sh` and `reconcile.test.sh`).
 CI also checks the load balancer's config with its pinned HAProxy, starts the pinned PgBouncer on a
