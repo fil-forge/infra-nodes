@@ -810,7 +810,11 @@ Certificate issuance and renewal on machine `b`:
 {service_name="appliance-staging-eu-central-3-caddy", filone_machine="b"} | json | logger =~ "tls.*|http.acme_client"
 ```
 
-No alert reads any of these.
+No alert reads any of these, and a target left on `b` after a drill needs none. A standby `b` runs
+no apps, so every site answers 502: the hourly Test nodes run fails its smoke test and posts to
+`filone-alerts`, and infra-central's Caddy 5xx alert fires for each site with traffic. Once `b`
+runs the apps, a target left on `b` breaks nothing and neither fires, so the gauge needs a panel on
+infra-central's `forge-regions` dashboard then.
 
 ### Postgres's WAL rate
 
