@@ -213,13 +213,14 @@ without it. The 2026-11-20 run printed 3071760610099, 80% of the 3839700762624-b
 
 `ingot/blobs` is created with `recordsize=1M`. The other datasets keep the pool's 128K default.
 
-The pool could not take Ingot's writes at 128K. Measured on 2026-12-18:
+At 128K records the pool accepted less than Ingot wrote. Measured on 2026-12-18:
 
 | Measure | Value |
 |---|---|
 | Logical writes the pool accepts | 0.49 to 0.76 GB/s |
 | Write transactions held by the ZFS write throttle | 99.5% |
-| 128K writes one drive sustains | about 0.7 GB/s |
+| 128K writes one drive sustains, afternoon | about 0.7 GB/s |
+| Same, hourly rate from 03:00 to 17:00 UTC | 1.07 falling to 0.69 GB/s |
 | Rate at which Ingot evicts to stay inside its 3.07 TB budget | 0.4 to 2 GB/s |
 | Capture box upload time per GB to Ingot | rising from 58 to 96 s |
 | Import read-back time per GB | 5 to 7 s |
@@ -230,13 +231,16 @@ brought no lasting gain: drive write latency rose from 1.5 ms to 6 ms. It was se
 Encryption costs about 1.4 cores and stays on.
 
 Ingot's cache files average 226 MB, and 97% are 128 MB or larger. At 1M a 226 MB file is 216
-records instead of 1,724, so the drives take fewer, larger writes, and an eviction frees an eighth
+records instead of 1,725, so the drives take fewer, larger writes, and an eviction frees an eighth
 as many blocks. Compression and encryption work per record and are unchanged.
 
-A record size applies only to blocks written after it is set. Files already in the cache keep
+A record size applies only to files created after it is set. Files already in the cache keep
 128K records until Ingot evicts them, so the change takes full effect once about 3.07 TB of new
-cache has been written. If the pool still accepts at most about 0.76 GB/s of logical writes after
-that, the record size was not the limit. To reverse it, run `zfs set recordsize=128K
+cache has been written. The logical rate is the dirty bytes per completed transaction group in
+`/proc/spl/kstat/zfs/data/txgs` over the groups' open time, and the per-drive rate is
+`rate(node_disk_written_bytes_total{device=~"nvme[01]n1"}[1h])` in Grafana. If the pool still
+accepts at most about 0.76 GB/s of logical writes at the same hour of day after that, the record
+size was not the limit. To reverse it, run `zfs set recordsize=128K
 data/fil-one/ingot/blobs` and drop the record size from the datasets table in
 `scripts/host/bootstrap-prod-us-east-2.sh`; the cache turns back over the same way.
 
@@ -247,8 +251,7 @@ encryption and key file, the key unit, the Docker drop-in and the SSH rule. A fa
 itself and stops the run before anything changes.
 
 An existing dataset whose reservation, quota, mount point or, for `ingot/blobs`, record size
-differs from the table above, that is
-unmounted, that has `canmount` set to anything but `on` and so would stay unmounted after a reboot,
+differs from the table above, that is unmounted, that has `canmount` set to anything but `on` and so would stay unmounted after a reboot,
 or that has an encryption root other than the pool, which the key unit would not unlock, is reported
 and left alone. So is a quota or reservation on the pool's root dataset or on a dataset above the
 six: a quota there caps them all together, and a reservation takes space they were promised. So is an existing `/etc/docker/daemon.json` that differs from the log

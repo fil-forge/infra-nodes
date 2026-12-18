@@ -100,7 +100,8 @@ STUB
   # reads 0, which is what `zfs get -p` prints for none, and an unset
   # mountpoint is inherited from the nearest ancestor that sets one. An unset
   # encryptionroot reads data, as for a dataset that inherits the pool's key,
-  # and an unset canmount reads on, its default.
+  # and an unset canmount reads on, its default. An unset recordsize reads
+  # 131072, the 128K the pool's datasets inherit.
   # A file get-fails-<property> makes reading that property fail.
   cat >"$bin/zfs" <<'STUB'
 #!/usr/bin/env bash
@@ -127,7 +128,7 @@ case "$1" in
       done
       echo "$(cat "$root/$(key "$d")/mountpoint")$rest"
     else
-      case "$prop" in quota|reservation) echo 0 ;; encryptionroot) echo data ;; canmount) echo on ;; *) echo - ;; esac
+      case "$prop" in quota|reservation) echo 0 ;; encryptionroot) echo data ;; canmount) echo on ;; recordsize) echo 131072 ;; *) echo - ;; esac
     fi ;;
   create)
     shift

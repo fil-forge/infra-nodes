@@ -578,7 +578,7 @@ done <<<"$datasets"
   fail datasets "$mismatches dataset value(s) differ from this script's and were left alone.
        Change them by hand with 'zfs set' or 'zfs mount', or change this script, then run it again.
        A quota or reservation expected to be 0 is cleared with 'zfs set <property>=none'.
-       A record size applies only to blocks written after 'zfs set recordsize=<size>'.
+       A record size applies only to files created after 'zfs set recordsize=<size>'.
        A dataset with an encryption root of its own must be created again under the pool's key."
 
 # --- 2. Datasets -------------------------------------------------------------
