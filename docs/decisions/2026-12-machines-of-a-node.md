@@ -37,6 +37,10 @@ not change. A machine without Postgres runs no apps: reconcile skips the apps pr
 archive reports and the region-key renewal there, and `deploy-apps.sh` and `provision-apps.sh`
 refuse to run.
 
+`FILONE_HOST_CADDY=true` says the machine's host runs Caddy, as staging's machine `a` does. Any
+other machine runs Caddy in its platform project: staging's compose file gives Caddy a profile
+that only such a machine enables, so machine `b` runs it and machine `a` does not.
+
 A rolling upgrade pins the new image on one machine first, through its `platform-versions.env`,
 then on the other, and then folds the pin back into `versions.env`. Postgres moves by minor
 versions only this way, because streaming replication needs both machines on one major version.

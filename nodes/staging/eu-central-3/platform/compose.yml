@@ -161,13 +161,72 @@ services:
     restart: "no"
     networks: [filone]
 
+  # Only on a machine whose host runs no Caddy: machine b. Machine a's host
+  # Caddy is the node's entry point and serves a's apps itself, from
+  # config/caddy/host-caddy.caddy. Shaped like prod/us-east-2's.
+  caddy:
+    image: ${CADDY_IMAGE}
+    profiles: [caddy]
+    # IPv4 only, as the peer firewall table is: openbao-firewall.sh drops both
+    # ports for every address but the node's other machines. It matches the
+    # port after Docker's translation, so the two sides of each stay the same.
+    ports:
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+    environment:
+      - PIRI_HOSTNAME_SUFFIX=${PIRI_HOSTNAME_SUFFIX}
+      - INGOT_HOSTNAME=${INGOT_HOSTNAME}
+    volumes:
+      - ./config/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Issued certificates and ACME account keys, on the control volume so a
+      # recreated container serves the same certificates.
+      - type: bind
+        source: ${FILONE_CONTROL_DIR}/caddy/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${FILONE_CONTROL_DIR}/caddy/config
+        target: /config
+        bind:
+          create_host_path: false
+      # The machine's status document, served at
+      # /.well-known/filone-node-status.json; the Caddyfile exposes that one
+      # file.
+      - type: bind
+        source: ${FILONE_CONTROL_DIR}/state
+        target: /srv/filone/.well-known
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:2019/config/"]
+      start_interval: 2s
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    # The public hostnames point at machine a. The aliases have this machine's
+    # containers resolve them to this Caddy, so that Ingot, which uploads
+    # blobs to a Piri by its public URL, reaches the Piri beside it.
+    networks:
+      filone:
+        aliases:
+          - piri-0.${PIRI_HOSTNAME_SUFFIX}
+          - piri-1.${PIRI_HOSTNAME_SUFFIX}
+          - piri-2.${PIRI_HOSTNAME_SUFFIX}
+          - piri-3.${PIRI_HOSTNAME_SUFFIX}
+          - piri-4.${PIRI_HOSTNAME_SUFFIX}
+          - piri-5.${PIRI_HOSTNAME_SUFFIX}
+          - ${INGOT_HOSTNAME}
+
   # Only on a machine that ships its own telemetry, whose machine.env sets the
   # six GRAFANA_* values: machine b. Machine a's host runs its own Alloy. The
   # values default to empty, because compose interpolates a service its
   # profile leaves out as well, and warns on every call about a name with no
   # value; node_ships_telemetry refuses a machine that sets only some of them.
-  # Copied from prod/us-east-2's, without the Caddy logs, since no Caddy runs
-  # beside it.
+  # Copied from prod/us-east-2's.
   alloy:
     image: ${ALLOY_IMAGE}
     profiles: [alloy]
