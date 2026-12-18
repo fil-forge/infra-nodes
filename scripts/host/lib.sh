@@ -1035,9 +1035,29 @@ compat_pin() { # compat_pin <name>
 compat_placeholders() {
   local name
   case "$(compat_pin COMPAT_SERVER_IMAGE)" in "" | PLACEHOLDER) echo COMPAT_SERVER_IMAGE ;; esac
-  for name in COMPAT_DATA_CENTER_NAME COMPAT_PACK_S3_BUCKET IMPORT_SERVICE_RECOVERY_PUBLIC_KEY; do
+  for name in COMPAT_DATA_CENTER_NAME COMPAT_PACK_S3_BUCKET COMPAT_SUBNET \
+    IMPORT_SERVICE_RECOVERY_PUBLIC_KEY; do
     case "${!name:-}" in "" | PLACEHOLDER) echo "$name" ;; esac
   done
+}
+
+# The compat network's fixed addresses, derived from COMPAT_SUBNET as
+# import_service_address derives the import service's: the server's, the last
+# usable one, then compat-pgbouncer's, the one below it. Docker's allocator
+# counts up from the bottom, so the other containers never reach them. Fails on
+# anything but an IPv4 network with room for both and a gateway.
+compat_addresses() { # compat_addresses <subnet>
+  python3 -c '
+import ipaddress, sys
+try:
+    network = ipaddress.ip_network(sys.argv[1])
+except ValueError:
+    sys.exit("not a network: %s" % sys.argv[1])
+if network.version != 4 or network.num_addresses < 8:
+    sys.exit("not an IPv4 network with room for the server and PgBouncer: %s" % network)
+print(network.broadcast_address - 1)
+print(network.broadcast_address - 2)
+' "$1"
 }
 
 # The ids of every container of the compat project, by compose label, as

@@ -968,6 +968,13 @@ check "refuses a network with no room" eval '! import_service_address 192.0.2.0/
 check "refuses an IPv6 network" eval '! import_service_address 2001:db8::/64 2>/dev/null'
 check "refuses something that is no network" eval '! import_service_address filone 2>/dev/null'
 
+new_case "the compat network's fixed addresses"
+check "gives the server the last usable address and PgBouncer the one below" \
+  test "$(compat_addresses 10.9.0.0/24 | paste -sd ' ')" = '10.9.0.254 10.9.0.253'
+check "refuses a network too small for both and a gateway" eval '! compat_addresses 192.0.2.0/30 2>/dev/null'
+check "refuses an IPv6 network" eval '! compat_addresses 2001:db8::/64 2>/dev/null'
+check "refuses the placeholder" eval '! compat_addresses PLACEHOLDER 2>/dev/null'
+
 new_case "the ledger's password file line"
 check "matches any host, port, database and user" \
   test "$(import_pgpass_line 'plain')" = '*:*:*:*:plain'

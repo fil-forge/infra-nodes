@@ -175,6 +175,25 @@ import_recovery_key_is_hex "$IMPORT_SERVICE_RECOVERY_PUBLIC_KEY" ||
   die "IMPORT_SERVICE_RECOVERY_PUBLIC_KEY in nodes/$FILONE_NODE/node.env is not hex, two
        digits a byte."
 
+# The server's and compat-pgbouncer's fixed addresses on the compat network,
+# from COMPAT_SUBNET. The routing rows in the legacy account database name the
+# server's, so it must not move when the container is recreated. A network left
+# from another subnet stops the deploy: Compose will not change a network's
+# subnet in place, and recreating it means taking the project down first.
+addresses="$(compat_addresses "$COMPAT_SUBNET")" ||
+  die "COMPAT_SUBNET in nodes/$FILONE_NODE/node.env is $COMPAT_SUBNET, not an IPv4 network
+       with room for the server and PgBouncer."
+COMPAT_SERVER_ADDRESS="$(sed -n 1p <<<"$addresses")"
+COMPAT_PGBOUNCER_ADDRESS="$(sed -n 2p <<<"$addresses")"
+export COMPAT_SUBNET COMPAT_SERVER_ADDRESS COMPAT_PGBOUNCER_ADDRESS
+if current="$(docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' filone-compat 2>/dev/null)" &&
+  [ "$current" != "$COMPAT_SUBNET" ]; then
+  die "the filone-compat network has the subnet $current, and node.env says $COMPAT_SUBNET.
+       Set COMPAT_ENABLED to empty for one pass to remove the project and its network, then
+       set it back."
+fi
+echo "  server $COMPAT_SERVER_ADDRESS, compat-pgbouncer $COMPAT_PGBOUNCER_ADDRESS on $COMPAT_SUBNET"
+
 # --- 1. Render --------------------------------------------------------------
 
 echo "[1/3] Rendering the project's secrets"
