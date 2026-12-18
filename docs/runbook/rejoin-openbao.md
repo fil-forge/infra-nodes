@@ -27,8 +27,22 @@ alone.
   ```
 
 - **A seal token.** The join claims one from central when none is on disk. A machine that was off
-  for more than 72 hours has one on disk that has expired, and OpenBao does not unseal on it:
-  [Recover from an expired unseal token](recover-expired-unseal-token.md) first.
+  for more than 72 hours has one on disk that has expired, and OpenBao does not unseal on it.
+  Replace that token alone. [Recover from an expired unseal token](recover-expired-unseal-token.md)
+  is not for this machine: it starts OpenBao on the old store and brings the apps and reconcile
+  back. Whoever runs infra-central reissues the machine's credential and hands back a wrapping
+  token:
+
+  ```sh
+  make mint-appliance-credentials STAGE=<stage> REGION=<region> MACHINE=<this machine's letter> \
+    MINT_ARGS=--reissue-unseal-token
+  ```
+
+  On the machine, move the expired token aside, so that the join asks for the wrapping token:
+
+  ```sh
+  mv /etc/fil-one/seal-token /etc/fil-one/seal-token.expired-$(date -u +%Y%m%dT%H%M%SZ)
+  ```
 - **The node's root token**, which the join asks for to check that the machine is a non-voter.
 
 ## Rejoin
@@ -88,4 +102,5 @@ store aside again, into a directory of its own.
 - **"does not end in -<letter>".** Commit the lettered id in `machines/<letter>/machine.env`, bring
   the checkout to that commit by hand as above, and run the script again.
 - **"the join failed".** The message says where the old store is, and `join-openbao.sh` says why
-  above it. The old store stays where it is until it is deleted.
+  above it. The old store stays where it is until it is deleted. A join that found a seal token
+  and left OpenBao sealed has an expired one: replace it as above and run the script again.
