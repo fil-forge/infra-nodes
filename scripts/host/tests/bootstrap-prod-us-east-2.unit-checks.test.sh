@@ -51,9 +51,36 @@ printf '%s\n' "{ path=/bin/sh ; argv[]=/bin/sh -c $LOAD_KEY ; ignore_errors=yes 
   >"$STATE/key-execstart"
 expect_check_failure "key unit"
 
-new_case "key file does not unlock the pool"
-touch "$STATE/load-key-fails"
-expect_check_failure "pool key file"
+new_case "key unit loading the state pool's key only"
+write_key_unit '[Unit]
+Description=Load the ZFS encryption key for the data pool
+DefaultDependencies=no
+After=zfs-import.target
+Before=zfs-mount.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c '"'"'zfs get -H -o value keystatus data | grep -qx available || zfs load-key data'"'"'
+
+[Install]
+WantedBy=zfs-mount.service
+'
+ROOT_BEFORE="$(root_tree)"
+expect_check_failure "key unit"
+check "shows the cache pool's missing line" said "+ExecStart=/bin/sh -c 'zfs get -H -o value keystatus blobcache"
+
+new_case "a drop-in leaves out the cache pool's key"
+write_key_execstart "$LOAD_KEY"
+expect_check_failure "key unit"
+check "names the missing command" said "zfs load-key blobcache"
+
+for pool in data blobcache; do
+  new_case "key file does not unlock $pool"
+  touch "$STATE/load-key-fails-$pool"
+  expect_check_failure "pool key file"
+  check "names the pool" said "does not unlock $pool"
+done
 
 new_case "Docker drop-in missing"
 : >"$STATE/docker-dropins"
@@ -63,6 +90,18 @@ new_case "Docker drop-in file gone while systemd still lists it"
 rm "$ROOT/etc/systemd/system/docker.service.d/10-zfs-mounted.conf"
 ROOT_BEFORE="$(root_tree)"
 expect_check_failure "docker drop-in"
+
+new_case "Docker drop-in guarding the state pool only"
+write_docker_dropin '[Unit]
+Wants=zfs-mount.service
+After=zfs-mount.service
+
+[Service]
+ExecStartPre=/bin/sh -c '"'"'zfs list -H -o name data >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data | grep -vqx yes'"'"'
+'
+ROOT_BEFORE="$(root_tree)"
+expect_check_failure "docker drop-in"
+check "shows the guard that also checks the cache" said "+ExecStartPre=/bin/sh -c 'zfs list -H -o name data blobcache/blobs"
 
 new_case "Docker drop-in without the mount guard"
 write_docker_dropin '[Unit]

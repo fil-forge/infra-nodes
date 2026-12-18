@@ -24,8 +24,11 @@ NODE_DIR="$HERE/../../../nodes/prod/us-east-2"
 new_case "the node directory matches the datasets"
 run_bootstrap
 check "succeeds" succeeded
-# Each dataset the run created, as the mount point bootstrap checked it at.
-mounts="$(sed -nE 's#^zfs create .* data/(fil-one/[^ ]+)$#/mnt/data/\1#p' "$STATE/calls")"
+# Each dataset the run created, as the mount point bootstrap checked it at, and
+# the cache dataset, which is created with its pool, at the mount point the
+# run accepted.
+mounts="$(sed -nE 's#^zfs create .* data/(fil-one/[^ ]+)$#/mnt/data/\1#p' "$STATE/calls")
+$(cat "$STATE/zfs/blobcache%blobs/mountpoint")"
 # One line per bind: project, source, target.
 binds="$(for project in platform apps; do
   awk -v project="$project" '
@@ -70,12 +73,15 @@ check "the Piri is bound to a directory on the piri dataset" \
   test "$(mount_of "$(bind_source apps /data/piri)")" = /mnt/data/fil-one/piri
 check "the Piri's directory is below the dataset's mount point" \
   test "$(bind_source apps /data/piri)" != /mnt/data/fil-one/piri
-check "Ingot's data directory is ingot/blobs" \
+check "Ingot's data directory is the cache dataset" \
+  test "$(mount_of "$(bind_source apps /data)")" = /mnt/data/fil-one/ingot/blobs
+check "Ingot's data directory is the cache dataset's mount point" \
   test "$(bind_source apps /data)" = /mnt/data/fil-one/ingot/blobs
 check "Ingot's segments are ingot/segments" \
   test "$(bind_source apps /data/segments)" = /mnt/data/fil-one/ingot/segments
 # Every bind from /mnt, named above or not, lies on a dataset the run created
-# rather than on a parent such as control, which has no quota of its own.
+# or on the cache dataset, rather than on a parent such as control, which has
+# no quota of its own.
 off_dataset=""
 while read -r _ source _; do
   case "$source" in /mnt/*) ;; *) continue ;; esac

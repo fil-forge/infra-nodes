@@ -129,13 +129,14 @@ to 2026-10-26. With the 5% root reserve
 and what was already there, it leaves the root filesystem about half used. The staging host is not
 the forge-perf box, so its own rate may be lower; the budget errs on the large side.
 
-Prod/us-east-2: Ingot's cache has the `ingot/blobs` dataset to itself, and its
-catalog log has `ingot/segments`. Bootstrap sets the blobs quota to 50% of the pool and prints the
-budget, 80% of that quota, which leaves room for bodies in flight and stays under the 10%-free
-alert. On the record's 6.9 TiB pool that is about 2.76 TiB, above the 2.16 TiB ten-minute peak.
-Bootstrap's run on 2026-11-20 printed 3071760610099 (80% of the 3839700762624-byte quota), which
-`node.env` commits. A second host needs its own printed value committed before step 6.
-`provision-apps.sh` and `deploy-apps.sh` refuse anything but a positive byte count.
+Prod/us-east-2: Ingot's cache has the `blobcache` pool to itself, and its catalog log has
+`ingot/segments` on the state pool. Bootstrap prints the budget, 80% of the cache pool's size,
+which leaves room for bodies in flight and keeps at least 17% of the dataset free. infra-central's
+10%-free alert does not cover `/mnt/data/fil-one/ingot/blobs` yet: it matches the cloud nodes'
+`/mnt/fil-one/data` only. On the
+record's 11.97 TiB stripe that is 10527823835955 bytes (9.57 TiB), which `node.env` commits, well
+above the 2.16 TiB ten-minute peak. A second host needs its own printed value committed before
+step 6. `provision-apps.sh` and `deploy-apps.sh` refuse anything but a positive byte count.
 
 Central's prod files name no PDP verifier or FWSS view address, so the node's two come from the
 FWSS contract itself, whose `pdpVerifierAddress()` and `viewContractAddress()` return them.
@@ -912,8 +913,9 @@ namespace. Change them to `job="forge/piri"`, or to `job=~"forge/.+"` for every 
 
 #### The prod/us-east-2 appliance on IST-1
 
-The host arrives with its ZFS pool, key unit and Docker drop-in built as
-[the storage record](decisions/2026-11-prod-us-east-2.md) describes, and with SSH
+The host arrives with its two ZFS pools, the cache dataset, the key unit and the Docker drop-in
+built as [the storage record](decisions/2026-11-prod-us-east-2.md#setting-up-the-pools) describes,
+and with SSH
 admitted only from the jump host. The host has no out-of-band console, so keep a session open
 through every step here.
 
@@ -936,17 +938,22 @@ Bootstrap refuses to run from a checkout anywhere else.
 [The storage record](decisions/2026-11-prod-us-east-2.md#the-checkout) says why the
 checkout is not on the pool.
 
-Bootstrap first checks the pool, its encryption, that the key file unlocks it, the key unit, that
-the Docker drop-in holds exactly what the storage record gives, Compose 2.40 or later, the
+Bootstrap first checks both pools: the state pool a mirror and the cache pool a stripe of
+partitions on the same two drives, their encryption, that the key file unlocks each, and the cache
+dataset. It then checks the key unit, that the Docker drop-in holds exactly what the storage record
+gives, Compose 2.40 or later, the
 UFW rule admitting port 22 from `JUMP_HOST_ADDRESS`, the `filone` network's subnet if it exists,
-`/etc/docker/daemon.json`, `/etc/modprobe.d/zfs.conf`, and any datasets already under
-`data/fil-one`. It stops on the first check that fails, names it, and changes nothing. It never
+`/etc/docker/daemon.json`, `/etc/modprobe.d/zfs.conf`, any datasets already under
+`data/fil-one`, and the cache dataset's properties. It stops on the first check that fails, names
+it, and changes nothing. It never
 changes a firewall rule. The SSH rule counts only when it names no interface and no destination
 address, since a scoped rule may not admit the address SSH arrives on. Existing
 datasets with other quotas, reservations or mount points, that are unmounted, that have `canmount`
 set to anything but `on`, or that have an encryption root other than the pool are all reported
 before it stops, and are left for you to change by hand. So is a quota or reservation on `data`,
-`data/fil-one`, `data/fil-one/control` or `data/fil-one/ingot`, which must set neither.
+`blobcache`, `data/fil-one`, `data/fil-one/control` or `data/fil-one/ingot`, which must set
+neither, and a `data/fil-one/ingot/blobs` dataset, which would put Ingot's cache back on the state
+pool.
 
 SSH depends on the UFW rule admitting port 22 from the jump host's address, the one passed as
 `JUMP_HOST_ADDRESS`. Keep that rule through every firewall change. Before any change to UFW or
@@ -959,7 +966,7 @@ reconcile still deploys merged changes every five minutes and the seal token sti
 On a node that takes backups, the OpenBao snapshot still uploads daily.
 
 It then creates the datasets under `data/fil-one` with their quotas and reservations and checks
-each is mounted where it belongs. It writes `/etc/docker/daemon.json` only when there is none, and
+each, and the cache dataset, is mounted where it belongs. It writes `/etc/docker/daemon.json` only when there is none, and
 restarts Docker for it only when no container runs; an existing file that differs is shown as a
 diff for you to merge. It writes the ZFS ARC cap to `/etc/modprobe.d/zfs.conf` the same way,
 only when there is none, and builds the initramfs again when it holds the `zfs` module. The cap
@@ -972,22 +979,13 @@ commit it in `nodes/prod/us-east-2/node.env` before step 6. The file already hol
 
 `nodes/prod/us-east-2` binds those datasets: Postgres, OpenBao, the state directory, Caddy's
 state and Alloy's write-ahead log to their `control/` datasets (Caddy's to `data/` and `config/`
-on `control/caddy`), Piri to `piri-0/` on `piri`, and Ingot's data directory to `ingot/blobs` with
-`ingot/segments` over its `segments`.
+on `control/caddy`), Piri to `piri-0/` on `piri`, and Ingot's data directory to the cache dataset,
+mounted at `/mnt/data/fil-one/ingot/blobs`, with `ingot/segments` over its `segments`.
 
-Bootstrap creates `ingot/blobs` with 1 MiB records, and stops with a report if an existing one has
-another record size; [the storage
-record](decisions/2026-11-prod-us-east-2.md#ingots-cache-uses-1-mib-records) says why. On a host
-whose `ingot/blobs` predates that, set it by hand as root. Ingot keeps running; files written
-afterwards get the new size, and the older ones go as Ingot evicts them:
-
-```sh
-zfs set recordsize=1M data/fil-one/ingot/blobs
-zfs get recordsize data/fil-one/ingot/blobs   # VALUE 1M, SOURCE local
-```
-
-`stat -c %o <file>` under `/mnt/data/fil-one/ingot/blobs` prints a file's block size: 1048576 for
-a cache file written since the change, 131072 for one written before it.
+The cache dataset has 1 MiB records, and bootstrap stops with a report if it has another record
+size; [the storage record](decisions/2026-11-prod-us-east-2.md#ingots-cache-uses-1-mib-records)
+says why. `stat -c %o <file>` under `/mnt/data/fil-one/ingot/blobs` prints a file's block size,
+1048576.
 
 Caddy publishes 80 and 443 on every host address. The host has one public address, so that is the
 address it serves. If the host gains a second address, publish the two ports on the public one
@@ -1004,7 +1002,7 @@ Reboot before anything holds state, and confirm the key loads, every dataset mou
 starts:
 
 ```sh
-zfs list -o name,quota,reservation,recordsize,mounted -r data
+zfs list -o name,quota,reservation,recordsize,mounted -r data blobcache
 systemctl is-active docker.service
 ```
 
@@ -2414,6 +2412,426 @@ DID as the audience. "Returning the delegation issued earlier" means the retire 
 it will admit a region at all. It does not touch sprue's registration for the old Piri DIDs either,
 which is the same tidying step 2 above describes.
 
+## Rebuilding prod/us-east-2's storage
+
+A one-off that moves prod/us-east-2 from one ZFS mirror of whole drives to the two pools [the
+storage record](decisions/2026-11-prod-us-east-2.md#ingots-cache-has-a-pool-of-its-own) gives: a
+1 TiB partition of each drive mirrored as the state pool `data`, and the rest of each drive
+striped as the cache pool `blobcache`. The state, about 25 GB, is saved to the OS disk and received
+into the new state pool. Ingot's cache, 2.65 TB on 2026-12-18, is not copied, because Piri holds
+every blob in it, so the cache starts empty and Ingot reads from Piri until it refills.
+
+The node takes no uploads from step 3, and from step 5 until step 16 Ingot's S3 endpoint and Piri
+are down. The whole procedure has to fit between two of Piri's challenge windows, about 23 hours;
+step 1 says how to read them. Steps 1 and 2 leave every service running. Steps 3 to 9 can be
+undone by starting everything again, as each says.
+
+**Step 10 is irreversible.** It destroys the old pool and wipes both drives. From then on the node's
+state exists only in the stream step 8 saves, on the OS disk and in the copy step 8 takes off the
+host, and in central's backups (the Postgres WAL archive and base backups, and the OpenBao
+snapshots), until step 13 restores it. Central's backups hold neither Piri's wallet key store nor
+reconcile's state.
+
+The change that commits this layout to the repository, the cache pool's budget in `node.env`, the
+key unit and Docker drop-in in `nodes/prod/us-east-2/host/`, and bootstrap's checks for two pools,
+is merged at the end of step 9. Merged while reconcile runs, it would give Ingot the new pool's
+10.5 TB budget on the old pool's 3.84 TB cache quota; reconcile is off from step 3. Before step 3:
+
+- Have that change approved, with CI green, so that merging it is one click.
+- Hold any open change that promotes images to prod/us-east-2. Step 11 deploys whatever `main`
+  holds, and a new Piri or Ingot should not ship together with the storage rebuild.
+- Tell the team's alerts channel. The merge's own run and the hourly test-nodes run post prod
+  smoke-test failures there while the node is down, and step 2 silences only Grafana's alerts.
+
+Run everything on the appliance as root from `/opt/fil-one/infra-nodes`, unless a step says
+otherwise, and keep a second SSH session open throughout. Run steps 8 to 15 inside tmux
+(`tmux new -s split`, and `tmux attach -t split` after a dropped connection): a dropped SSH session
+would kill a send, a receive or the wipe, and steps 9 to 15 use shell variables the steps before
+them set.
+
+1. **Check the timing, the space and the key.** Nothing here stops or changes a service.
+
+   Piri's proving window:
+
+   ```sh
+   docker exec filone-piri-0 piri client pdp proofset state --config /data/piri/piri-config.toml
+   docker exec filone-piri-0 piri status upgrade-check --config /data/piri/piri-config.toml; echo "exit $?"
+   ```
+
+   The first prints the current epoch, `In Fault State`, `In Challenge Window`, `Has Proven`, and
+   `Next Challenge Epoch` twice, with the time until it. An epoch is 30 seconds. A proving period
+   is 2880 epochs, a day, and its challenge window is its last 60 epochs, half an hour. Start only
+   after the day's proof: `In Fault State` and `In Challenge Window` read false, and both
+   `Next Challenge Epoch` lines are most of a day ahead. Both flags follow from the first
+   `Next Challenge Epoch` line and read false whenever it is most of a day ahead. `In Fault State`
+   also reads true briefly after each window closes, even when the proof landed, until Piri
+   schedules the next period; read again. If it stays true, Piri has not scheduled the next period:
+   do not start, and find out why. Ignore `Has Proven`: Piri reports it true only while the
+   challenge window is open, so it reads false the rest of the day whether or not the proof
+   landed. On 2026-12-18 at 22:30 UTC it read false, with the next challenge 21 hours ahead. Ignore
+   `Next Challenge Window` too, which can read a day ahead while the day's challenge is still to
+   come.
+   `upgrade-check` exits 0, `Safe to upgrade`, whenever the window is not open, however close it
+   is, and the gate in step 6 does the same: it only waits out a window that is already open. On
+   2026-12-18 at 18:39 UTC it exited 0 with `Has Proven` false and the challenge 57 minutes away.
+   Read `proofset state` again before step 3 and before step 6. The node has to be back, with Piri
+   healthy and following the chain head, before the next challenge epoch. In Grafana,
+   `(piri_pdp_proofset_next_challenge_epoch - piri_chain_head_epoch) / 120` is the hours left. A
+   rebuild that runs past the window costs that period's payment for the data set, recorded on
+   chain as one fault, and nothing more: there is no slashing, and Piri schedules the next period
+   once it is back.
+
+   The state's size and the OS disk's free space:
+
+   ```sh
+   zfs list -o name,used,quota,reservation -r data
+   zfs list -Hp -r -o name,usedbydataset,usedbysnapshots data/fil-one |
+     awk '$1 !~ /^data\/fil-one\/ingot\/blobs/ { s += $2 + $3 } END { printf "%.1f GB of state\n", s / 1e9 }'
+   df -h /var/tmp
+   ```
+
+   `used` would count Postgres's reservation, so the sum reads each dataset's own data. On
+   2026-12-18 the state was about 25 GB, nearly all of it Postgres, and the OS disk had 194 GB
+   free. The saved stream and the trial receive in step 9 each take about the state's size, so do
+   not go on unless the OS disk has three times the state free.
+
+   The key file must match the password manager's copy, because it is the only key to the streams
+   step 8 saves. Paste the password manager's copy at the prompt of the second command; the two
+   sums must match:
+
+   ```sh
+   sha256sum < /etc/zfs/keys/data.key
+   read -rs KEY; printf %s "$KEY" | sha256sum; unset KEY
+   ```
+
+   Record the two drives' `/dev/disk/by-id` names, which the later steps read back:
+
+   ```sh
+   install -d -m 0700 /var/tmp/split
+   zpool status -P data | grep -o '/dev/disk/by-id/nvme-[^ ]*' | sed 's/-part[0-9]*$//' |
+     sort -u > /var/tmp/split/drives
+   cat /var/tmp/split/drives   # two lines, nvme-<model>_<serial>
+   ```
+
+2. **Take fresh backups**, so central holds a copy as recent as the one on the OS disk:
+
+   ```sh
+   scripts/host/backup-postgres.sh
+   scripts/host/snapshot-openbao.sh
+   ```
+
+   Silence prod/us-east-2's alerts in Grafana Cloud for the outage: Alloy stops in step 7, so
+   "Appliance has stopped reporting" fires with the rest.
+
+3. **Stop reconcile, the timers and the capture boxes.** Reconcile would start every container this
+   procedure stops, so it goes first, and stays off across a reboot. `filone-seal-token-renew.timer`
+   keeps running: it needs no local OpenBao, and OpenBao unseals after the rebuild only while its
+   seal token is valid.
+
+   ```sh
+   systemctl disable --now filone-reconcile.timer
+   flock /run/fil-one/deploy.lock systemctl stop filone-reconcile.service
+   systemctl stop filone-postgres-backup.timer filone-openbao-snapshot.timer filone-pool-health.timer
+   ```
+
+   Then, on each capture box, stop the runners and wait until none is left running, as the boxes'
+   own runbook says. Accounts that were uploading fail and run again after step 18.
+
+   To undo: `systemctl enable --now filone-reconcile.timer`, start the three timers, and start the
+   runners as step 18 does.
+
+4. **Stop the import service.** It reads every pack back from Ingot before it commits, so it stops
+   after the boxes and before Ingot. A manifest sent again later counts as the same import.
+
+   ```sh
+   for s in import-lb import-service import-pgbouncer; do
+     docker ps -q --filter label=com.docker.compose.project=filone-apps \
+       --filter "label=com.docker.compose.service=$s" | xargs -r docker stop
+   done
+   ```
+
+   To undo: `scripts/host/deploy-import.sh`.
+
+5. **Let Ingot ship its sealed segments, then stop it.** Every catalog block is journaled in Postgres
+   until its segment ships, and the segments are restored from the same moment as Postgres, so this
+   wait is a margin rather than a requirement. Run the query until it prints 0, which takes seconds
+   to minutes once uploads have stopped, then stop Ingot, which seals its open segments as it stops.
+   Its container sets no stop timeout, so give it one; Docker's default is 10 seconds:
+
+   ```sh
+   docker exec filone-platform-postgres-1 psql -U admin -d ingot -Atc \
+     "select count(*) from ingot.segments where retired_at is null and state = 'sealed' and shipped_at is null"
+   docker stop -t 120 filone-ingot
+   ```
+
+   To undo: `scripts/host/deploy-apps.sh`.
+
+6. **Stop Piri at a safe moment.** Read `proofset state` once more, as in step 1: `In Fault State`
+   and `In Challenge Window` false and both `Next Challenge Epoch` lines most of a day ahead. The
+   gate then only waits out a window that is already open:
+
+   ```sh
+   flock /run/fil-one/deploy.lock sh -c 'scripts/host/pdp-gate.sh piri-0 </dev/null && docker stop filone-piri-0'
+   ```
+
+7. **Stop the platform and Docker.** Postgres first, with time to shut down cleanly:
+
+   ```sh
+   docker stop -t 120 filone-platform-postgres-1
+   docker logs --tail 3 filone-platform-postgres-1   # ends with "database system is shut down"
+   docker ps -q | xargs -r docker stop
+   systemctl stop docker.service docker.socket
+   ```
+
+   To undo steps 3 to 7: `systemctl start docker.service`, then `scripts/host/reconcile.sh`, which
+   starts every container that is not running and deploys the import service, then the rest of
+   step 3's undo.
+
+8. **Save the state.** A raw send (`-w`) writes the blocks still encrypted, so Postgres, OpenBao's
+   store and Piri's wallet key store never reach the OS disk in plaintext, and the stream is the
+   size the state takes on disk. `-X` leaves the cache out. Ingot's token store, `tokens.cbor`,
+   lives beside the cache in `ingot/blobs` and is copied on its own.
+
+   ```sh
+   zfs snapshot -r data/fil-one@split
+   zfs send -w -R -X data/fil-one/ingot/blobs data/fil-one@split > /var/tmp/split/fil-one.zfs
+   cp -a /mnt/data/fil-one/ingot/blobs/tokens.cbor /var/tmp/split/
+   (cd /var/tmp/split && sha256sum fil-one.zfs tokens.cbor > SHA256SUMS)
+   zfs list -Hp -t snapshot -o name,guid -r data/fil-one | grep -v '^data/fil-one/ingot/blobs@' |
+     sed 's|^data/||' > /var/tmp/split/guids.before
+   zpool get all data > /var/tmp/split/zpool-get.before
+   zfs get -r all data/fil-one > /var/tmp/split/zfs-get.before
+   ```
+
+   Copy the stream and its sums off the host, for example to a workstation, and check the sums
+   there. Until step 13 the stream is the only copy of Piri's wallet key store and reconcile's
+   state. It is encrypted, so the copy can sit on any disk:
+
+   ```sh
+   ssh <host> 'sudo cat /var/tmp/split/fil-one.zfs' > fil-one.zfs   # on the workstation
+   ssh <host> 'sudo cat /var/tmp/split/SHA256SUMS' | grep fil-one.zfs | sha256sum -c
+   ```
+
+9. **Rehearse step 13's restore** in a scratch pool in a file on the OS disk, created with the
+   new pools' settings and key and received with step 13's commands. Snapshot GUIDs survive a send
+   and receive, so matching ones mean each snapshot arrived as sent, and the encryption roots show
+   that the received tree took the new pool's key. `cachefile=none` keeps a reboot from importing
+   the scratch pool:
+
+   ```sh
+   COMMON='-o ashift=12 -o autotrim=on -O compression=lz4 -O atime=off -O xattr=sa -O acltype=posixacl
+     -O encryption=aes-256-gcm -O keyformat=hex -O keylocation=file:///etc/zfs/keys/data.key'
+   truncate -s 100G /var/tmp/split/trial.img
+   zpool create $COMMON -o cachefile=none -O mountpoint=none splittrial /var/tmp/split/trial.img
+   zfs recv -u -d -x reservation -x quota splittrial < /var/tmp/split/fil-one.zfs
+   zfs load-key -L file:///etc/zfs/keys/data.key splittrial/fil-one
+   zfs change-key -i splittrial/fil-one
+   zfs list -Hp -t snapshot -o name,guid -r splittrial/fil-one | sed 's|^splittrial/||' |
+     diff /var/tmp/split/guids.before -   # prints nothing
+   zfs get -H -r -t filesystem -o value encryptionroot splittrial/fil-one | sort -u   # splittrial
+   zfs get -H -r -t filesystem -o value keystatus splittrial/fil-one | sort -u        # available
+   zpool destroy splittrial
+   rm /var/tmp/split/trial.img
+   ```
+
+   Stop here if any command fails or prints anything else. To undo steps 8 and 9:
+   `zfs destroy -r data/fil-one@split`, then step 7's undo.
+
+   Once the rehearsal passes, merge the change that commits this layout. Reconcile is off, so
+   nothing deploys it until step 16.
+
+10. **Destroy the old pool and wipe the drives. This cannot be undone.** `zpool destroy` only marks
+    the pool's labels destroyed, and `zpool import -D data` could still bring it back, so
+    `labelclear` erases them. `blkdiscard` then deallocates every block, which returns the drives to
+    their fresh write speed.
+
+    ```sh
+    D1=$(sed -n 1p /var/tmp/split/drives); D2=$(sed -n 2p /var/tmp/split/drives)
+    zpool destroy data
+    for d in "$D1" "$D2"; do
+      zpool labelclear -f "$d-part1"
+      wipefs -a "$d"
+      sgdisk --zap-all "$d"
+      blkdiscard -f "$d"
+    done
+    ```
+
+    `zpool destroy` refuses while anything holds a file on the pool; `fuser -vm /mnt/data` names
+    it.
+
+11. **Update the checkout, and install the key unit and the Docker drop-in** that load and guard
+    both pools, from the change merged in step 9:
+
+    ```sh
+    git -C /opt/fil-one/infra-nodes fetch origin
+    git -C /opt/fil-one/infra-nodes reset --hard origin/main
+    install -m 0644 nodes/prod/us-east-2/host/zfs-load-key-data.service /etc/systemd/system/
+    install -m 0644 nodes/prod/us-east-2/host/10-zfs-mounted.conf /etc/systemd/system/docker.service.d/
+    systemctl daemon-reload
+    ```
+
+    Bootstrap compares both installed files byte for byte with the checkout's.
+
+12. **Partition both drives**: partition 1, 1 TiB, for the state pool, and partition 2, the rest,
+    for the cache pool:
+
+    ```sh
+    D1=$(sed -n 1p /var/tmp/split/drives); D2=$(sed -n 2p /var/tmp/split/drives)
+    for d in "$D1" "$D2"; do
+      sgdisk -a 2048 \
+        -n 1:2048:+1T -t 1:BF01 -c 1:filone-state \
+        -n 2:0:0        -t 2:BF01 -c 2:filone-cache "$d"
+    done
+    partprobe "$D1" "$D2"; udevadm settle
+    sgdisk -p "$D1"; sgdisk -p "$D2"   # 1: sectors 2048-268437503; 2: 268437504-1875366480
+    ls -l "$D1-part1" "$D1-part2" "$D2-part1" "$D2-part2"
+    ```
+
+13. **Create the state pool and restore the state into it.** The receive leaves out the old quotas
+    and reservations: Postgres's 1.54 TB reservation would not fit. A raw-received tree is its own
+    encryption root, locked, and its key is the same file, because the old pool used it too;
+    `change-key -i` then makes it inherit the new pool's key, which bootstrap requires.
+
+    ```sh
+    COMMON='-o ashift=12 -o autotrim=on -O compression=lz4 -O atime=off -O xattr=sa -O acltype=posixacl
+      -O encryption=aes-256-gcm -O keyformat=hex -O keylocation=file:///etc/zfs/keys/data.key'
+    zpool create $COMMON -O mountpoint=/mnt/data data mirror "$D1-part1" "$D2-part1"
+    zfs recv -u -d -x reservation -x quota data < /var/tmp/split/fil-one.zfs
+    zfs load-key -L file:///etc/zfs/keys/data.key data/fil-one
+    zfs change-key -i data/fil-one
+    zfs mount -a
+    zfs list -Hp -t snapshot -o name,guid -r data/fil-one | sed 's|^data/||' |
+      diff /var/tmp/split/guids.before -   # prints nothing
+    zfs get -r -t filesystem -o name,property,value encryptionroot,keystatus,mounted data
+    ```
+
+    Every encryption root is `data`, every key `available`, and every dataset mounted. Then set the
+    sizes the storage record gives, which bootstrap checks and never sets on a dataset that exists:
+
+    ```sh
+    size=$(zpool get -Hp -o value size data)
+    zfs set reservation=$((size * 50 / 100 / 1048576 * 1048576)) data/fil-one/control/postgres
+    zfs set reservation=10G data/fil-one/control/openbao
+    zfs set quota=50G data/fil-one/control/state data/fil-one/piri data/fil-one/ingot/segments
+    ```
+
+    `control/caddy` and `control/alloy` were directories on `control` rather than datasets of their
+    own. Move them aside, so that bootstrap creates the datasets in step 15 and their contents go
+    back afterwards:
+
+    ```sh
+    for d in caddy alloy; do
+      zfs list -H "data/fil-one/control/$d" >/dev/null 2>&1 ||
+        mv "/mnt/data/fil-one/control/$d" "/mnt/data/fil-one/control/$d.restore"
+    done
+    ```
+
+    If anything here fails, destroy the new pool with `zpool destroy data` and repeat this step; the
+    stream on the OS disk is unchanged.
+
+14. **Create the cache pool and its dataset**, and put Ingot's token store back:
+
+    ```sh
+    zpool create $COMMON -o failmode=continue -O mountpoint=none blobcache "$D1-part2" "$D2-part2"
+    zfs create -o recordsize=1M -o mountpoint=/mnt/data/fil-one/ingot/blobs blobcache/blobs
+    cp -a /var/tmp/split/tokens.cbor /mnt/data/fil-one/ingot/blobs/
+    zpool get -Hp -o value size blobcache   # 13159779794944
+    ```
+
+    Then check that both keys load the way they will at boot. Exporting and importing the pools
+    leaves them locked and unmounted, as after a reboot:
+
+    ```sh
+    zpool export blobcache
+    zpool export data
+    zpool import data
+    zpool import blobcache
+    systemctl restart zfs-load-key-data.service zfs-mount.service
+    zfs get -r -t filesystem -o name,property,value keystatus,mounted data blobcache
+    ```
+
+    Every key is `available`, and every dataset but `blobcache` itself is mounted.
+
+    `node.env`'s budget is 80% of that size. If the pool reports another size, commit 80% of it as
+    `INGOT_LOCAL_BLOB_MAX_BYTES` before step 16.
+
+15. **Start Docker and run bootstrap**, which checks both pools, the key unit and the drop-in, and
+    creates `control/caddy` and `control/alloy`. Then put their contents back:
+
+    ```sh
+    systemctl start docker.service
+    JUMP_HOST_ADDRESS=<jump host address> scripts/host/bootstrap-prod-us-east-2.sh a
+    for d in caddy alloy; do
+      [ ! -d "/mnt/data/fil-one/control/$d.restore" ] || {
+        cp -a "/mnt/data/fil-one/control/$d.restore/." "/mnt/data/fil-one/control/$d/" &&
+          rm -rf "/mnt/data/fil-one/control/$d.restore"
+      }
+    done
+    ```
+
+    Docker starts only once the guard finds both pools mounted, so a start that fails here points at
+    the pools: `systemctl status docker.service` shows the guard's exit. Bootstrap prints
+    `INGOT_LOCAL_BLOB_MAX_BYTES`, which must equal `node.env`'s.
+
+16. **Start the services.** A reconcile pass deploys the platform, the apps and the import service,
+    and starts every container that is not running:
+
+    ```sh
+    scripts/host/reconcile.sh
+    ```
+
+    `deploy-apps.sh` refuses to start a Piri whose database or data directory looks new, so a Piri
+    that comes up has its proof set back.
+
+17. **Check the node, then start the timers.**
+
+    ```sh
+    docker ps --format '{{.Names}} {{.Status}}'          # every container up, healthy where it has a check
+    docker exec filone-piri-0 piri client pdp proofset state --config /data/piri/piri-config.toml
+    docker exec filone-platform-postgres-1 psql -U admin -d ingot -Atc \
+      "select count(*) from ingot.segments where retired_at is null and state = 'sealed' and shipped_at is null"
+    zpool status data blobcache
+    zfs list -o name,used,avail,quota,reservation,recordsize,mounted -r data blobcache
+    ```
+
+    Piri names the same proof set and `Next Challenge Epoch` as in step 1, the sealed segments ship
+    down to 0, and both pools are `ONLINE` with no errors. From a workstation,
+    `scripts/ci/smoke-test.sh prod/us-east-2` passes. Then:
+
+    ```sh
+    systemctl enable --now filone-reconcile.timer
+    systemctl start filone-postgres-backup.timer filone-openbao-snapshot.timer filone-pool-health.timer
+    scripts/host/report-pool-health.sh
+    scripts/host/backup-postgres.sh
+    zfs destroy -r data/fil-one@split
+    ```
+
+    End the alert silence.
+
+18. **Start the capture boxes' runners again**, the way their own runbook starts them.
+
+19. **Afterwards.** Reboot once at a quiet moment, outside Piri's challenge window and with the
+    reconcile timer enabled, to confirm that both keys load, both pools mount and Docker starts;
+    [The node rebooted](#the-node-rebooted) says what to expect. Compare the next day's ingest with
+    the rates in the storage record. Keep `/var/tmp/split` for a week, then `rm -rf /var/tmp/split`.
+
+To return to one mirror of whole drives after step 10:
+
+1. Revert the merged change, update the checkout, and install the single-pool key unit and Docker
+   drop-in the reverted storage record gives.
+2. Destroy both new pools and wipe the drives: `zpool destroy blobcache` and `zpool destroy data`,
+   then step 10's loop with a `zpool labelclear -f "$d-part2"` beside the one for `-part1`.
+3. Create one mirror of the whole drives
+   (`zpool create $COMMON -O mountpoint=/mnt/data data mirror "$D1" "$D2"`) and receive the stream
+   as in step 13, with its `load-key` and `change-key -i`.
+4. Set the sizes the reverted bootstrap expects: Postgres's reservation 20% of the pool, rounded
+   down to a MiB as in step 13, OpenBao's reservation 10G, and the 50G quotas on `control/state`
+   and `piri`, and `ingot/segments`'s quota 5% of the pool. Move `control/caddy` and
+   `control/alloy` aside as in step 13.
+5. Start Docker and run the reverted bootstrap, which creates `ingot/blobs` with its old quota.
+   Put back `tokens.cbor` in `/mnt/data/fil-one/ingot/blobs/` and the contents of `caddy` and
+   `alloy` as in step 15, then continue from step 16.
+
 ## When something is wrong
 
 **`provision-platform.sh` cannot exchange the wrapping token.** A wrapping token can be spent once,
@@ -2511,21 +2929,116 @@ Find out why it was set, fix that, then clear it and take a base backup, as the 
 **The Postgres WAL archive and base backups** in [Day-to-day operations](#day-to-day-operations)
 describes.
 
-**The ZFS pool is not online.** On a mirror, `DEGRADED` means one drive has failed or gone missing
-and every dataset is running on the other. Nothing else on the node changes, so this alert is the
-only sign, and a second failure loses the pool. `zpool status -x data` on the host names the drive
-and its state. Have the provider replace it, then run `zpool replace data <old device> <new device>`
-and follow the resilver with `zpool status data`; the alert clears when the pool is `ONLINE` again.
-A pool that is `FAULTED`, `SUSPENDED` or `UNAVAIL` has stopped serving I/O, the node's state is out
-of reach, and its telemetry usually stops too, so "Appliance has stopped reporting" fires with it.
+**A ZFS pool is not online.** On a mirror, `DEGRADED` means one drive has failed or gone missing
+and every dataset is running on the other. `zpool status -x` on the host names the pool, the drive
+and its state. Have the provider replace the drive, then run
+`zpool replace <pool> <old device> <new device>` and follow the resilver with
+`zpool status <pool>`; the alert clears when the pool is `ONLINE` again. A pool holding the node's
+state that is `FAULTED`, `SUSPENDED` or `UNAVAIL` has stopped serving I/O, the state is out of
+reach, and the node's telemetry usually stops too, so "Appliance has stopped reporting" fires with
+it.
 
-**The ZFS pool has data errors.** A scrub or resilver found blocks that neither drive could repair,
-or the pool lists files with permanent errors. `zpool status -v data` lists those files, and the
-dataset each is in says which service owns it (the datasets are in [the IST-1
+On prod/us-east-2 two pools share the two drives: `data`, the mirror of the first partitions, and
+`blobcache`, the stripe of the second ([the storage
+record](decisions/2026-11-prod-us-east-2.md#the-pools)). One failed drive shows as `data`
+`DEGRADED` together with `blobcache` `UNAVAIL` or `SUSPENDED`, and Ingot's uploads and cached
+reads fail; follow
+**A drive of prod/us-east-2 has failed** below rather than `zpool replace` alone.
+
+**A drive of prod/us-east-2 has failed.** The state pool runs on the other drive, Postgres,
+OpenBao and Piri keep running, and Piri keeps proving. The cache pool has failed with the drive and
+Ingot cannot read or write its cache. Nothing in the cache is lost: every file there is a copy of a
+blob Piri holds. A reboot leaves Docker refusing to start, Piri included, until the cache pool
+exists again, so rebuild the cache pool on the surviving drive first, and replace the drive
+afterwards. [The storage record](decisions/2026-11-prod-us-east-2.md#when-a-drive-fails) says why.
+As root, from `/opt/fil-one/infra-nodes`:
+
+1. Stop the capture boxes' runners, as in step 3 of [Rebuilding prod/us-east-2's
+   storage](#rebuilding-produs-east-2s-storage), so nothing uploads until Ingot's budget fits the
+   smaller pool. Stop reconcile, so it starts nothing while you work, and note the surviving
+   drive's `/dev/disk/by-id` name, the one whose partition `zpool status -P data` shows `ONLINE`:
+
+   ```sh
+   systemctl disable --now filone-reconcile.timer
+   flock /run/fil-one/deploy.lock systemctl stop filone-reconcile.service
+   zpool status -P data blobcache
+   S=/dev/disk/by-id/nvme-<surviving drive>
+   ```
+
+2. Stop Ingot with `docker stop filone-ingot`. If it does not return within a minute, its
+   processes are blocked on the suspended pool; reboot with `systemctl reboot`. Reconcile stays
+   off across it. The shutdown can hang unmounting the suspended pool, and the host has no
+   console: if the host is still up after five minutes, run `systemctl reboot --force --force`
+   from the second SSH session, which reboots without unmounting anything. The state pool's last
+   few seconds of writes are lost that way, as in a power cut. After the reboot `blobcache` is not
+   imported and Docker does not start.
+3. Build the cache pool again on the surviving drive's second partition. `labelclear` removes the
+   failed pool's label, which would otherwise make `zpool create` refuse the partition:
+
+   ```sh
+   zpool destroy -f blobcache 2>/dev/null || true   # only if it is still imported
+   zpool labelclear -f "$S-part2"
+   zpool create -o ashift=12 -o autotrim=on -o failmode=continue \
+     -O compression=lz4 -O atime=off -O xattr=sa -O acltype=posixacl \
+     -O encryption=aes-256-gcm -O keyformat=hex -O keylocation=file:///etc/zfs/keys/data.key \
+     -O mountpoint=none blobcache "$S-part2"
+   zfs create -o recordsize=1M -o mountpoint=/mnt/data/fil-one/ingot/blobs blobcache/blobs
+   zpool get -Hp -o value size blobcache
+   ```
+
+4. Fit Ingot to the smaller pool. Either merge a change that sets `INGOT_LOCAL_BLOB_MAX_BYTES` in
+   `nodes/prod/us-east-2/node.env` to 80% of the size the last command printed, or one that sets
+   `cache_writes: false` in `nodes/prod/us-east-2/apps/config/ingot/config.yaml.tpl`, which keeps
+   only bodies in flight on disk and sends every read to Piri. Ingot's token store,
+   `tokens.cbor`, went with the cache; on 2026-12-18 it was 9 bytes, an empty store.
+5. Start Docker and deploy, then start reconcile and, once Ingot is healthy, the capture boxes'
+   runners:
+
+   ```sh
+   systemctl reset-failed docker.service docker.socket
+   systemctl start docker.service
+   scripts/host/reconcile.sh
+   systemctl enable --now filone-reconcile.timer
+   ```
+
+   Bootstrap refuses a cache pool of one partition, so do not run it until the drive is replaced.
+6. Once the provider has replaced the drive, copy the surviving drive's partition table to the new
+   one, replace the state pool's failed member, and add the new second partition to the cache
+   pool. `zpool status data` shows the failed member's name, or a number in its place.
+
+   The drives use 4096-byte sectors, and a partition table counts sectors, so a new drive
+   formatted with 512-byte sectors would get partitions an eighth of the size. Check it first,
+   and if `nvme id-ns -H` does not mark the 4096-byte format `(in use)`, format the new drive to
+   it, which erases it:
+
+   ```sh
+   N=/dev/disk/by-id/nvme-<new drive>
+   nvme id-ns -H "$N" | grep 'LBA Format'   # the "Data Size: 4096 bytes" line is "(in use)"
+   nvme format "$N" --lbaf=<number of the 4096-byte format>   # only if it is not
+   sgdisk -R "$N" "$S"   # writes $S's table onto $N
+   sgdisk -G "$N"        # new GUIDs for the copy
+   udevadm settle
+   zpool replace data <failed member> "$N-part1"
+   zpool status data     # wait until the resilver has finished
+   zpool add -o ashift=12 blobcache "$N-part2"
+   ```
+
+7. Revert the change from step 4, let reconcile deploy it, and run bootstrap, which now passes its
+   pool checks:
+
+   ```sh
+   JUMP_HOST_ADDRESS=<jump host address> scripts/host/bootstrap-prod-us-east-2.sh a
+   ```
+
+**A ZFS pool has data errors.** A scrub or resilver found blocks that no copy could repair, or the
+pool lists files with permanent errors. `zpool status -v` lists those files, and the dataset each
+is in says which service owns it (the datasets are in [the IST-1
 section](#the-produs-east-2-appliance-on-ist-1)). Restore or rebuild them from that service's own
-recovery path, then `zpool clear data` and `zpool scrub data` to confirm. Checksum errors on one
-drive with no data errors were repaired from the other copy; a count that keeps growing between
-scrubs is a drive to have replaced.
+recovery path, then `zpool clear <pool>` and `zpool scrub <pool>` to confirm. On prod/us-east-2's
+`blobcache`, a damaged file is a cache copy of a blob Piri holds: delete it, and Ingot reads that
+blob from Piri. The stripe keeps one copy of each block, so it cannot repair what a scrub finds.
+Checksum errors on one drive of a mirror with no data errors were repaired from the other copy; a
+count that keeps growing between scrubs is a drive to have replaced.
 
 **The ZFS pool's health is not reporting.** One of the two sources has stopped. A stale report, or
 none, means `filone-pool-health.timer` has not written in thirty minutes or was never enabled, so
@@ -2534,7 +3047,7 @@ scrub results and error counts are not reaching Grafana; the pool's state still 
 `journalctl -u filone-pool-health.service` why a run failed. A run that times out after a minute is
 a `zpool status` that hung, which happens when the pool's I/O is suspended. A report with no pool
 state means Alloy's zfs collector is failing, and a degraded pool would raise no alert until it is
-fixed: `docker logs filone-platform-alloy-1` says why, and `zpool status -x data` on the host shows the pool's
+fixed: `docker logs filone-platform-alloy-1` says why, and `zpool status -x` on the host shows the pools'
 state in the meantime.
 
 **OpenBao is sealed.** `docker logs filone-openbao` names which half failed: the token was refused
