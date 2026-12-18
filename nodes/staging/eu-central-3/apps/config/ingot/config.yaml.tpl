@@ -35,10 +35,6 @@ task_workers:
   bucket: 32
 # At the 5 s default 150 buckets sealed ~23 segments/s and Ingot shipped ~12, so the backlog only grew (sc-104).
 seal_age: 60s
-# Lands the commits queued on a busy bucket together, in one append to its
-# catalog log, as prod does. A commit that finds its bucket idle still runs
-# in its request.
-batch_commits: true
 upload_service_url: "${SPRUE_URL}"
 upload_service_did: "${SPRUE_DID}"
 upload_receipts_url: "${SPRUE_URL}/receipt"
