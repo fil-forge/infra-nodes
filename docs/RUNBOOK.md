@@ -1963,7 +1963,8 @@ Two steps differ on prod:
 3. Merge a pull request that adds `piri-<n>` to `nodes/<node>/apps/compose.yml`, copied from the
    last Piri's service with every `piri-<n-1>` and `piri_<n-1>` renamed, `depends_on` pointing at
    `piri-<n-1>`, and on staging the next loopback port. Add its site block next to the others in
-   the site block file. On prod, also add `piri-<n>.${PIRI_HOSTNAME_SUFFIX}` to Caddy's aliases in
+   the site block file. On staging, also add its `http://` hostname to the block that imports
+   `filone-acme-peer`, so the second machine can obtain the new certificate. On prod, also add `piri-<n>.${PIRI_HOSTNAME_SUFFIX}` to Caddy's aliases in
    `nodes/prod/us-east-2/platform/compose.yml`. If the node's other Piris declare a failure domain
    path (`PIRI_<n>_FAILURE_DOMAIN` in `node.env`), declare the new one's beside them.
 4. On the node, bring the checkout to that commit and create the new Piri's identity, delegation
