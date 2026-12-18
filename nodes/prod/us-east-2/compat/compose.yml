@@ -101,8 +101,7 @@ services:
     # descriptor per open client connection. The limit is the 80 GiB the node's
     # memory budget reserves for the IST-1 server
     # (docs/decisions/2026-11-prod-us-east-2.md, "The ARC is capped at 256
-    # GiB"). The compat decision record starts at 240g; raising it past 80g
-    # means lowering the ARC cap first.
+    # GiB"); raising it past 80g means lowering the ARC cap first.
     mem_limit: 80g
     cpu_shares: 512
     ulimits:
