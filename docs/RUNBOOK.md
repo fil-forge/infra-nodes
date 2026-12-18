@@ -1255,6 +1255,9 @@ the certificate the machines pin, and says what the pin alert means.
 [Switch staging's entry point between its machines](runbook/switch-staging-entry-point.md) routes
 staging's clients to machine b and back.
 
+When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
+the standby's OpenBao the leader.
+
 Finish with the node's smoke test:
 
 ```sh
