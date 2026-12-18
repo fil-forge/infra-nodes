@@ -92,11 +92,15 @@ services:
     # shards wait for running commits on a stop, so Docker does not kill them
     # first. deploy-compat.sh drains the server before it recreates it.
     stop_grace_period: 16m
-    # The decision record's starting figures, until a load run of one shard
-    # measures them: a memory limit so the server cannot take memory from
-    # Postgres or Ingot, half the default CPU weight so Piri's proving and
-    # Postgres stay ahead of it, and a descriptor per open client connection.
-    mem_limit: 240g
+    # Starting figures until a load run of one shard measures them: a memory
+    # limit so the server cannot take memory from Postgres or Ingot, half the
+    # default CPU weight so Piri's proving and Postgres stay ahead of it, and a
+    # descriptor per open client connection. The limit is the 80 GiB the node's
+    # memory budget reserves for the IST-1 server
+    # (docs/decisions/2026-11-prod-us-east-2.md, "The ARC is capped at 256
+    # GiB"). The compat decision record starts at 240g; raising it past 80g
+    # means lowering the ARC cap first.
+    mem_limit: 80g
     cpu_shares: 512
     ulimits:
       nofile:
