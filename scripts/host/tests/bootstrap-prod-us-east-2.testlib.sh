@@ -56,6 +56,7 @@ EXPECT_PIRI_QUOTA=$((50 * GIB))
 EXPECT_SEGMENTS_QUOTA=$((POOL_SIZE * 5 / 100 / MIB * MIB))
 EXPECT_BLOBS_QUOTA=$((POOL_SIZE * 50 / 100 / MIB * MIB))
 EXPECT_BLOB_BUDGET=$((EXPECT_BLOBS_QUOTA * 80 / 100))
+EXPECT_BLOBS_RECORDSIZE=$((1 * MIB))
 # 256 GiB, written out so that a change to the script's arithmetic shows.
 EXPECT_ZFS_CONF='options zfs zfs_arc_max=274877906944'
 
@@ -99,7 +100,8 @@ STUB
   # reads 0, which is what `zfs get -p` prints for none, and an unset
   # mountpoint is inherited from the nearest ancestor that sets one. An unset
   # encryptionroot reads data, as for a dataset that inherits the pool's key,
-  # and an unset canmount reads on, its default.
+  # and an unset canmount reads on, its default. An unset recordsize reads
+  # 131072, the 128K the pool's datasets inherit.
   # A file get-fails-<property> makes reading that property fail.
   cat >"$bin/zfs" <<'STUB'
 #!/usr/bin/env bash
@@ -126,7 +128,7 @@ case "$1" in
       done
       echo "$(cat "$root/$(key "$d")/mountpoint")$rest"
     else
-      case "$prop" in quota|reservation) echo 0 ;; encryptionroot) echo data ;; canmount) echo on ;; *) echo - ;; esac
+      case "$prop" in quota|reservation) echo 0 ;; encryptionroot) echo data ;; canmount) echo on ;; recordsize) echo 131072 ;; *) echo - ;; esac
     fi ;;
   create)
     shift
