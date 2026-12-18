@@ -47,7 +47,10 @@ services:
       retries: 3
       start_period: 30s
     restart: unless-stopped
-    networks: [compat]
+    # A fixed address, from COMPAT_SUBNET, that the tunnel's rules can match.
+    networks:
+      compat:
+        ipv4_address: ${COMPAT_PGBOUNCER_ADDRESS:-}
 
   # PgBouncer in front of the pack ledger in Aurora, as import-pgbouncer is for
   # the import service: transaction pooling, TLS verify-full upstream.
@@ -108,6 +111,8 @@ services:
         hard: 1048576
     environment:
       COMPAT_SHARDS: "0-31"
+      # The address every shard listens on, the one the routing rows name.
+      COMPAT_SERVER_IP: ${COMPAT_SERVER_ADDRESS:-}
       COMPAT_DATA_CENTER_NAME: ${COMPAT_DATA_CENTER_NAME}
       # Each shard's stats server takes a dump lock of its own. Unset, all 32
       # would queue on the lock the legacy fleet's stats servers share, and
@@ -165,10 +170,19 @@ services:
       retries: 3
       start_period: 10m
     restart: unless-stopped
-    networks: [compat, filone]
+    # A fixed address on the compat network, from COMPAT_SUBNET, since the
+    # routing rows name it; filone reaches Ingot.
+    networks:
+      compat:
+        ipv4_address: ${COMPAT_SERVER_ADDRESS:-}
+      filone: {}
 
 networks:
   compat:
     name: filone-compat
+    # Fixed, so the server's and compat-pgbouncer's addresses are too.
+    ipam:
+      config:
+        - subnet: ${COMPAT_SUBNET:-}
   filone:
     external: true

@@ -68,7 +68,7 @@ filone_init() {
   FILONE_NODE=test FILONE_NODE_DIR="$STUB_STATE/node" FILONE_SECRETS_DIR="$STUB_STATE/secrets"
   FILONE_STATE_DIR="$STUB_STATE/state" FILONE_REVISIONS_DIR="$STUB_STATE/state/revisions"
   FILONE_BAO_MOUNT=filone IMPORT_SERVICE_RECOVERY_PUBLIC_KEY=ab
-  COMPAT_ENABLED="$STUB_ENABLED"
+  COMPAT_ENABLED="$STUB_ENABLED" COMPAT_SUBNET=10.9.0.0/24
 }
 take_deploy_lock() { :; }
 bao_is_unsealed() { :; }
@@ -96,6 +96,7 @@ compat_pin() {
 compat_containers() { [ "${STUB_RUNNING:-0}" != 1 ] || printf '%s\n' id-server id-pgbouncer; }
 container_running() { [ "$1" = filone-compat-server ] && [ "${STUB_RUNNING:-0}" = 1 ]; }
 import_recovery_key_is_hex() { :; }
+compat_addresses() { printf '%s\n' 10.9.0.254 10.9.0.253; }
 import_pgpass_line() { echo line; }
 ledger_dsn_has_password() { return 1; }
 import_ledger_fields_export() {
@@ -133,7 +134,8 @@ mark() {
 compose_compat() {
   case "$1" in
     ps) echo "id-$3" ;;
-    up | pull) log "compose $*" ;;
+    up) log "compose $*"; log "addresses ${COMPAT_SERVER_ADDRESS:-} ${COMPAT_PGBOUNCER_ADDRESS:-}" ;;
+    pull) log "compose $*" ;;
   esac
 }
 image_differs() { [ "$2" = compat-server ] && [ "${STUB_NEW_PIN:-0}" = 1 ]; }
@@ -169,7 +171,9 @@ case "$1" in
   stop | rm | restart) log "$*" ;;
   network)
     case "$2" in
-      inspect) [ "${STUB_RUNNING:-0}" = 1 ] ;;
+      inspect)
+        [ "${STUB_RUNNING:-0}" = 1 ] || exit 1
+        [ "$3" != -f ] || echo "${STUB_NETWORK_SUBNET:-$COMPAT_SUBNET}" ;;
       rm) log "network rm $3" ;;
     esac ;;
   *) echo "unexpected docker $*" >&2; exit 2 ;;
@@ -280,6 +284,17 @@ check "stamps the deploy" called '^stamp compat$'
 check "leaves no retry" test ! -e "$STUB_STATE/state/compat-retry"
 check "gives the data directory to the shards' user before starting the server" \
   before '^chown 10001:10001 .*/data$' ' up .* compat-server$'
+check "starts the services on the fixed addresses from COMPAT_SUBNET" \
+  called '^addresses 10.9.0.254 10.9.0.253$'
+
+export STUB_RUNNING=1 STUB_NETWORK_SUBNET=10.8.0.0/24
+deploy "the network left on another subnet" true "${ALL[@]}"
+unset STUB_RUNNING STUB_NETWORK_SUBNET
+check "fails" test "$status" -ne 0
+check "says which subnet the network has" said "has the subnet 10.8.0.0/24"
+check "drains nothing" not_called '^drain '
+check "starts nothing" not_called ' up '
+check "keeps the retry" test -e "$STUB_STATE/state/compat-retry"
 
 export STUB_DATA_UNMOUNTED=1
 deploy "the data directory not mounted" true

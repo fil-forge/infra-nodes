@@ -36,6 +36,7 @@ In `nodes/prod/us-east-2/node.env`:
 | `COMPAT_ENABLED` | `true` to run the project |
 | `COMPAT_DATA_CENTER_NAME` | the shards' data center name in the account database's topology rows; each shard is the cluster `<name>-NN`, and the name is the server's serving lease name |
 | `COMPAT_PACK_S3_BUCKET` | the bucket new packs go to when there is no bucket list |
+| `COMPAT_SUBNET` | the compat network's subnet, a private IPv4 range free on the host and apart from the VPC's and the tunnel's. The server takes its last usable address and compat-pgbouncer the one below, so neither moves on a recreate: the account database's routing rows name the server's address, and the tunnel's rules match compat-pgbouncer's. `deploy-compat.sh` prints both. Changing it means switching the project off for one pass first, since Compose does not change a network's subnet in place |
 
 The recovery public key is the import service's, `IMPORT_SERVICE_RECOVERY_PUBLIC_KEY`: one
 appliance is one site. The server's image is pinned in `compat/versions.env`.
