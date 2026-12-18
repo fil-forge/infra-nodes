@@ -111,6 +111,22 @@ A **promotion** makes a standby's OpenBao the leader and only voter after the le
 
 [Promote a standby's OpenBao](../runbook/promote-openbao.md) has the steps.
 
+A **switchover** hands the leadership from a working leader to a standby, which becomes the only
+voter. `switchover-openbao.sh` does it on the leader, under the root token:
+
+- **The standby votes before the leader steps down.** With one voter, a leader that steps down gets
+  its leadership back. So the standby is made a voter, the leader steps down, and the machine that
+  led is made a non-voter.
+- **Two voters are a state to leave quickly.** In between, the node's OpenBao needs both machines
+  for every write. The script makes the standby a voter only when autopilot reports it healthy, and
+  never stops with two voters while an active OpenBao answers: if the leadership does not move, it
+  makes the standby a non-voter again.
+- **It restarts nothing.** Rarely, no machine becomes active after the step-down, and no change
+  goes through until OpenBao restarts on the Raft leader. The script stops and says so. An operator
+  decides on a restart, and the next run goes on from whatever it finds.
+
+[Switch over OpenBao](../runbook/switch-over-openbao.md) has the steps.
+
 ## Tokens
 
 Each machine claims its own unseal token from central and mints its own host token. The host token
