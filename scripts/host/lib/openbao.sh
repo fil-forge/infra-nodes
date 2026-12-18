@@ -241,6 +241,9 @@ bao_is_initialised() {
 # A promotion makes a standby's OpenBao the leader and only voter after the
 # leader is lost. promote-openbao.sh does it, by rewriting the standby's own
 # Raft configuration.
+#
+# A switchover hands leadership from a working leader to a non-voter, which
+# becomes the only voter. switchover-openbao.sh does it, on the leader.
 FILONE_OPENBAO_API_PORT=8210
 FILONE_OPENBAO_CLUSTER_PORT=8201
 # The openbao group of the pinned image, which has to read the key. The
@@ -297,6 +300,14 @@ wait_for_bao_active() {
 bao_is_active() {
   [ "$(docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 "$FILONE_BAO_CONTAINER" \
     bao read -field=is_self sys/leader </dev/null 2>/dev/null)" = true ]
+}
+
+# The API address of the active OpenBao, as this machine's OpenBao names it, or
+# nothing when it names none. While every machine is up this is the leader's
+# BAO_API_ADDR; bao_is_active says why it proves nothing once one is lost.
+bao_leader_address() {
+  docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 "$FILONE_BAO_CONTAINER" \
+    bao read -field=leader_address sys/leader </dev/null 2>/dev/null || true
 }
 
 # Print the Raft configuration this machine's OpenBao holds, as JSON: each
