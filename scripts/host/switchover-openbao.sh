@@ -119,6 +119,9 @@ configuration="$(raft_configuration)" ||
   die "the Raft configuration does not list $target_id. join-openbao.sh on machine $target
        joins it."
 
+# A reconcile pass may recreate the container; it waits on this lock.
+take_deploy_lock
+
 if [ "$(bao_leader_address)" = "$target_api" ]; then
   echo "[2/4] and [3/4] Skipped: machine $target is active already"
 elif ! bao_is_active; then
@@ -127,9 +130,6 @@ elif ! bao_is_active; then
        Raft leader: restart OpenBao on that one with 'docker restart $FILONE_BAO_CONTAINER',
        and run this again here."
 else
-  # A reconcile pass may recreate the container; it waits on this lock.
-  take_deploy_lock
-
   if [ "$(votes "$target_id")" = true ]; then
     echo "[2/4] Machine $target votes already"
   else

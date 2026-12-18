@@ -305,6 +305,7 @@ before=$failures
 run_switchover b
 check "succeeds" succeeded
 check "only demotes this machine" changed "$DEMOTE_SELF;"
+check "holds the deploy lock" called "take deploy lock"
 show_output_on_failure "$before"
 
 new_case "a switchover that is complete"
