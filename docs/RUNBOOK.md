@@ -3039,10 +3039,10 @@ that, PDP tasks wait for each other and nobody outside Piri notices.
    recreates the container but does not re-run init. If `POST /` stayed fast, the alert clears by
    itself once the burst's PDP work is done.
 3. Raise `pool_max_conns` in `PIRI_DB_POSTGRES_URL`. Every pool on the node shares Postgres's
-   `max_connections`, 100 unless the platform's `compose.yml` passes `-c max_connections`. Prod's
-   Ingot caps its pool at 60 with `pool_max_conns` in its DSN (its `config.yaml.tpl`), so a larger
-   Piri pool comes out of the 21 that leaves for deploys and admin sessions. Read the connections in
-   use before choosing a size:
+   `max_connections`, 100 unless the platform's `compose.yml` passes `-c max_connections`, as
+   prod/us-east-2's does with 200. Prod's Ingot caps its pool at 60 with `pool_max_conns` in its DSN
+   (its `config.yaml.tpl`), so a larger Piri pool comes out of the 121 that leaves for more Piris,
+   deploys and admin sessions. Read the connections in use before choosing a size:
 
    ```sh
    docker exec filone-platform-postgres-1 psql -U admin -d admin -c 'SHOW max_connections' \
