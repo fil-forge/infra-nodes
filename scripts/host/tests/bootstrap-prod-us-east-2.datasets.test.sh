@@ -35,6 +35,27 @@ expect_check_failure "cache dataset"
 check "says how to create it" \
   said "zfs create -o recordsize=1M -o mountpoint=/mnt/data/fil-one/ingot/blobs blobcache/blobs"
 
+# The drop-in keeps Docker down while the cache dataset is missing, so the
+# missing dataset is reported rather than the daemon.
+new_case "cache dataset missing, with Docker down"
+rm -r "$STATE/zfs/blobcache%blobs"
+touch "$STATE/daemon-down"
+expect_check_failure "cache dataset"
+
+# Created after the cache dataset, data/fil-one/ingot or data/fil-one would
+# mount over it and hide it.
+new_case "cache dataset before its parent on the state pool"
+rm -r "$STATE/zfs/data%fil-one%ingot" "$STATE/zfs/data%fil-one"
+expect_check_failure "cache dataset"
+check "names the missing parent" said "data/fil-one/ingot does not"
+
+new_case "cache dataset hidden under another mount"
+echo data/fil-one >"$STATE/cache-mount-source"
+run_bootstrap
+check "exits non-zero" failed
+check "names the check 'cache mounted'" said "check 'cache mounted' failed"
+check "goes no further than the datasets" not_called '^systemctl restart'
+
 new_case "cache dataset with 128K records"
 zfs_set blobcache/blobs recordsize 131072
 run_bootstrap

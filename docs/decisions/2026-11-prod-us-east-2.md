@@ -215,8 +215,9 @@ cache pool's root dataset mounts nowhere.
 
 A reservation keeps space for Postgres and OpenBao however full the rest of the pool gets. A quota
 stops one kind of state from growing into the space the others share. With the cache on a pool of
-its own, Postgres is the only dataset on the state pool without a cap, so its reservation guards it
-only against the capped ones, and it can grow past the reservation into the rest of the pool. The
+its own, Postgres and OpenBao are the only datasets on the state pool without a cap, and OpenBao's
+raft store is small, so Postgres's reservation guards it mostly against the capped ones, and it can
+grow past the reservation into the rest of the pool. The
 quotas of `control/caddy` and `control/alloy` are a first guess, to be corrected once the node has
 run.
 
@@ -227,8 +228,9 @@ container is running.
 
 Ingot's byte budget for its cache, `INGOT_LOCAL_BLOB_MAX_BYTES`, is 80% of the cache pool's size.
 Request bodies in flight are written above the budget and need room there, and ZFS keeps back part
-of the pool for itself, so the budget leaves at least 17% of the dataset free, above the 10% at
-which central pages for an Ingot volume. Bootstrap prints the value, and `node.env` commits it before the
+of the pool for itself, so the budget leaves at least 17% of the dataset free. Central pages when an
+Ingot volume falls below 10% free, but that alert matches only the cloud nodes'
+`/mnt/fil-one/data`, so it does not yet cover this dataset. Bootstrap prints the value, and `node.env` commits it before the
 apps are provisioned: `provision-apps.sh` refuses to start without it. A stripe of the two
 partitions above is 830 metaslabs of 16 GiB, 14259291422720 bytes, so the budget is
 11407433138176.
@@ -260,13 +262,12 @@ Ingot's cache files average 226 MB, and 97% are 128 MB or larger. At 1M a 226 MB
 records instead of 1,725, so the drives take fewer, larger writes, and an eviction frees an eighth
 as many blocks. Compression and encryption work per record and are unchanged.
 
-A record size applies only to files created after it is set. Files already in the cache keep
-128K records until Ingot evicts them, so the change takes full effect once about 3.07 TB of new
-cache has been written. The logical rate is the dirty bytes per completed transaction group in
-`/proc/spl/kstat/zfs/data/txgs` over the groups' open time, and the per-drive rate is
-`rate(node_disk_written_bytes_total{device=~"nvme[01]n1"}[1h])` in Grafana. If the pool still
-accepts at most about 0.76 GB/s of logical writes at the same hour of day after that, the record
-size was not the limit. To reverse it, run `zfs set recordsize=128K blobcache/blobs` and change
+A record size applies only to files created after it is set. The cache pool starts empty at 1M, so
+every file in it has 1M records. The logical rate is the dirty bytes per completed transaction group
+in `/proc/spl/kstat/zfs/blobcache/txgs` over the groups' open time, and the per-drive rate is
+`rate(node_disk_written_bytes_total{device=~"nvme[01]n1"}[1h])` in Grafana. If the cache pool accepts
+at most about 0.76 GB/s of logical writes at the same hour of day, neither the record size nor the
+mirror was the limit. To reverse it, run `zfs set recordsize=128K blobcache/blobs` and change
 `CACHE_RECORDSIZE` in `scripts/host/bootstrap-prod-us-east-2.sh`; the cache turns back over the
 same way.
 
@@ -284,8 +285,8 @@ node can ingest no faster than the cache's pool accepts writes. On the mirror ea
 every byte, and one PM983 sustained 1.07 GB/s at 03:00 UTC on 2026-12-18, falling to 0.69 GB/s by
 17:00, while the pool held 99.5% of its write transactions in the ZFS write throttle; [Ingot's cache
 uses 1 MiB records](#ingots-cache-uses-1-mib-records) has the measurements. The stripe's ceiling is
-the two drives together, about 1.4 to 2.1 GB/s at the same hours, an estimate from those rates that
-the first day of ingest on the new layout tests.
+the two drives together, about 1.4 to 2.1 GB/s at the same hours. That is an estimate from those
+rates, and the first day of ingest on the new layout tests it.
 
 The split also takes Postgres, OpenBao and Ingot's catalog log out of the cache's write throttle.
 ZFS limits dirty data and syncs transaction groups per pool, so a cache that fills its pool's
@@ -296,7 +297,7 @@ device.
 The cache is not copied when the drives are split. Every file in it is a copy of a blob Piri
 already holds: a body enters the cache only once Piri has accepted it, and a read that misses the
 cache goes to Piri. An empty cache costs read latency until it refills, and nothing else. The
-state, about 26 GB on 2026-12-18, is saved to the OS disk as raw ZFS streams, which stay
+state, about 25 GB on 2026-12-18, is saved to the OS disk as raw ZFS streams, which stay
 encrypted, and received into the new state pool. [The runbook](../RUNBOOK.md#rebuilding-produs-east-2s-storage)
 gives the procedure.
 
@@ -495,7 +496,9 @@ zfs create -p data/fil-one/ingot
 zfs create -o recordsize=1M -o mountpoint=/mnt/data/fil-one/ingot/blobs blobcache/blobs
 ```
 
-The key unit, `/etc/systemd/system/zfs-load-key-data.service`:
+The repository holds the key unit and the Docker drop-in in `nodes/prod/us-east-2/host/`, and
+bootstrap compares the installed files with those. The key unit,
+`/etc/systemd/system/zfs-load-key-data.service`:
 
 ```ini
 [Unit]
@@ -526,6 +529,10 @@ ExecStartPre=/bin/sh -c 'zfs list -H -o name data blobcache/blobs >/dev/null && 
 ```
 
 ```sh
+cd /opt/fil-one/infra-nodes
+install -m 0644 nodes/prod/us-east-2/host/zfs-load-key-data.service /etc/systemd/system/
+install -d -m 0755 /etc/systemd/system/docker.service.d
+install -m 0644 nodes/prod/us-east-2/host/10-zfs-mounted.conf /etc/systemd/system/docker.service.d/
 systemctl daemon-reload
 systemctl enable zfs-load-key-data.service
 ```

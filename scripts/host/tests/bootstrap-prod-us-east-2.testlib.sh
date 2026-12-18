@@ -7,7 +7,7 @@
 #   scripts/host/tests/bootstrap-prod-us-east-2.pool-checks.test.sh
 #
 # The script runs as root against a real pool, so here it runs against stubs.
-# Each case puts stub zfs, zpool, docker, ufw, systemctl, git and id commands first
+# Each case puts stub zfs, zpool, docker, ufw, systemctl, findmnt, git and id commands first
 # on PATH. They answer from files in a temporary directory and append every
 # call to a log the assertions read. Stub install, cmp, diff and rm commands
 # absorb the file reads and writes: a path under /etc, /run, /mnt, /var/lib or
@@ -298,6 +298,14 @@ echo "lsinitramfs $*" >>"$STUB_STATE/calls"
 cat "$STUB_STATE/initramfs" 2>/dev/null || true
 STUB
 
+  # What the cache's mount point resolves to: the cache dataset, or the source
+  # in $STUB_STATE/cache-mount-source when a case hides it under another mount.
+  cat >"$bin/findmnt" <<'STUB'
+#!/usr/bin/env bash
+echo "findmnt $*" >>"$STUB_STATE/calls"
+cat "$STUB_STATE/cache-mount-source" 2>/dev/null || echo blobcache/blobs
+STUB
+
   cat >"$bin/update-initramfs" <<'STUB'
 #!/usr/bin/env bash
 echo "update-initramfs $*" >>"$STUB_STATE/calls"
@@ -367,6 +375,10 @@ new_case() {
   zfs_set data mounted yes
   zfs_set blobcache mountpoint none
   zfs_set blobcache mounted no
+  # The state pool's datasets the cache dataset mounts inside, which come
+  # before it.
+  zfs_set data/fil-one mounted yes
+  zfs_set data/fil-one/ingot mounted yes
   # The cache dataset, created with its pool as the storage record gives it.
   zfs_set blobcache/blobs mountpoint /mnt/data/fil-one/ingot/blobs
   zfs_set blobcache/blobs mounted yes

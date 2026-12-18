@@ -950,7 +950,7 @@ WAL-G's errors for each segment go to the Postgres container's log, here staging
 `prod/us-east-2` keeps its state on the ZFS pool `data`, a mirror of one partition of each of two
 drives, and Ingot's cache on `blobcache`, a stripe of the other partitions. When one drive fails,
 the cache pool fails with it and Ingot stops serving, while the state pool runs on the other drive
-and the platform and Piri keep serving. The pools' states say which drive it was. Staging's
+and the platform and Piri keep serving. `zpool status -P data blobcache` names the failed drive. Staging's
 machine A, a host that also runs other workloads, keeps the Piris and OpenBao on its pool
 `sp-pool`.
 

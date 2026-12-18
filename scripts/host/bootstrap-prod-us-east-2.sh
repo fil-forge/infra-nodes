@@ -174,42 +174,16 @@ zfs_modprobe_conf() {
   echo "options zfs zfs_arc_max=$ARC_MAX"
 }
 
-# The key unit, as docs/decisions/2026-11-prod-us-east-2.md gives it: it loads
-# both pools' keys before zfs-mount.service mounts them. The state pool's
-# comes first, so a cache pool that did not import leaves the state pool
-# unlocked and mounted.
-key_unit() {
-  cat <<'INI'
-[Unit]
-Description=Load the ZFS encryption keys for the data and blobcache pools
-DefaultDependencies=no
-After=zfs-import.target
-Before=zfs-mount.service
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'zfs get -H -o value keystatus data | grep -qx available || zfs load-key data'
-ExecStart=/bin/sh -c 'zfs get -H -o value keystatus blobcache | grep -qx available || zfs load-key blobcache'
-
-[Install]
-WantedBy=zfs-mount.service
-INI
-}
-
-# The Docker drop-in, as docs/decisions/2026-11-prod-us-east-2.md gives
-# it: Docker waits for the pools to mount and refuses to start while the state
-# pool or the cache dataset is missing, or any dataset of either is unmounted.
-docker_dropin() {
-  cat <<'INI'
-[Unit]
-Wants=zfs-mount.service
-After=zfs-mount.service
-
-[Service]
-ExecStartPre=/bin/sh -c 'zfs list -H -o name data blobcache/blobs >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data blobcache/blobs | grep -vqx yes'
-INI
-}
+# The key unit and the Docker drop-in, as docs/decisions/2026-11-prod-us-east-2.md
+# gives them, are files in the node's directory, which the runbook installs
+# from the checkout. The key unit loads both pools' keys before
+# zfs-mount.service mounts them, the state pool's first, so a cache pool that
+# did not import leaves the state pool unlocked and mounted. The drop-in makes
+# Docker wait for the pools to mount and refuse to start while the state pool
+# or the cache dataset is missing, or any dataset of either is unmounted.
+HOST_FILES="$RUNNING_FROM/nodes/$NODE/host"
+key_unit() { cat "$HOST_FILES/$KEY_UNIT"; }
+docker_dropin() { cat "$HOST_FILES/$(basename "$DOCKER_DROPIN")"; }
 
 # --- 1. Verify, changing nothing ---------------------------------------------
 
@@ -221,6 +195,10 @@ toplevel="$(git -C "$RUNNING_FROM" rev-parse --show-toplevel)" ||
   fail checkout "expected a git checkout at $RUNNING_FROM"
 [ "$toplevel" = "$CHECKOUT" ] ||
   fail checkout "this script runs from the checkout at $toplevel; the node's checkout belongs at $CHECKOUT, on the OS disk. Clone the repository there and run it from there"
+for file in "$KEY_UNIT" "$(basename "$DOCKER_DROPIN")"; do
+  [ -r "$HOST_FILES/$file" ] ||
+    fail checkout "$HOST_FILES/$file is missing; the checkout is incomplete"
+done
 
 # The address SSH is admitted from. Read at run time rather than committed:
 # this repository is public.
@@ -240,21 +218,6 @@ esac
 recorded="$(recorded_machine)"
 [ -z "$recorded" ] || [ "$recorded" = "$MACHINE" ] ||
   fail machine "$NODE_CONF records this host as machine $recorded, not $MACHINE. Run bootstrap with $recorded, or correct $NODE_CONF by hand if the record is wrong"
-
-command -v docker >/dev/null || fail docker "docker is not installed"
-# Asked first, so that a later failed `docker network inspect` means the
-# network is missing rather than that the daemon is down.
-docker info >/dev/null 2>&1 || fail "docker daemon" "the Docker daemon is not answering"
-# deploy-apps.sh runs `pull --policy missing`, and 2.40 is the oldest Compose
-# verified to have it. Only the major and minor are compared, as on staging.
-compose_version="$(docker compose version --short 2>/dev/null)" ||
-  fail "compose version" "the docker compose plugin is not installed"
-[[ "$compose_version" =~ ^v?([0-9]+)\.([0-9]+) ]] ||
-  fail "compose version" "cannot read the Compose version from '$compose_version'"
-if [ "${BASH_REMATCH[1]}" -lt 2 ] ||
-  { [ "${BASH_REMATCH[1]}" -eq 2 ] && [ "${BASH_REMATCH[2]}" -lt 40 ]; }; then
-  fail "compose version" "Docker Compose $compose_version is installed; FilOne needs 2.40 or later"
-fi
 
 for pool in "$POOL" "$CACHE_POOL"; do
   zpool list -H -o name "$pool" >/dev/null 2>&1 ||
@@ -285,7 +248,12 @@ value="$(pool_value "cache mountpoint" "$CACHE_POOL" mountpoint)"
 # drop-in keeps Docker down until it exists, and this script needs Docker.
 # Section 1's dataset checks below check its properties.
 zfs list -H -o name "$CACHE_DATASET" >/dev/null 2>&1 ||
-  fail "cache dataset" "$CACHE_DATASET does not exist. Create it once data/fil-one/ingot exists, with 'zfs create -p data/fil-one/ingot' if it does not, and before Docker starts: zfs create -o recordsize=1M -o mountpoint=$CACHE_MOUNTPOINT $CACHE_DATASET"
+  fail "cache dataset" "$CACHE_DATASET does not exist. Create it once $POOL/fil-one/ingot exists, with 'zfs create -p $POOL/fil-one/ingot' if it does not: zfs create -o recordsize=1M -o mountpoint=$CACHE_MOUNTPOINT $CACHE_DATASET. Docker stays down until it exists"
+# The cache dataset mounts inside $POOL/fil-one/ingot. Created after it, that
+# dataset or $POOL/fil-one would mount over the cache and hide it, and Ingot
+# would write its cache to the state pool.
+zfs list -H -o name "$POOL/fil-one/ingot" >/dev/null 2>&1 ||
+  fail "cache dataset" "$CACHE_DATASET exists but $POOL/fil-one/ingot does not, and creating it now would mount it over the cache. Unmount $CACHE_DATASET, run 'zfs create -p $POOL/fil-one/ingot', then 'zfs mount $CACHE_DATASET'"
 
 for pool in "$POOL" "$CACHE_POOL"; do
   value="$(zpool get -H -o value health "$pool")" ||
@@ -464,6 +432,23 @@ guard="$(docker_dropin | sed -n "s/^ExecStartPre=\/bin\/sh -c '\(.*\)'\$/\1/p")"
 grep -qF -- "argv[]=/bin/sh -c $guard ; ignore_errors=no" <<<"$(systemctl show -p ExecStartPre --value docker.service)" ||
   fail "docker drop-in" "docker.service does not run the mount guard before it starts, so another drop-in overrides $DOCKER_DROPIN"
 
+# Docker is asked about after the pools, because the drop-in keeps it down
+# while the cache dataset is missing, and the pool checks name the cause.
+command -v docker >/dev/null || fail docker "docker is not installed"
+# Asked first, so that a later failed `docker network inspect` means the
+# network is missing rather than that the daemon is down.
+docker info >/dev/null 2>&1 || fail "docker daemon" "the Docker daemon is not answering"
+# deploy-apps.sh runs `pull --policy missing`, and 2.40 is the oldest Compose
+# verified to have it. Only the major and minor are compared, as on staging.
+compose_version="$(docker compose version --short 2>/dev/null)" ||
+  fail "compose version" "the docker compose plugin is not installed"
+[[ "$compose_version" =~ ^v?([0-9]+)\.([0-9]+) ]] ||
+  fail "compose version" "cannot read the Compose version from '$compose_version'"
+if [ "${BASH_REMATCH[1]}" -lt 2 ] ||
+  { [ "${BASH_REMATCH[1]}" -eq 2 ] && [ "${BASH_REMATCH[2]}" -lt 40 ]; }; then
+  fail "compose version" "Docker Compose $compose_version is installed; FilOne needs 2.40 or later"
+fi
+
 command -v ufw >/dev/null || fail "ufw active" "ufw is not installed"
 ufw_status="$(ufw status)" || fail "ufw active" "could not read ufw status"
 grep -qx 'Status: active' <<<"$ufw_status" || fail "ufw active" "ufw is not active"
@@ -564,9 +549,10 @@ fi
 # reserved or capped, and so are Piri's directory and Ingot's catalog log.
 #
 # postgres's reservation is half the state pool. With Ingot's cache on a pool
-# of its own, nothing else on this pool grows without a cap, so the
-# reservation only keeps the capped datasets from taking what Postgres was
-# promised; above it, Postgres can still grow into the rest of the pool.
+# of its own, only Postgres and OpenBao grow without a cap, and OpenBao's raft
+# store is small, so the reservation mostly keeps the capped datasets from
+# taking what Postgres was promised; above it, Postgres can still grow into the
+# rest of the pool.
 #
 # piri holds what piri init writes and the config provision-apps.sh renders;
 # its blobs go to object storage.
@@ -706,6 +692,13 @@ for name in $parents $(awk 'NF { print "fil-one/" $1 }' <<<"$datasets"); do
   check_mounted "$POOL/$name" "$POOL_MOUNTPOINT/$name"
 done
 check_mounted "$CACHE_DATASET" "$CACHE_MOUNTPOINT"
+# A dataset mounted later at or above the cache's mount point hides it while
+# ZFS still reports the cache mounted, so the mount the path resolves to must
+# be the cache's.
+value="$(findmnt -n -o SOURCE --target "$CACHE_MOUNTPOINT")" ||
+  fail "cache mounted" "cannot read what is mounted at $CACHE_MOUNTPOINT"
+[ "$value" = "$CACHE_DATASET" ] ||
+  fail "cache mounted" "$CACHE_MOUNTPOINT resolves to $value, not $CACHE_DATASET, which is hidden under it. Unmount $value and the cache, then run 'zfs mount -a'"
 
 # --- 3. Docker's log rotation ------------------------------------------------
 
@@ -771,8 +764,8 @@ if [ "$(compare_file "$STAMP" </dev/null)" = absent ]; then
 fi
 
 # node.env commits this value, so it is printed rather than written: 80% of
-# the cache pool's size, leaving room above the budget for bodies in flight,
-# and the dataset above the 10%-free alert after ZFS keeps back its own share.
+# the cache pool's size, leaving room above the budget for bodies in flight
+# and for the share ZFS keeps back for itself.
 # provision-apps.sh refuses to start until it is set.
 echo "prod/us-east-2 bootstrap complete"
 echo "Set this in nodes/$NODE/node.env:"

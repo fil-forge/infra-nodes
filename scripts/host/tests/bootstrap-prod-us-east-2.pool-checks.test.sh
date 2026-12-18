@@ -169,10 +169,12 @@ new_case "cache pool without autotrim"
 zpool_set blobcache autotrim off
 expect_check_failure "pool properties"
 
-for setting in compression=off atime=on xattr=on acltype=off; do
-  new_case "pool with ${setting%%=*} ${setting#*=}"
-  zfs_set data "${setting%%=*}" "${setting#*=}"
-  expect_check_failure "pool properties"
+for pool in data blobcache; do
+  for setting in compression=off atime=on xattr=on acltype=off; do
+    new_case "$pool with ${setting%%=*} ${setting#*=}"
+    zfs_set "$pool" "${setting%%=*}" "${setting#*=}"
+    expect_check_failure "pool properties"
+  done
 done
 
 new_case "pool acltype read back as posixacl"
@@ -194,9 +196,11 @@ new_case "encryption unreadable"
 touch "$STATE/get-fails-encryption"
 expect_check_failure "pool encryption"
 
-new_case "key not loaded"
-zfs_set data keystatus unavailable
-expect_check_failure "pool key status"
+for pool in data blobcache; do
+  new_case "$pool key not loaded"
+  zfs_set "$pool" keystatus unavailable
+  expect_check_failure "pool key status"
+done
 
 new_case "cache pool's key not read from the key file"
 zfs_set blobcache keylocation prompt
