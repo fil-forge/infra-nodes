@@ -964,7 +964,7 @@ restarts Docker for it only when no container runs; an existing file that differ
 diff for you to merge. It writes the ZFS ARC cap to `/etc/modprobe.d/zfs.conf` the same way,
 only when there is none, and builds the initramfs again when it holds the `zfs` module. The cap
 applies from the next boot; [the storage
-record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-300-gib) gives the commands for
+record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-256-gib) gives the commands for
 a running host. It creates the FilOne tmpfs paths, the `filone` network, `node.conf` and the
 systemd units. A second run changes nothing. It prints the `INGOT_LOCAL_BLOB_MAX_BYTES` value;
 commit it in `nodes/prod/us-east-2/node.env` before step 6. The file already holds the value the
@@ -2964,9 +2964,9 @@ gives up on a batch, and its blobs wait until it is freed.
      understood and fixed, or straight away if the logs showed no error, since the batch may have
      failed on something that has passed.
 4. Each AddRoots transaction adds up to `pdp.aggregation.manager.batch_size` aggregates. The node's
-   apps `compose.yml` sets it with `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE`: 50 on staging and
+   apps `compose.yml` sets it with `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE`: 200 on staging and
    prod. Piri's default is 10. Three transactions run at once and each confirms in about a minute,
-   so a Piri adds about 3 × batch size aggregates a minute, 150 at 50. 98% of prod aggregates hold
+   so a Piri adds about 3 × batch size aggregates a minute, 600 at 200. 98% of prod aggregates hold
    one blob, so that is also about the number of blobs a minute, and larger aggregates would barely
    raise it. Count the queued AddRoots tasks in the Piri's database:
 
@@ -2984,7 +2984,9 @@ gives up on a batch, and its blobs wait until it is freed.
 
    In both cases a larger batch size helps: fewer, larger tasks drain the queue faster and keep it
    under 1,000. Raise `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE` in the node's apps `compose.yml`
-   through a PR; Piri accepts 1 to 500. It is an env var because `piri init` ignores
+   through a PR; Piri accepts 1 to 500. Try a value on staging first:
+   `scripts/dev/addroots-load-test.sh` loads its Piris so that batches fill, and says how to read
+   the result. It is an env var because `piri init` ignores
    `[pdp.aggregation]` in the base config. A new batch size applies only to aggregates folded after
    the deploy; queued tasks keep theirs, so the current backlog still drains at the old rate. Post
    the alert, the queued task count and the logs' rate of confirmed transactions in `#filone-eng`.

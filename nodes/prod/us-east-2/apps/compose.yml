@@ -27,6 +27,10 @@ x-piri-base: &piri-base
     PLC_DIRECTORY_URL: ${PLC_DIRECTORY_URL}
     OPERATOR_EMAIL: ${OPERATOR_EMAIL}
     PIRI_DB_BACKEND: postgres
+    # Samples 5% of the traces that start at Piri and follows the caller's
+    # decision on the rest; see "Traces" in docs/observability.md.
+    OTEL_TRACES_SAMPLER: parentbased_traceidratio
+    OTEL_TRACES_SAMPLER_ARG: "0.05"
     # No PIRI_BLOB_BACKEND, which staging sets to filesystem: this
     # node's Piri keeps its blobs in object storage, set in the [repo.s3]
     # section of its base config, because the piri dataset's 50 GiB quota is
@@ -40,10 +44,13 @@ x-piri-base: &piri-base
     # image older than fil-forge/piri#266 ignores it.
     PIRI_SERVER_PPROF_ADDRESS: 127.0.0.1:6060
     # Roots per AddRoots transaction, up from Piri's default of 10 (Shortcut
-    # 2167). Serve reads it and init does not, so a change does not re-run
+    # 2167). Three transactions run at once and each confirms in about a
+    # minute, so 200 adds about 600 roots a minute. An import on 2026-12-17
+    # folded about 280 a minute, and at 50 the backlog grew by about 130 a
+    # minute. Serve reads it and init does not, so a change does not re-run
     # init. It is an env var because `piri init` ignores `[pdp.aggregation]`
     # in piri-base-config.toml.
-    PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 50
+    PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 200
   healthcheck:
     test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/readyz | grep -qE '\"status\":[[:space:]]*\"ok\"'"]
     start_interval: 2s
@@ -60,8 +67,12 @@ x-piri-base: &piri-base
   # On 2026-12-15 it sat at 16 CPUs while uploads overlapped the CommP work
   # of blobs accepted an hour before, Ingot's calls to the upload service
   # went from 0.25 to 3.6 s at p99, and the host had 86 cores idle, so it
-  # gets 32 (Shortcut 2167).
-  mem_limit: 32g
+  # gets 32 (Shortcut 2167). On 2026-12-18 an import kept up to 206 uploads
+  # of about 200 MiB open at once, and at 32 GiB the kernel killed Piri twice
+  # at 02:20 UTC, with 28 GiB of anonymous memory each time. Its memory grew
+  # with the uploads in flight, 130 to 200 MiB each, so it gets 64 GiB; the
+  # ZFS ARC cap came down to make room (docs/decisions/2026-11-prod-us-east-2.md).
+  mem_limit: 64g
   cpus: 32
   restart: unless-stopped
   networks: [filone]
@@ -123,6 +134,9 @@ services:
       # The platform project's Alloy, on the filone network.
       OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${STAGE}
+      # Samples 5% of the traces that start at Ingot and follows the caller's
+      # decision on the rest; see "Traces" in docs/observability.md.
+      OTEL_TRACES_SAMPLER_ARG: "0.05"
       # Go runtime profiles, served inside the container only and fetched with
       # `docker exec`; see "Piri or Ingot uses too much memory" in
       # docs/RUNBOOK.md. An Ingot image older than fil-forge/ingot#453 ignores

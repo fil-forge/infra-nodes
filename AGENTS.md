@@ -18,6 +18,9 @@ A script that only one workflow runs lives in `scripts/ci/<workflow>/`, where
 also runs from a terminal, such as `smoke-test.sh` or `e2e-test.sh`, stays
 directly in `scripts/ci/`.
 
+A script that no workflow runs, such as `addroots-load-test.sh`, lives in
+`scripts/dev/`.
+
 A workflow step longer than a few lines of shell goes in such a script rather
 than in its `run:` block, so `make check-shell` lints it.
 
