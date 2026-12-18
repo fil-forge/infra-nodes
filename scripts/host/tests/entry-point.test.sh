@@ -248,6 +248,18 @@ check "removes the flag file again" test ! -e "$FLAG"
 show_output_on_failure "$before"
 
 before=$failures
+new_case "to b, which is already the target, when the status document cannot be read"
+run_entry_point b
+touch "$STUB_STATE/entry-down"
+run_entry_point b
+check "fails" failed
+check "says so" said "could not read the status document"
+check "leaves the flag file in place" test -f "$FLAG"
+check "still reports b as the target" \
+  test "$(gauge)" = 'filone_entry_point_target{target="a"} 0 filone_entry_point_target{target="b"} 1'
+show_output_on_failure "$before"
+
+before=$failures
 new_case "status"
 run_entry_point status
 check "succeeds with no flag directory" succeeded
