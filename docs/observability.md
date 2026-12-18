@@ -799,6 +799,43 @@ boot to that of `filone-openbao-firewall.service`. Staging's machine a ships bot
 {service_name="appliance-staging-eu-central-3-host", unit=~"filone-openbao-(peer|firewall).service"}
 ```
 
+### The entry point
+
+On staging, machine `a`'s host Caddy routes clients to machine `a` or to machine `b`
+([the record](decisions/2026-12-staging-entry-point.md)). `scripts/host/entry-point.sh` writes the
+target to `entry_point.prom` in the textfile collector on machine `a`, each time it runs:
+
+| Metric | Value |
+|---|---|
+| `filone_entry_point_target{target}` | 1 for the machine the flag file names, `a` or `b`, and 0 for the other. No series before the script's first run, when the target is `a`. |
+
+It reports the flag file, not what Caddy does with it. The script checks that the two agree each
+time it runs, and nothing checks between runs.
+
+Staging routing to machine `b`:
+
+```promql
+filone_entry_point_target{target="b"} == 1
+```
+
+Requests machine `b`'s Caddy answered, by site and status code:
+
+```promql
+sum by (host, code) (rate(caddy_http_request_duration_seconds_count{filone_machine="b"}[5m]))
+```
+
+Certificate issuance and renewal on machine `b`:
+
+```logql
+{service_name="appliance-staging-eu-central-3-caddy", filone_machine="b"} | json | logger =~ "tls.*|http.acme_client"
+```
+
+No alert reads any of these, and a target left on `b` after a drill needs none. A standby `b` runs
+no apps, so every site answers 502: the hourly Test nodes run fails its smoke test and posts to
+`filone-alerts`, and infra-central's Caddy 5xx alert fires for each site with traffic. Once `b`
+runs the apps, a target left on `b` breaks nothing and neither fires, so the gauge needs a panel on
+infra-central's `forge-regions` dashboard then.
+
 ### Postgres's WAL rate
 
 Two series measure what archiving Postgres's WAL would cost before archiving is turned on: how fast
