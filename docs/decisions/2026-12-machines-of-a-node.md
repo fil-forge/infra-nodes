@@ -127,6 +127,15 @@ voter. `switchover-openbao.sh` does it on the leader, under the root token:
 
 [Switch over OpenBao](../runbook/switch-over-openbao.md) has the steps.
 
+A **rejoin** brings the machine that led before back as a non-voter. It still holds its old store,
+in which it is the only voter, and started on it, OpenBao 2.7.3 took leadership back within a
+minute and served stale data. `rejoin-openbao.sh` moves that store aside, untouched, and runs
+`join-openbao.sh` on the empty one; the machine was a healthy non-voter in about five seconds, with
+its old node id or a new one. It refuses unless the machine to join answers as the leader, so a
+store is never emptied with no leader to copy it back from. Emptying the store is also the one
+moment a node id can change, which is why a machine keeps an id that predates the letters until its
+first rejoin. [Rejoin the machine that led before](../runbook/rejoin-openbao.md) has the steps.
+
 ## Tokens
 
 Each machine claims its own unseal token from central and mints its own host token. The host token
