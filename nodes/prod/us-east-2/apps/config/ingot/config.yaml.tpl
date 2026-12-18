@@ -41,6 +41,13 @@ task_workers:
 # bucket's commits wait behind its pending ship, and prod's writes land on
 # few buckets, so fewer, larger segments help them most.
 seal_age: 60s
+# Lands the commits queued on a busy bucket together, in one append to its
+# catalog log. A commit here spends about two thirds of its run on that append,
+# and a third of commits wait over half a second for their bucket (measured
+# 2026-12-18). A commit that finds its bucket idle still runs in its request.
+# ingot_bucket_commit_duration_seconds times a commit with its wait, by path:
+# compare it with this on and off.
+batch_commits: true
 upload_service_url: "${SPRUE_URL}"
 upload_service_did: "${SPRUE_DID}"
 upload_receipts_url: "${SPRUE_URL}/receipt"
