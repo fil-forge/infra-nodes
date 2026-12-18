@@ -28,7 +28,8 @@ scripts/host/provision-host-token.sh
    leadership back within a minute and serves what it held when it stopped, and the writes the
    promoted machine took in between are refused there. In a rehearsal that stops only the old
    leader's OpenBao, stop that machine's `filone-reconcile.timer` first: reconcile starts a stopped
-   platform container within five minutes.
+   platform container within five minutes. [Rejoin the machine that led before](rejoin-openbao.md)
+   brings it back as a non-voter on an empty store.
 
 2. On the standby, as root:
 
