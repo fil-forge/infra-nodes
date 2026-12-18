@@ -237,6 +237,10 @@ bao_is_initialised() {
 # openbao-peer-cert.sh init, and the certificate is committed as
 # machines/<letter>/openbao.crt: the pin its peers trust. peers.crt beside them
 # holds every peer's committed pin, for a join run inside the container.
+#
+# A promotion makes a standby's OpenBao the leader and only voter after the
+# leader is lost. promote-openbao.sh does it, by rewriting the standby's own
+# Raft configuration.
 FILONE_OPENBAO_API_PORT=8210
 FILONE_OPENBAO_CLUSTER_PORT=8201
 # The openbao group of the pinned image, which has to read the key. The
@@ -284,6 +288,28 @@ wait_for_bao_active() {
     sleep 2
   done
   return 1
+}
+
+# Whether this machine's OpenBao is the active one, the leader that takes
+# writes. sys/leader needs no token. Only is_self says so: a standby goes on
+# naming the leader it last followed after that leader has died, and after its
+# own restart, so a leader_address does not show that a leader is alive.
+bao_is_active() {
+  [ "$(docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 "$FILONE_BAO_CONTAINER" \
+    bao read -field=is_self sys/leader </dev/null 2>/dev/null)" = true ]
+}
+
+# Print the Raft configuration this machine's OpenBao holds, as JSON: each
+# member's node_id, its address and whether it votes. Read with the host token
+# unless BAO_TOKEN is set. A standby answers from its own copy, with or without
+# a leader.
+raft_configuration() {
+  bao read -format=json sys/storage/raft/configuration </dev/null
+}
+
+# The node ids of the voters in a Raft configuration, separated by spaces.
+raft_voters() { # raft_voters <configuration JSON>
+  jq -r '[.data.config.servers[] | select(.voter) | .node_id] | join(" ")' <<<"$1"
 }
 
 # --- Tokens ----------------------------------------------------------------
@@ -348,6 +374,12 @@ renew_ingot_regionkey_token() {
 # The Raft configuration is readable so report-openbao-peer.sh can count its
 # voters. It names the machines and their cluster addresses, nothing secret.
 #
+# A non-voter can be made a voter so promote-openbao.sh needs no root token: a
+# promotion ends by correcting autopilot's record of the promoted machine.
+# Root on the machine can rewrite the Raft configuration anyway, which is what
+# a promotion does. Demoting a voter and stepping down stay with the root
+# token.
+#
 # Written by provision_host_token, and by import-ca.sh init so a node gains the
 # capture CA lines without a new host token. A policy change applies to tokens
 # already minted under it.
@@ -364,6 +396,9 @@ path "sys/storage/raft/snapshot" {
 }
 path "sys/storage/raft/configuration" {
   capabilities = ["read"]
+}
+path "sys/storage/raft/promote" {
+  capabilities = ["update"]
 }
 path "sys/generate-root-token/attempt" {
   capabilities = ["read", "update", "delete"]
@@ -691,10 +726,13 @@ stamp_openbao_snapshot_success() {
 # A 90-second client timeout, set here rather than left to the CLI's default:
 # on a node with a peer, a write can wait out the 15 to 30 seconds a restarted
 # leader takes to win its election, or travel from a standby to the leader.
+# A caller that asks whether a leader answers at all sets BAO_CLIENT_TIMEOUT
+# and BAO_MAX_RETRIES for the one call.
 bao_in() {
   local container="$1"
   shift
-  docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_CLIENT_TIMEOUT=90s -e BAO_TOKEN \
+  docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 \
+    -e "BAO_CLIENT_TIMEOUT=${BAO_CLIENT_TIMEOUT:-90s}" -e BAO_MAX_RETRIES -e BAO_TOKEN \
     "$container" bao "$@"
 }
 
