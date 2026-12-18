@@ -26,7 +26,8 @@ every pass. Caddy's request metrics, also every minute: counts, durations and si
 handler, method and status code, which is where the public error rate is read from. Staging also
 ships per-container CPU, memory, network and I/O from cAdvisor every fifteen seconds.
 `prod/us-east-2` ships per-container metrics from a cAdvisor inside its Alloy container every
-minute, limited to CPU usage, memory working set, the CPU and memory limits and OOM kills;
+minute, limited to CPU usage, CPU throttling, memory working set, the CPU and memory limits and
+OOM kills;
 [Container metrics on prod/us-east-2](#container-metrics-on-produs-east-2) below says what that takes.
 Each staging and prod container with a CPU and memory limit in its Compose file has it reported as
 `container_spec_memory_limit_bytes` and `container_spec_cpu_quota`; the capacity alerts read usage
@@ -280,6 +281,25 @@ disk, network and per-process series:
 | `container_spec_memory_limit_bytes`      | Memory capacity alert                                       |
 | `container_spec_cpu_quota`, `container_spec_cpu_period` | CPU capacity alert                           |
 | `container_oom_events_total`             | OOM kills of a process the container survives              |
+| `container_cpu_cfs_periods_total`, `container_cpu_cfs_throttled_periods_total`, `container_cpu_cfs_throttled_seconds_total` | Whether the kernel throttled a container at its CPU limit |
+
+The three `container_cpu_cfs_*` counters come only for a container with a CPU limit, one series of
+each. On 2026-12-18 that was four containers on prod/us-east-2 (Ingot, Piri, Postgres and OpenBao)
+and OpenBao on staging's machine B, so about fifteen series. Staging's machine A already ships them
+from the host's own cAdvisor. The kernel enforces a limit over 100ms periods, so a container whose
+usage averages below its limit can still be throttled in bursts; usage alone does not show that.
+The share of periods in which each container was throttled:
+
+```promql
+sum by (service_name, instance) (rate(container_cpu_cfs_throttled_periods_total{job="cadvisor"}[5m]))
+  / sum by (service_name, instance) (rate(container_cpu_cfs_periods_total{job="cadvisor"}[5m]))
+```
+
+And the time it spent throttled, in seconds per second:
+
+```promql
+sum by (service_name, instance) (rate(container_cpu_cfs_throttled_seconds_total{job="cadvisor"}[5m]))
+```
 
 `container_start_time_seconds` is not shipped. The cAdvisor in Alloy v1.18.1 (0.54.1) reports
 Docker's creation time there, which a restart in place leaves unchanged; reporting the start time
