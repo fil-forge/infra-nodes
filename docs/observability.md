@@ -1016,8 +1016,8 @@ reporting" does not match, so a report on A that stops raises nothing.
 ZFS caches the pool's data in RAM, in the ARC, and the kernel counts the ARC as used memory.
 `node_memory_MemAvailable_bytes` therefore leaves it out, and on `prod/us-east-2` it can read
 almost nothing available while most of the RAM is cache ZFS gives back under pressure. ZFS shrinks
-the ARC down to its floor, `c_min`, and no further. The ARC is capped at 300 GiB on that host;
-[the storage record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-300-gib) says how
+the ARC down to its floor, `c_min`, and no further. The ARC is capped at 256 GiB on that host;
+[the storage record](decisions/2026-11-prod-us-east-2.md#the-arc-is-capped-at-256-gib) says how
 the cap was sized.
 
 Every field of `/proc/spl/kstat/zfs/arcstats` arrives as `node_zfs_arc_<field>`, about 150 series
