@@ -67,8 +67,12 @@ x-piri-base: &piri-base
   # On 2026-12-15 it sat at 16 CPUs while uploads overlapped the CommP work
   # of blobs accepted an hour before, Ingot's calls to the upload service
   # went from 0.25 to 3.6 s at p99, and the host had 86 cores idle, so it
-  # gets 32 (Shortcut 2167).
-  mem_limit: 32g
+  # gets 32 (Shortcut 2167). On 2026-12-18 an import kept up to 206 uploads
+  # of about 200 MiB open at once, and at 32 GiB the kernel killed Piri twice
+  # at 02:20 UTC, with 28 GiB of anonymous memory each time. Its memory grew
+  # with the uploads in flight, 130 to 200 MiB each, so it gets 64 GiB; the
+  # ZFS ARC cap came down to make room (docs/decisions/2026-11-prod-us-east-2.md).
+  mem_limit: 64g
   cpus: 32
   restart: unless-stopped
   networks: [filone]

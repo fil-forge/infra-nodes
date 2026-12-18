@@ -39,6 +39,6 @@ mkdir -p "$ROOT/etc/modprobe.d"
 printf 'options zfs zfs_arc_max=17179869184\n' >"$ROOT/etc/modprobe.d/zfs.conf"
 ROOT_BEFORE="$(root_tree)"
 expect_check_failure "zfs arc cap"
-check "shows how the file differs" said '+options zfs zfs_arc_max=322122547200'
+check "shows how the file differs" said '+options zfs zfs_arc_max=274877906944'
 
 finish
