@@ -56,8 +56,8 @@ EXPECT_PIRI_QUOTA=$((50 * GIB))
 EXPECT_SEGMENTS_QUOTA=$((POOL_SIZE * 5 / 100 / MIB * MIB))
 EXPECT_BLOBS_QUOTA=$((POOL_SIZE * 50 / 100 / MIB * MIB))
 EXPECT_BLOB_BUDGET=$((EXPECT_BLOBS_QUOTA * 80 / 100))
-# 300 GiB, written out so that a change to the script's arithmetic shows.
-EXPECT_ZFS_CONF='options zfs zfs_arc_max=322122547200'
+# 256 GiB, written out so that a change to the script's arithmetic shows.
+EXPECT_ZFS_CONF='options zfs zfs_arc_max=274877906944'
 
 failures=0
 current=""
