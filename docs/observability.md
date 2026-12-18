@@ -947,10 +947,12 @@ WAL-G's errors for each segment go to the Postgres container's log, here staging
 
 ### The ZFS pool
 
-`prod/us-east-2` keeps its state on one ZFS pool, `data`, a mirror of two drives. When one drive
-fails the pool runs on the other and every container keeps serving, so the pool's own state is the
-only sign. Staging's machine A, a host that also runs other workloads, keeps the Piris and OpenBao on
-its pool `sp-pool`.
+`prod/us-east-2` keeps its state on the ZFS pool `data`, a mirror of one partition of each of two
+drives, and Ingot's cache on `blobcache`, a stripe of the other partitions. When one drive fails,
+the cache pool fails with it and Ingot stops serving, while the state pool runs on the other drive
+and the platform and Piri keep serving. The pools' states say which drive it was. Staging's
+machine A, a host that also runs other workloads, keeps the Piris and OpenBao on its pool
+`sp-pool`.
 
 The state comes from the node exporter's zfs collector, which reads it from the kernel on every
 scrape. `node_zfs_zpool_state` has one series per pool and state (`online`, `degraded`, `faulted`,

@@ -12,10 +12,16 @@
 > ([decision](2026-12-staging-postgres-18.md)). Where "Platform services" below says dev and
 > staging run `postgres:16-alpine` and will move to glibc's `C.UTF-8`, it describes the state and
 > the plan before that.
+>
+> **Update 2026-12-18:** The two NVMe drives are split into a mirrored state pool and a striped
+> pool for Ingot's cache alone ([Ingot's cache has a pool of its
+> own](#ingots-cache-has-a-pool-of-its-own)). The sections on the pools, encryption, unlocking at
+> boot, the datasets and setting up the pools describe that layout.
 
 `prod/us-east-2` is the first production FilOne appliance. It runs on IST-1, a provider's
-bare-metal machine with Ubuntu 26.04, and keeps its state on an encrypted ZFS mirror of the host's
-two NVMe drives. It runs one Piri, whose blobs go to the site's disk array over an S3 interface,
+bare-metal machine with Ubuntu 26.04. It keeps its state on an encrypted ZFS mirror of one
+partition of each of the host's two NVMe drives, and Ingot's cache on an encrypted stripe of the
+other partitions. It runs one Piri, whose blobs go to the site's disk array over an S3 interface,
 and one Ingot. The platform project and the apps are provisioned together.
 
 The node's directory is `nodes/prod/us-east-2`, modelled on `nodes/staging/eu-central-3`, the other
@@ -49,28 +55,36 @@ UFW does not filter the ports Docker publishes, so the node's Compose files deci
 are reachable. Caddy publishes 80 and 443 on every host address. The host has one public address
 today. If it gains a second, both ports must be bound to the public address alone.
 
-## The pool
+## The pools
 
-The two 7.68 TB NVMe drives form one ZFS mirror, a pool named `data` mounted at `/mnt/data`, with
-about 6.9 TiB usable. Either drive can fail without losing data or stopping the node. The operating
-system stays on its own disk. The node's control and data directories go on the pool, under
-`/mnt/data/fil-one`.
+Each 7.68 TB NVMe drive has two partitions. The first partitions, 512 GiB each, form a ZFS mirror,
+the state pool `data`, mounted at `/mnt/data`, with about 508 GiB usable. The second partitions,
+the rest of each drive, form a stripe, the cache pool `blobcache`, about 12.97 TiB, which holds
+Ingot's cache and nothing else. The operating system stays on its own disk. The node's control and
+data directories go on the state pool, under `/mnt/data/fil-one`, and the cache pool's one dataset
+mounts at `/mnt/data/fil-one/ingot/blobs`, where Ingot's data directory is bound from.
+
+Either drive can fail without losing state: the state pool runs on the other drive's partition.
+The cache pool does not survive it, and the node runs without Ingot until the cache pool is built
+again on the surviving drive; [Ingot's cache has a pool of its
+own](#ingots-cache-has-a-pool-of-its-own) says why that costs nothing but time.
 
 | Setting | Value | Why |
 |---|---|---|
-| Layout | a mirror of both NVMe drives, named by `/dev/disk/by-id` | `nvme0n1`-style names can change between boots |
+| Layout | `data`: a mirror of partition 1 of both drives; `blobcache`: a stripe of partition 2 of both; each named by `/dev/disk/by-id` | `nvme0n1`-style names can change between boots |
 | `ashift` | 12 | 4 KiB blocks, which suits NVMe; fixed at creation |
 | `autotrim` | on | returns freed space to the SSDs |
 | `compression` | lz4 | costs almost no CPU and usually saves space |
 | `atime` | off | no metadata write on every read |
 | `xattr`, `acltype` | `sa`, `posixacl` | the usual settings for Linux |
 
-Ubuntu's ZFS package scrubs the pool on the second Sunday of each month and trims it on the first.
+Both pools share these settings. Ubuntu's ZFS package scrubs every pool on the second Sunday of
+each month and trims it on the first.
 
-After one drive fails, the pool and the containers keep running. The node therefore reports the
-pool's state, its scrub results and its error counters, and central alerts on them, so that
-on-call replaces the drive before a second failure loses the pool. `docs/observability.md` lists
-the series.
+After one drive fails, the state pool and the platform keep running. The node therefore reports
+each pool's state, its scrub results and its error counters, and central alerts on them, so that
+on-call replaces the drive before a second failure loses the state pool. `docs/observability.md`
+lists the series.
 
 ## The ARC is capped at 256 GiB
 
@@ -130,12 +144,13 @@ initramfs held `zfs.ko`; available memory rose from 57 GiB to 119 GiB. The cap w
 
 ## Encryption
 
-The whole pool is encrypted with ZFS native encryption (`aes-256-gcm`), set on the pool's root
-dataset so that everything created on the pool inherits it. The key is 64 hex characters in
-`/etc/zfs/keys/data.key` on the OS disk, readable by root only. A copy is kept in the team password
-manager, because without the key the pool's data cannot be read and a failed OS disk would take the
-only copy with it. The key loads unattended at boot, so the node comes back after a reboot with nobody at
-the console.
+Both pools are encrypted with ZFS native encryption (`aes-256-gcm`), set on each pool's root
+dataset so that everything created on the pool inherits it. One key unlocks both: 64 hex characters
+in `/etc/zfs/keys/data.key` on the OS disk, readable by root only. Each pool wraps its own master
+key with it; a second key file beside the first on the same disk would protect nothing more. A copy
+is kept in the team password manager, because without the key the state pool's data cannot be read
+and a failed OS disk would take the only copy with it. The key loads unattended at boot, so the
+node comes back after a reboot with nobody at the console.
 
 This protects the data on the NVMe drives when they leave the machine without the OS disk, for
 example on a drive return. It does not protect against someone who has the OS disk, the whole
@@ -144,28 +159,31 @@ machine or root on it, because the OS disk holds the key and the node's tokens u
 ## Unlocking at boot
 
 Ubuntu 26.04, with ZFS 2.4, ships `zfs-load-key.service` masked, so nothing loads a key file at boot on its own. A
-local unit, `zfs-load-key-data.service`, loads the key before `zfs-mount.service` mounts
-the pool.
+local unit, `zfs-load-key-data.service`, loads both pools' keys before `zfs-mount.service` mounts
+them, the state pool's first, so a cache pool that did not import still leaves the state pool
+mounted. The unit keeps the name it had when it loaded the state pool alone.
 
-Docker must not start the containers before the pool is mounted, or Postgres would initialise a
-new, empty cluster on the OS disk. Two checks prevent that. The node's Compose files set
+Docker must not start the containers before the pools are mounted, or Postgres would initialise a
+new, empty cluster on the OS disk, and Ingot would fill the state pool with its cache. Two checks
+prevent that. The node's Compose files set
 `create_host_path: false` on every bind of data, under `/mnt` or `/var/lib/fil-one`, so a container
 fails to start when its directory is missing ([#252](https://github.com/fil-forge/infra-nodes/pull/252)). That check passes when a
 dataset is unmounted but its mount point still exists as an empty directory in the dataset above
-it. So a drop-in for `docker.service` also makes Docker wait for `zfs-mount.service` and refuse to
-start while the pool is missing or any dataset on it is unmounted. Once the pool is fixed,
+it, as `ingot/blobs` does in `data/fil-one/ingot`. So a drop-in for `docker.service` also makes
+Docker wait for `zfs-mount.service` and refuse to start while the state pool or the cache dataset
+is missing, or any dataset of either is unmounted. Once the pools are fixed,
 `systemctl reset-failed docker.service docker.socket` clears the failed starts so Docker can start
 again.
 
 The bootstrap script's test also fails when a bind under `/mnt` in the node's Compose files lies
-outside the datasets bootstrap creates.
+outside the datasets bootstrap creates and the cache dataset.
 
 ## The checkout
 
 The node's checkout of this repository is at `/opt/fil-one/infra-nodes` on the OS disk, the path
 the cloud nodes use. The node's bootstrap refuses to run from anywhere else.
 
-The checkout holds no state. Secrets are rendered to a tmpfs, the node's state is on the pool, and
+The checkout holds no state. Secrets are rendered to a tmpfs, the node's state is on the state pool, and
 the repository is public, so the pool's encryption and redundancy protect nothing in it. On the OS
 disk the scripts are still there when the pool is locked or missing, which on a host with no
 console is when the person repairing it needs them. A lost OS disk takes the pool's key file, the
@@ -178,40 +196,48 @@ the directory a checkout cloned below that path would already occupy.
 
 ## Datasets
 
-The pool is created with its root dataset only. Bootstrap creates one dataset under `data/fil-one`
-for each kind of state, mounted at the same path under `/mnt/data/fil-one`, following the fast pool
-layout in the
-[appliance layout RFC](https://github.com/fil-one/RFC/blob/f0a3e7ad24a4a946cc05838bcce9a05a3bc84ba6/rfcs/2026-10-appliance-layout-and-disaster-recovery.md#fast-pool).
+On the state pool, bootstrap creates one dataset under `data/fil-one` for each kind of state,
+mounted at the same path under `/mnt/data/fil-one`. The cache pool's one dataset, `blobcache/blobs`,
+mounted at `/mnt/data/fil-one/ingot/blobs`, is created by hand with the pool, because the Docker
+drop-in keeps Docker down until it exists and bootstrap needs Docker; bootstrap checks it. The
+cache pool's root dataset mounts nowhere.
 
 | Dataset | Holds | Size |
 |---|---|---|
-| `control/postgres` | the Postgres cluster | reservation, 20% of the pool |
-| `control/openbao` | OpenBao's raft store | reservation, 10 GiB |
-| `control/state` | reconcile's state, the node's status document and the deploy metrics | quota, 50 GiB |
-| `control/caddy` | Caddy's certificates and ACME account keys | quota, 1 GiB |
-| `control/alloy` | the write-ahead log Alloy buffers telemetry in | quota, 10 GiB |
-| `piri` | Piri's config and the key store holding its wallet key | quota, 50 GiB |
-| `ingot/segments` | Ingot's segments | quota, 5% of the pool |
-| `ingot/blobs` | Ingot's spool and cache | quota, 50% of the pool; 1 MiB records |
+| `data/fil-one/control/postgres` | the Postgres cluster | reservation, 50% of the state pool |
+| `data/fil-one/control/openbao` | OpenBao's raft store | reservation, 10 GiB |
+| `data/fil-one/control/state` | reconcile's state, the node's status document and the deploy metrics | quota, 50 GiB |
+| `data/fil-one/control/caddy` | Caddy's certificates and ACME account keys | quota, 1 GiB |
+| `data/fil-one/control/alloy` | the write-ahead log Alloy buffers telemetry in | quota, 10 GiB |
+| `data/fil-one/piri` | Piri's config and the key store holding its wallet key | quota, 50 GiB |
+| `data/fil-one/ingot/segments` | Ingot's segments, the catalog log | quota, 50 GiB |
+| `blobcache/blobs` | Ingot's data directory: its cache and its token store | the whole cache pool; 1 MiB records |
 
 A reservation keeps space for Postgres and OpenBao however full the rest of the pool gets. A quota
-stops one kind of state from growing into the space the others share. The quotas of
-`control/caddy` and `control/alloy` are a first guess, to be corrected once the node has run.
+stops one kind of state from growing into the space the others share. With the cache on a pool of
+its own, Postgres is the only dataset on the state pool without a cap, so its reservation guards it
+only against the capped ones, and it can grow past the reservation into the rest of the pool. The
+quotas of `control/caddy` and `control/alloy` are a first guess, to be corrected once the node has
+run.
 
 OpenBao's store is the `control/openbao` dataset's own mount point, which cannot be renamed. A
 restore that moves a damaged store aside therefore copies its contents aside and empties the
 directory. The files move only while OpenBao is stopped, and the move refuses to run while its
 container is running.
 
-Ingot's byte budget for its spool and cache, `INGOT_LOCAL_BLOB_MAX_BYTES`, is 80% of the
-`ingot/blobs` quota. Request bodies in flight are written above the budget and need room there, and
-central pages when an Ingot volume has less than 10% free. Bootstrap prints the value, and
-`node.env` commits it before the apps are provisioned: `provision-apps.sh` refuses to start
-without it. The 2026-11-20 run printed 3071760610099, 80% of the 3839700762624-byte quota.
+Ingot's byte budget for its cache, `INGOT_LOCAL_BLOB_MAX_BYTES`, is 80% of the cache pool's size.
+Request bodies in flight are written above the budget and need room there, and ZFS keeps back part
+of the pool for itself, so the budget leaves at least 17% of the dataset free, above the 10% at
+which central pages for an Ingot volume. Bootstrap prints the value, and `node.env` commits it before the
+apps are provisioned: `provision-apps.sh` refuses to start without it. A stripe of the two
+partitions above is 830 metaslabs of 16 GiB, 14259291422720 bytes, so the budget is
+11407433138176.
 
 ## Ingot's cache uses 1 MiB records
 
-`ingot/blobs` is created with `recordsize=1M`. The other datasets keep the pool's 128K default.
+Ingot's cache dataset is created with `recordsize=1M`. The other datasets keep the pool's 128K
+default. The measurements below were taken on the mirror, before the cache moved to a pool of its
+own, where the same record size applies.
 
 At 128K records the pool accepted less than Ingot wrote. Measured on 2026-12-18:
 
@@ -240,21 +266,104 @@ cache has been written. The logical rate is the dirty bytes per completed transa
 `/proc/spl/kstat/zfs/data/txgs` over the groups' open time, and the per-drive rate is
 `rate(node_disk_written_bytes_total{device=~"nvme[01]n1"}[1h])` in Grafana. If the pool still
 accepts at most about 0.76 GB/s of logical writes at the same hour of day after that, the record
-size was not the limit. To reverse it, run `zfs set recordsize=128K
-data/fil-one/ingot/blobs` and drop the record size from the datasets table in
-`scripts/host/bootstrap-prod-us-east-2.sh`; the cache turns back over the same way.
+size was not the limit. To reverse it, run `zfs set recordsize=128K blobcache/blobs` and change
+`CACHE_RECORDSIZE` in `scripts/host/bootstrap-prod-us-east-2.sh`; the cache turns back over the
+same way.
+
+## Ingot's cache has a pool of its own
+
+Ingot's cache has the cache pool, a stripe of one partition of each drive, and the node's state
+has the state pool, a mirror of the other partitions; the split was decided on 2026-12-18. A
+stripe writes each byte to one drive, so the cache can take writes at up to twice the rate the
+mirror of whole drives could. The
+[appliance layout RFC](https://github.com/fil-one/RFC/blob/f0a3e7ad24a4a946cc05838bcce9a05a3bc84ba6/rfcs/2026-10-appliance-layout-and-disaster-recovery.md#fast-pool)
+puts state and cache on one fast pool; this node departs from it for that rate.
+
+Ingot's PUT writes every byte of a body into its local cache as it streams the body to Piri, so the
+node can ingest no faster than the cache's pool accepts writes. On the mirror each drive wrote
+every byte, and one PM983 sustained 1.07 GB/s at 03:00 UTC on 2026-12-18, falling to 0.69 GB/s by
+17:00, while the pool held 99.5% of its write transactions in the ZFS write throttle; [Ingot's cache
+uses 1 MiB records](#ingots-cache-uses-1-mib-records) has the measurements. The stripe's ceiling is
+the two drives together, about 1.4 to 2.1 GB/s at the same hours, an estimate from those rates that
+the first day of ingest on the new layout tests.
+
+The split also takes Postgres, OpenBao and Ingot's catalog log out of the cache's write throttle.
+ZFS limits dirty data and syncs transaction groups per pool, so a cache that fills its pool's
+budget no longer delays a Postgres commit or a catalog segment. Both pools still share the two
+drives, so a cache writing at a drive's full rate still slows the state pool's writes at the
+device.
+
+The cache is not copied when the drives are split. Every file in it is a copy of a blob Piri
+already holds: a body enters the cache only once Piri has accepted it, and a read that misses the
+cache goes to Piri. An empty cache costs read latency until it refills, and nothing else. The
+state, about 26 GB on 2026-12-18, is saved to the OS disk as raw ZFS streams, which stay
+encrypted, and received into the new state pool. [The runbook](../RUNBOOK.md#rebuilding-produs-east-2s-storage)
+gives the procedure.
+
+### Sizing
+
+| Pool | Layout | Size |
+|---|---|---|
+| `data` | mirror of two 512 GiB partitions | 508 GiB, 127 metaslabs of 4 GiB |
+| `blobcache` | stripe of two 7131736903680-byte partitions | 14259291422720 bytes (12.97 TiB), 830 metaslabs of 16 GiB |
+
+The state partition is 512 GiB, about 20 times the state on 2026-12-18. Postgres used 25.6 GB, 18
+GB of it one queue table, `ingot.queue_bucket_tasks`, and the rest of the state was under 150 MB.
+Postgres's growth rate is not yet measured: the cluster dates from 2026-11-20, and most of its rows
+arrived with the IST-1 import from about 2026-12-12.
+`node_filesystem_avail_bytes{mountpoint="/mnt/data/fil-one/control/postgres"}` in Grafana gives it.
+`ingot/segments` gets a fixed 50 GiB quota; 5% of the old pool was 384 GB, and it held 109 MB.
+
+The state partition can grow later without moving state, because the cache can be thrown away:
+destroy the cache pool, delete partition 2 on both drives, enlarge partition 1, create partition 2
+and the cache pool again, and run `zpool online -e data` on both state partitions. The kernel must
+see the larger partitions first, which on drives in use can take a reboot.
+
+The budget, 80% of the cache pool, is 11.4 TB. Ingot's cache TTL bounds the cache below that in
+practice: prod sets no `cache_ttl`, so a blob leaves the cache an hour after it was written or last
+read, and the 2.65 TB the cache held on 2026-12-18 is about an hour of ingest at 0.7 to 1 GB/s. At
+2 GB/s an hour is 7.2 TB, still under the budget.
+
+### When a drive fails
+
+The state pool runs degraded on the other drive, as the mirror of whole drives did. Postgres,
+OpenBao and Piri keep running, and Piri keeps proving.
+
+The cache pool fails with the drive. ZFS suspends the pool, and every read or write to it blocks
+(the pool's `failmode` is ZFS's default, `wait`), so Ingot stops serving: uploads in flight fail,
+and reads hang until Ingot is stopped. No data is lost, since every cached blob is also in Piri's
+store. A reboot in this state brings the state pool back and leaves the cache pool unimported, so
+the Docker drop-in refuses to start Docker, and nothing runs, Piri included, until the cache pool
+exists again. That is deliberate: without it, Ingot would start on the empty `ingot/blobs`
+directory on the state pool and fill the pool Postgres is on.
+
+Recovery has two stages, and the runbook's "A drive of prod/us-east-2 has failed" gives the
+commands:
+
+1. Until the drive is replaced, the cache pool is created again on the surviving drive's second
+   partition alone, with an empty cache, and Ingot runs on it at one drive's write rate. That pool
+   is about 7.1 TB, smaller than the 11.4 TB budget, so Ingot runs either with `INGOT_LOCAL_BLOB_MAX_BYTES`
+   lowered to 80% of the one-partition pool, or with `cache_writes: false` in its config, which
+   drops each body's local copy once Piri accepts it and keeps only bodies in flight on disk. Every
+   read then goes to Piri. Bootstrap's checks refuse this layout, so bootstrap is not run until the
+   drive is replaced.
+2. The new drive is partitioned like the surviving one. Its first partition replaces the failed
+   member of the state pool, and its second joins the cache pool as a second top-level vdev, after
+   which bootstrap's checks pass and the budget goes back to the committed value.
 
 ## Bootstrap changes nothing it did not create
 
-`scripts/host/bootstrap-prod-us-east-2.sh` first checks the host against this record: the pool, its
-encryption and key file, the key unit, the Docker drop-in and the SSH rule. A failed check names
-itself and stops the run before anything changes.
+`scripts/host/bootstrap-prod-us-east-2.sh` first checks the host against this record: both pools,
+their layouts on the same two drives, their encryption and key file, the key unit, the Docker
+drop-in and the SSH rule. A failed check names itself and stops the run before anything changes.
 
-An existing dataset whose reservation, quota, mount point or, for `ingot/blobs`, record size
+An existing dataset whose reservation, quota, mount point or, for `blobcache/blobs`, record size
 differs from the table above, that is unmounted, that has `canmount` set to anything but `on` and so would stay unmounted after a reboot,
-or that has an encryption root other than the pool, which the key unit would not unlock, is reported
-and left alone. So is a quota or reservation on the pool's root dataset or on a dataset above the
-six: a quota there caps them all together, and a reservation takes space they were promised. So is an existing `/etc/docker/daemon.json` that differs from the log
+or that has an encryption root other than its pool, which the key unit would not unlock, is reported
+and left alone. So is a quota or reservation on a pool's root dataset or on a dataset above the
+others: a quota there caps them all together, and a reservation takes space they were promised. So
+is a `data/fil-one/ingot/blobs` dataset, which would take the cache dataset's mount point on the
+state pool. So is an existing `/etc/docker/daemon.json` that differs from the log
 rotation bootstrap would write, and an existing `/etc/modprobe.d/zfs.conf` that differs from the
 ARC cap. A smaller quota on a dataset that holds data, or a Docker restart
 under running containers, is not a change to apply unattended. A second run changes nothing.
@@ -348,29 +457,49 @@ stopped while any of its settings is still a placeholder. The service reads the 
 pack keys derive from as a file, which the deploy renders from the node's OpenBao onto a
 memory-backed directory.
 
-## Setting up the pool
+## Setting up the pools
 
 As root, after checking with `wipefs -n` that both drives are blank:
 
 ```sh
-apt install -y zfsutils-linux
+apt install -y zfsutils-linux gdisk
 
 install -d -m 700 /etc/zfs/keys
 (umask 077; openssl rand -hex 32 | tr -d '\n' > /etc/zfs/keys/data.key)
 cat /etc/zfs/keys/data.key; echo   # copy into the password manager now
 
-zpool create -o ashift=12 -o autotrim=on \
-  -O compression=lz4 -O atime=off -O xattr=sa -O acltype=posixacl \
-  -O encryption=aes-256-gcm -O keyformat=hex -O keylocation=file:///etc/zfs/keys/data.key \
-  -O mountpoint=/mnt/data \
-  data mirror /dev/disk/by-id/nvme-<first drive> /dev/disk/by-id/nvme-<second drive>
+D1=/dev/disk/by-id/nvme-<first drive>
+D2=/dev/disk/by-id/nvme-<second drive>
+for d in "$D1" "$D2"; do
+  sgdisk -a 2048 \
+    -n 1:2048:+512G -t 1:BF01 -c 1:filone-state \
+    -n 2:0:0        -t 2:BF01 -c 2:filone-cache "$d"
+done
+udevadm settle
+
+COMMON='-o ashift=12 -o autotrim=on -O compression=lz4 -O atime=off -O xattr=sa -O acltype=posixacl
+  -O encryption=aes-256-gcm -O keyformat=hex -O keylocation=file:///etc/zfs/keys/data.key'
+zpool create $COMMON -O mountpoint=/mnt/data data mirror "$D1-part1" "$D2-part1"
+zpool create $COMMON -O mountpoint=none blobcache "$D1-part2" "$D2-part2"
+```
+
+Use the drives' `nvme-<model>_<serial>` names, not the `_1` aliases beside them. `sgdisk -n 2:0:0`
+gives partition 2 the rest of the drive. Naming no vdev type makes each partition-2 a top-level
+vdev of its own, a stripe.
+
+The cache dataset mounts inside `data/fil-one/ingot`, so that dataset comes first. Bootstrap
+creates the other datasets under it later and leaves the two that exist as they are:
+
+```sh
+zfs create -p data/fil-one/ingot
+zfs create -o recordsize=1M -o mountpoint=/mnt/data/fil-one/ingot/blobs blobcache/blobs
 ```
 
 The key unit, `/etc/systemd/system/zfs-load-key-data.service`:
 
 ```ini
 [Unit]
-Description=Load the ZFS encryption key for the data pool
+Description=Load the ZFS encryption keys for the data and blobcache pools
 DefaultDependencies=no
 After=zfs-import.target
 Before=zfs-mount.service
@@ -379,6 +508,7 @@ Before=zfs-mount.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh -c 'zfs get -H -o value keystatus data | grep -qx available || zfs load-key data'
+ExecStart=/bin/sh -c 'zfs get -H -o value keystatus blobcache | grep -qx available || zfs load-key blobcache'
 
 [Install]
 WantedBy=zfs-mount.service
@@ -392,7 +522,7 @@ Wants=zfs-mount.service
 After=zfs-mount.service
 
 [Service]
-ExecStartPre=/bin/sh -c 'zfs list -H -o name data >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data | grep -vqx yes'
+ExecStartPre=/bin/sh -c 'zfs list -H -o name data blobcache/blobs >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data blobcache/blobs | grep -vqx yes'
 ```
 
 ```sh
@@ -400,14 +530,16 @@ systemctl daemon-reload
 systemctl enable zfs-load-key-data.service
 ```
 
-Before anything writes to the pool, check that the key loads from the file. Exporting and
-re-importing the pool leaves it as it is at boot, locked and unmounted:
+Before anything writes to the pools, check that the keys load from the file. Exporting and
+re-importing the pools leaves them as they are at boot, locked and unmounted:
 
 ```sh
+zpool export blobcache
 zpool export data
 zpool import data
+zpool import blobcache
 systemctl restart zfs-load-key-data.service zfs-mount.service
-zfs get -r -t filesystem keystatus,mounted data   # available, yes
+zfs get -r -t filesystem keystatus,mounted data blobcache   # every key available; all mounted but blobcache itself
 ```
 
 A reboot at a quiet moment confirms the boot order.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare the IST-1 host for the prod/us-east-2 FilOne appliance.
 #
-# One host, as with bootstrap-staging-eu-central-3.sh: the pool, the dataset
+# One host, as with bootstrap-staging-eu-central-3.sh: the pools, the dataset
 # layout and the checks below are this machine's, and another node gets a
 # script of its own.
 #
@@ -21,12 +21,15 @@
 # it needs nothing the pool gives, and on the OS disk the scripts are still
 # there for whoever repairs a pool that is locked or missing.
 #
-# The host arrives with its ZFS pool built, its key unit and Docker drop-in in
-# place, and SSH admitted from the jump host only, all as
-# docs/decisions/2026-11-prod-us-east-2.md records. Section 1 checks
-# all of that, and everything the later sections would refuse, before
-# anything changes; a failed check stops the run and names itself. Section 2
-# creates the node's datasets, section 3 sets Docker's log rotation, section 4
+# The host arrives with its two ZFS pools built, its key unit and Docker
+# drop-in in place, and SSH admitted from the jump host only, all as
+# docs/decisions/2026-11-prod-us-east-2.md records: data, a mirror of the first
+# partition of each NVMe drive, holds the node's state, and blobcache, a stripe
+# of the second partitions, holds Ingot's cache in its one dataset,
+# blobcache/blobs, created with the pool. Section 1 checks all of that, and
+# everything the later sections would refuse, before anything changes; a
+# failed check stops the run and names itself. Section 2 creates the node's
+# datasets on the state pool, section 3 sets Docker's log rotation, section 4
 # caps the ZFS ARC from the next boot on, and section 5 does what the staging
 # bootstrap does for FilOne's own paths, network, node.conf and units.
 #
@@ -50,9 +53,17 @@ CHECKOUT=/opt/fil-one/infra-nodes
 RUNNING_FROM="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
 NODE=prod/us-east-2
 NODE_CONF=/etc/fil-one/node.conf
+# The state pool.
 POOL=data
 POOL_MOUNTPOINT=/mnt/data
+# Both pools are unlocked by the one key file.
 POOL_KEYLOCATION=file:///etc/zfs/keys/data.key
+# The cache pool. Its root dataset mounts nowhere, and its one dataset mounts
+# where Ingot's data directory is bound from, inside the state pool's tree.
+CACHE_POOL=blobcache
+CACHE_DATASET=$CACHE_POOL/blobs
+CACHE_MOUNTPOINT=$POOL_MOUNTPOINT/fil-one/ingot/blobs
+# The key unit keeps the name it had when it loaded the state pool alone.
 KEY_UNIT=zfs-load-key-data.service
 DOCKER_DROPIN=/etc/systemd/system/docker.service.d/10-zfs-mounted.conf
 KEY_UNIT_FILE=/etc/systemd/system/$KEY_UNIT
@@ -65,6 +76,10 @@ FILONE_SUBNET=172.18.0.0/16
 
 MIB=1048576
 GIB=$((1024 * MIB))
+# The cache dataset's record size. Ingot's cache files average 226 MB, and
+# larger records write them in fewer, larger writes and free them in fewer
+# blocks when Ingot evicts. See docs/decisions/2026-11-prod-us-east-2.md.
+CACHE_RECORDSIZE=$((1 * MIB))
 # The ZFS ARC's ceiling, sized in docs/decisions/2026-11-prod-us-east-2.md
 # from the memory everything else on the host needs.
 ARC_MAX=$((256 * GIB))
@@ -160,11 +175,13 @@ zfs_modprobe_conf() {
 }
 
 # The key unit, as docs/decisions/2026-11-prod-us-east-2.md gives it: it loads
-# the pool's key before zfs-mount.service mounts the pool.
+# both pools' keys before zfs-mount.service mounts them. The state pool's
+# comes first, so a cache pool that did not import leaves the state pool
+# unlocked and mounted.
 key_unit() {
   cat <<'INI'
 [Unit]
-Description=Load the ZFS encryption key for the data pool
+Description=Load the ZFS encryption keys for the data and blobcache pools
 DefaultDependencies=no
 After=zfs-import.target
 Before=zfs-mount.service
@@ -173,6 +190,7 @@ Before=zfs-mount.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh -c 'zfs get -H -o value keystatus data | grep -qx available || zfs load-key data'
+ExecStart=/bin/sh -c 'zfs get -H -o value keystatus blobcache | grep -qx available || zfs load-key blobcache'
 
 [Install]
 WantedBy=zfs-mount.service
@@ -180,8 +198,8 @@ INI
 }
 
 # The Docker drop-in, as docs/decisions/2026-11-prod-us-east-2.md gives
-# it: Docker waits for the pool to mount and refuses to start while the pool is
-# missing or any dataset on it is unmounted.
+# it: Docker waits for the pools to mount and refuses to start while the state
+# pool or the cache dataset is missing, or any dataset of either is unmounted.
 docker_dropin() {
   cat <<'INI'
 [Unit]
@@ -189,7 +207,7 @@ Wants=zfs-mount.service
 After=zfs-mount.service
 
 [Service]
-ExecStartPre=/bin/sh -c 'zfs list -H -o name data >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data | grep -vqx yes'
+ExecStartPre=/bin/sh -c 'zfs list -H -o name data blobcache/blobs >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data blobcache/blobs | grep -vqx yes'
 INI
 }
 
@@ -238,140 +256,207 @@ if [ "${BASH_REMATCH[1]}" -lt 2 ] ||
   fail "compose version" "Docker Compose $compose_version is installed; FilOne needs 2.40 or later"
 fi
 
-zpool list -H -o name "$POOL" >/dev/null 2>&1 ||
-  fail "pool imported" "pool '$POOL' is not imported"
+for pool in "$POOL" "$CACHE_POOL"; do
+  zpool list -H -o name "$pool" >/dev/null 2>&1 ||
+    fail "pool imported" "pool '$pool' is not imported"
+done
 
 # A pool property, failing the named check when zfs cannot read it.
-pool_value() { # pool_value <check> <property>
-  zfs get -H -o value "$2" "$POOL" || fail "$1" "cannot read $2 of $POOL"
+pool_value() { # pool_value <check> <pool> <property>
+  zfs get -H -o value "$3" "$2" || fail "$1" "cannot read $3 of $2"
 }
 
-value="$(pool_value "pool mountpoint" mountpoint)"
+value="$(pool_value "pool mountpoint" "$POOL" mountpoint)"
 [ "$value" = "$POOL_MOUNTPOINT" ] ||
   fail "pool mountpoint" "$POOL is mounted at '$value', expected $POOL_MOUNTPOINT"
-value="$(pool_value "pool mounted" mounted)"
+value="$(pool_value "pool mounted" "$POOL" mounted)"
 [ "$value" = yes ] || fail "pool mounted" "$POOL is not mounted"
 # A dataset with canmount=noauto or off can be mounted by hand, and still stays
 # unmounted at boot, where the Docker drop-in then refuses to start Docker.
-value="$(pool_value "pool canmount" canmount)"
+value="$(pool_value "pool canmount" "$POOL" canmount)"
 [ "$value" = on ] ||
   fail "pool canmount" "$POOL canmount is '$value', expected on; it would not mount at boot"
+# The cache pool's root dataset mounts nowhere, so that nothing written to it
+# by mistake lands on the OS disk or over the state pool's tree.
+value="$(pool_value "cache mountpoint" "$CACHE_POOL" mountpoint)"
+[ "$value" = none ] ||
+  fail "cache mountpoint" "$CACHE_POOL's root dataset has the mount point '$value', expected none; only $CACHE_DATASET mounts"
+# The cache dataset is created with its pool, by hand, because the Docker
+# drop-in keeps Docker down until it exists, and this script needs Docker.
+# Section 1's dataset checks below check its properties.
+zfs list -H -o name "$CACHE_DATASET" >/dev/null 2>&1 ||
+  fail "cache dataset" "$CACHE_DATASET does not exist. Create it once data/fil-one/ingot exists, with 'zfs create -p data/fil-one/ingot' if it does not, and before Docker starts: zfs create -o recordsize=1M -o mountpoint=$CACHE_MOUNTPOINT $CACHE_DATASET"
 
-value="$(zpool get -H -o value health "$POOL")" ||
-  fail "pool health" "cannot read the health of $POOL"
-[ "$value" = ONLINE ] || fail "pool health" "$POOL is $value, expected ONLINE"
-
-# One mirror of two ONLINE drives, each named by /dev/disk/by-id, and nothing
-# else. zpool status indents the config by two spaces per level after a tab:
-# the pool, its top-level vdevs, then their members. Sections such as logs,
-# cache, special or spares sit at the pool's level after the pool's own tree.
-# A pool and its drives stay ONLINE while they count read, write or checksum
-# errors, so every row of the pool's tree must count none.
-status="$(zpool status "$POOL")" || fail "pool mirror" "cannot read zpool status $POOL"
-layout="$(awk -v pool="$POOL" '
-  function count_errors() {
-    if ($3 != "0" || $4 != "0" || $5 != "0") errors = errors " " $1 "=" $3 "/" $4 "/" $5
-  }
-  /^\tNAME/ { in_config = 1; next }
-  in_config && /^$/ { in_config = 0 }
-  !in_config { next }
-  /^\t[^ \t]/ {
-    section = $1
-    if (section != pool) extra = extra " " section; else count_errors()
-    next
-  }
-  section != pool { next }
-  /^\t  [^ ]/ { vdevs++; vdev = $1; count_errors() }
-  /^\t    [^ ]/ {
-    members++
-    if ($2 != "ONLINE") bad = bad " " $1 "=" $2
-    if ($1 ~ /^(nvme[0-9]+n[0-9]+|sd[a-z]+)/) kernel = kernel " " $1
-    count_errors()
-  }
-  END { printf "%d|%s|%d|%s|%s|%s|%s\n", vdevs, vdev, members, bad, kernel, extra, errors }
-' <<<"$status")"
-IFS='|' read -r vdevs vdev members bad kernel extra errors <<<"$layout"
-{ [ "$vdevs" = 1 ] && [[ "$vdev" == mirror-* ]] && [ "$members" = 2 ]; } ||
-  fail "pool mirror" "$POOL should be one mirror of two drives; zpool status shows $vdevs top-level vdev(s), the last '$vdev', with $members member(s)"
-[ -z "$bad" ] || fail "pool mirror" "mirror members not ONLINE:$bad"
-[ -z "$kernel" ] ||
-  fail "pool mirror" "members named by kernel name, which can change between boots:$kernel"
-[ -z "$extra" ] ||
-  fail "pool mirror" "$POOL has devices outside its mirror, which the storage record does not describe:$extra"
-[ -z "$errors" ] ||
-  fail "pool errors" "$POOL counts read/write/checksum errors:$errors. Find the cause, then clear them with 'zpool clear $POOL'"
-grep -qx 'errors: No known data errors' <<<"$status" ||
-  fail "pool errors" "zpool status $POOL does not report 'No known data errors'"
-
-# The properties the storage record creates the pool with. ashift is fixed
-# when the pool is created, so a pool built without it must be built again.
-for setting in ashift=12 autotrim=on; do
-  value="$(zpool get -H -o value "${setting%%=*}" "$POOL")" ||
-    fail "pool properties" "cannot read ${setting%%=*} of $POOL"
-  [ "$value" = "${setting#*=}" ] ||
-    fail "pool properties" "$POOL ${setting%%=*} is '$value', expected ${setting#*=}"
-done
-# OpenZFS reads acltype=posixacl back as posix.
-for setting in compression=lz4 atime=off xattr=sa acltype=posix; do
-  value="$(pool_value "pool properties" "${setting%%=*}")"
-  [ "$value" != posixacl ] || value=posix
-  [ "$value" = "${setting#*=}" ] ||
-    fail "pool properties" "$POOL ${setting%%=*} is '$value', expected ${setting#*=}"
+for pool in "$POOL" "$CACHE_POOL"; do
+  value="$(zpool get -H -o value health "$pool")" ||
+    fail "pool health" "cannot read the health of $pool"
+  [ "$value" = ONLINE ] || fail "pool health" "$pool is $value, expected ONLINE"
 done
 
-value="$(pool_value "pool encryption" encryption)"
-[ "$value" = aes-256-gcm ] || fail "pool encryption" "$POOL encryption is '$value', expected aes-256-gcm"
-value="$(pool_value "pool key status" keystatus)"
-[ "$value" = available ] || fail "pool key status" "$POOL key status is '$value', expected available"
-value="$(pool_value "pool key location" keylocation)"
-[ "$value" = "$POOL_KEYLOCATION" ] ||
-  fail "pool key location" "$POOL key location is '$value', expected $POOL_KEYLOCATION; the key would not load at boot"
-# The key status stays available when the key file goes after the pool is
-# unlocked. A dry-run load reads the file and tests it against the pool
-# without loading anything.
-zfs load-key -n "$POOL" >/dev/null ||
-  fail "pool key file" "${POOL_KEYLOCATION#file://} does not unlock $POOL, so the pool would stay locked after a reboot"
+# A pool's tree as zpool status prints it. zpool status indents the config by
+# two spaces per level after a tab: the pool, its top-level vdevs, then their
+# members. Sections such as logs, cache, special or spares sit at the pool's
+# level after the pool's own tree. A pool and its drives stay ONLINE while they
+# count read, write or checksum errors, so every row of the pool's tree must
+# count none. Sets status and, from the tree: vdevs and vdev_names, the
+# top-level vdevs; members and member_names, the devices below them; bad, the
+# rows not ONLINE; kernel, the devices named by kernel name; extra, the
+# sections outside the tree; errors, the rows counting errors.
+read_pool_tree() { # read_pool_tree <check> <pool>
+  local layout
+  status="$(zpool status "$2")" || fail "$1" "cannot read zpool status $2"
+  layout="$(awk -v pool="$2" '
+    function count_errors() {
+      if ($3 != "0" || $4 != "0" || $5 != "0") errors = errors " " $1 "=" $3 "/" $4 "/" $5
+    }
+    function device() {
+      if ($2 != "ONLINE") bad = bad " " $1 "=" $2
+      if ($1 ~ /^(nvme[0-9]+n[0-9]+|sd[a-z]+)/) kernel = kernel " " $1
+      count_errors()
+    }
+    /^\tNAME/ { in_config = 1; next }
+    in_config && /^$/ { in_config = 0 }
+    !in_config { next }
+    /^\t[^ \t]/ {
+      section = $1
+      if (section != pool) extra = extra " " section; else count_errors()
+      next
+    }
+    section != pool { next }
+    /^\t  [^ ]/ { vdevs++; vdev_names = vdev_names " " $1; device() }
+    /^\t    [^ ]/ { members++; member_names = member_names " " $1; device() }
+    END { printf "%d|%s|%d|%s|%s|%s|%s|%s\n", vdevs, vdev_names, members, member_names, bad, kernel, extra, errors }
+  ' <<<"$status")"
+  IFS='|' read -r vdevs vdev_names members member_names bad kernel extra errors <<<"$layout"
+}
 
-# Sizes come from the pool's size, which `zpool get size` reports as a fixed
-# number of bytes for a mirror, so every run computes the same values.
+# The drives a pool's partitions are on, sorted, one per line: each device's
+# name without its -part<n>.
+drives_of() { # drives_of <device>...
+  local device
+  for device in "$@"; do printf '%s\n' "${device%-part*}"; done | sort
+}
+
+# What every device in a pool's tree must be: ONLINE, named by
+# /dev/disk/by-id as a partition, and counting no errors, with no device
+# outside the tree and no data errors. Uses what read_pool_tree set.
+check_pool_devices() { # check_pool_devices <check> <pool> <kind> <device>...
+  local check="$1" pool="$2" kind="$3" device
+  shift 3
+  [ -z "$bad" ] || fail "$check" "$pool devices not ONLINE:$bad"
+  [ -z "$kernel" ] ||
+    fail "$check" "$pool devices named by kernel name, which can change between boots:$kernel"
+  for device in "$@"; do
+    [[ "$device" =~ -part[0-9]+$ ]] ||
+      fail "$check" "$pool's device $device is a whole drive; the storage record builds the $kind from one partition of each drive"
+  done
+  [ -z "$extra" ] ||
+    fail "$check" "$pool has devices outside its $kind, which the storage record does not describe:$extra"
+  [ -z "$errors" ] ||
+    fail "pool errors" "$pool counts read/write/checksum errors:$errors. Find the cause, then clear them with 'zpool clear $pool'"
+  grep -qx 'errors: No known data errors' <<<"$status" ||
+    fail "pool errors" "zpool status $pool does not report 'No known data errors'"
+}
+
+# The state pool: one mirror of a partition on each of two drives.
+read_pool_tree "pool mirror" "$POOL"
+{ [ "$vdevs" = 1 ] && [[ "$vdev_names" == " mirror-"* ]] && [ "$members" = 2 ]; } ||
+  fail "pool mirror" "$POOL should be one mirror of two partitions; zpool status shows $vdevs top-level vdev(s),$vdev_names, with $members member(s)"
+# shellcheck disable=SC2086 # one device name per word
+check_pool_devices "pool mirror" "$POOL" mirror $member_names
+# shellcheck disable=SC2086
+state_drives="$(drives_of $member_names)"
+[ "$(uniq <<<"$state_drives" | wc -l)" -eq 2 ] ||
+  fail "pool mirror" "both halves of $POOL's mirror are on one drive:$member_names"
+
+# The cache pool: a stripe of the other partition of the same two drives, each
+# partition a top-level vdev of its own.
+read_pool_tree "cache stripe" "$CACHE_POOL"
+{ [ "$vdevs" = 2 ] && [ "$members" = 0 ]; } ||
+  fail "cache stripe" "$CACHE_POOL should be a stripe of two partitions, each a top-level vdev; zpool status shows $vdevs top-level vdev(s),$vdev_names, with $members device(s) below them"
+# shellcheck disable=SC2086
+check_pool_devices "cache stripe" "$CACHE_POOL" stripe $vdev_names
+# shellcheck disable=SC2086
+[ "$(drives_of $vdev_names)" = "$state_drives" ] ||
+  fail "cache stripe" "$CACHE_POOL's partitions,$vdev_names, are not on the drives $POOL's mirror uses; each drive holds one partition of each pool"
+
+# The properties the storage record creates both pools with. ashift is fixed
+# when a pool is created, so a pool built without it must be built again.
+for pool in "$POOL" "$CACHE_POOL"; do
+  for setting in ashift=12 autotrim=on; do
+    value="$(zpool get -H -o value "${setting%%=*}" "$pool")" ||
+      fail "pool properties" "cannot read ${setting%%=*} of $pool"
+    [ "$value" = "${setting#*=}" ] ||
+      fail "pool properties" "$pool ${setting%%=*} is '$value', expected ${setting#*=}"
+  done
+  # OpenZFS reads acltype=posixacl back as posix.
+  for setting in compression=lz4 atime=off xattr=sa acltype=posix; do
+    value="$(pool_value "pool properties" "$pool" "${setting%%=*}")"
+    [ "$value" != posixacl ] || value=posix
+    [ "$value" = "${setting#*=}" ] ||
+      fail "pool properties" "$pool ${setting%%=*} is '$value', expected ${setting#*=}"
+  done
+
+  value="$(pool_value "pool encryption" "$pool" encryption)"
+  [ "$value" = aes-256-gcm ] || fail "pool encryption" "$pool encryption is '$value', expected aes-256-gcm"
+  value="$(pool_value "pool key status" "$pool" keystatus)"
+  [ "$value" = available ] || fail "pool key status" "$pool key status is '$value', expected available"
+  value="$(pool_value "pool key location" "$pool" keylocation)"
+  [ "$value" = "$POOL_KEYLOCATION" ] ||
+    fail "pool key location" "$pool key location is '$value', expected $POOL_KEYLOCATION; the key would not load at boot"
+  # The key status stays available when the key file goes after the pool is
+  # unlocked. A dry-run load reads the file and tests it against the pool
+  # without loading anything.
+  zfs load-key -n "$pool" >/dev/null ||
+    fail "pool key file" "${POOL_KEYLOCATION#file://} does not unlock $pool, so the pool would stay locked after a reboot"
+done
+
+# Sizes come from the pools' sizes, which `zpool get size` reports as a fixed
+# number of bytes for a mirror and for a stripe, so every run computes the same
+# values.
 pool_size="$(zpool get -Hp -o value size "$POOL")" ||
   fail "pool size" "cannot read the size of $POOL"
 [[ "$pool_size" =~ ^[0-9]+$ ]] || fail "pool size" "cannot read the size of $POOL from '$pool_size'"
+cache_size="$(zpool get -Hp -o value size "$CACHE_POOL")" ||
+  fail "pool size" "cannot read the size of $CACHE_POOL"
+[[ "$cache_size" =~ ^[0-9]+$ ]] || fail "pool size" "cannot read the size of $CACHE_POOL from '$cache_size'"
 
 # The key unit must hold exactly what the storage record gives, and be enabled
 # in its own right. is-enabled also exits 0 for a static or indirect unit,
 # which nothing starts at boot, so its answer is read rather than its status.
 case "$(key_unit | compare_file "$KEY_UNIT_FILE")" in
   absent)
-    fail "key unit" "$KEY_UNIT_FILE is missing, so the pool would stay locked after a reboot"
+    fail "key unit" "$KEY_UNIT_FILE is missing, so the pools would stay locked after a reboot"
     ;;
   differs)
     key_unit | diff -u "$KEY_UNIT_FILE" - >&2 || true
-    fail "key unit" "$KEY_UNIT_FILE differs from the storage record's unit above, so the pool may stay locked after a reboot"
+    fail "key unit" "$KEY_UNIT_FILE differs from the storage record's unit above, so a pool may stay locked after a reboot"
     ;;
 esac
 value="$(systemctl is-enabled "$KEY_UNIT" 2>/dev/null)" || true
 [ "$value" = enabled ] ||
-  fail "key unit" "$KEY_UNIT is '${value:-unknown}', not enabled, so the pool would stay locked after a reboot"
-# A drop-in can empty ExecStart and put another command in its place, so the
+  fail "key unit" "$KEY_UNIT is '${value:-unknown}', not enabled, so the pools would stay locked after a reboot"
+# A drop-in can empty ExecStart and put another command in its place, so each
 # key-loading command must be among the commands systemd will run, with its
 # failure failing the unit.
-load_key="$(key_unit | sed -n "s/^ExecStart=\/bin\/sh -c '\(.*\)'\$/\1/p")"
-grep -qF -- "argv[]=/bin/sh -c $load_key ; ignore_errors=no" <<<"$(systemctl show -p ExecStart --value "$KEY_UNIT")" ||
-  fail "key unit" "$KEY_UNIT does not run the key-loading command, so a drop-in overrides $KEY_UNIT_FILE and the pool would stay locked after a reboot"
+execstart="$(systemctl show -p ExecStart --value "$KEY_UNIT")"
+while IFS= read -r load_key; do
+  grep -qF -- "argv[]=/bin/sh -c $load_key ; ignore_errors=no" <<<"$execstart" ||
+    fail "key unit" "$KEY_UNIT does not run '$load_key', so a drop-in overrides $KEY_UNIT_FILE and a pool would stay locked after a reboot"
+done < <(key_unit | sed -n "s/^ExecStart=\/bin\/sh -c '\(.*\)'\$/\1/p")
 # The drop-in must hold exactly what the storage record gives, and systemd
 # must have loaded it.
 case "$(docker_dropin | compare_file "$DOCKER_DROPIN")" in
   absent)
-    fail "docker drop-in" "$DOCKER_DROPIN is missing, so Docker could start before the pool mounts"
+    fail "docker drop-in" "$DOCKER_DROPIN is missing, so Docker could start before the pools mount"
     ;;
   differs)
     docker_dropin | diff -u "$DOCKER_DROPIN" - >&2 || true
-    fail "docker drop-in" "$DOCKER_DROPIN differs from the storage record's drop-in above, so Docker could start before the pool mounts"
+    fail "docker drop-in" "$DOCKER_DROPIN differs from the storage record's drop-in above, so Docker could start before the pools mount"
     ;;
 esac
 grep -qxF "$DOCKER_DROPIN" <<<"$(systemctl show -p DropInPaths --value docker.service | tr ' ' '\n')" ||
-  fail "docker drop-in" "systemd does not load $DOCKER_DROPIN for docker.service, so Docker could start before the pool mounts"
+  fail "docker drop-in" "systemd does not load $DOCKER_DROPIN for docker.service, so Docker could start before the pools mount"
 # A later drop-in can empty ExecStartPre and drop the guard with it, or add it
 # back with a "-" prefix that ignores its failure, so the guard must be among
 # the commands systemd will run, with its failure stopping the start.
@@ -475,8 +560,13 @@ if [ "$zfs_conf_state" = differs ]; then
   fail "zfs arc cap" "$ZFS_MODPROBE_CONF differs from the ARC cap above. Move any other zfs options to a file of their own under /etc/modprobe.d, leave only the line above in it, then run this again"
 fi
 
-# The datasets, and the size property each sets. Following the appliance layout
-# RFC's fast pool: control state is reserved or capped, Ingot's two are capped.
+# The state pool's datasets, and the size property each sets: control state is
+# reserved or capped, and so are Piri's directory and Ingot's catalog log.
+#
+# postgres's reservation is half the state pool. With Ingot's cache on a pool
+# of its own, nothing else on this pool grows without a cap, so the
+# reservation only keeps the capped datasets from taking what Postgres was
+# promised; above it, Postgres can still grow into the rest of the pool.
 #
 # piri holds what piri init writes and the config provision-apps.sh renders;
 # its blobs go to object storage.
@@ -489,35 +579,34 @@ fi
 #
 # nodes/prod/us-east-2 binds these mount points, under /mnt/data/fil-one, into
 # the containers, and tests/ checks that every bind there under /mnt lies in
-# one of them.
+# one of them or in the cache dataset below.
 # Two things there depend on this layout. Its node.env sets
 # FILONE_CONTROL_DIR=/mnt/data/fil-one/control and
 # FILONE_DATA_DIR=/mnt/data/fil-one/ingot, because lib.sh's defaults are the
 # cloud nodes' /mnt/fil-one paths, and FILONE_STATE_DIR_IS_MOUNT=true, so that
 # filone_init refuses to run while control/state is unmounted as well as while
 # the control directory is. And Ingot keeps its segments and cache under
-# one data directory, so its compose file binds ingot/blobs as that
+# one data directory, so its compose file binds the cache dataset as that
 # directory, for the cache, and ingot/segments over its segments.
-#
-# ingot/blobs also sets a record size of 1 MiB, in a fourth column. Ingot's cache
-# files average 226 MB, and larger records write them to the mirror in fewer,
-# larger writes and free them in fewer blocks when Ingot evicts. The other
-# datasets keep the pool's 128K default, and nothing checks theirs. See
-# docs/decisions/2026-11-prod-us-east-2.md.
 percent() { echo $((pool_size * $1 / 100 / MIB * MIB)); }
-blobs_quota="$(percent 50)"
 datasets="
-control/postgres reservation $(percent 20)
+control/postgres reservation $(percent 50)
 control/openbao reservation $((10 * GIB))
 control/state quota $((50 * GIB))
 control/caddy quota $((1 * GIB))
 control/alloy quota $((10 * GIB))
 piri quota $((50 * GIB))
-ingot/segments quota $(percent 5)
-ingot/blobs quota $blobs_quota $((1 * MIB))
+ingot/segments quota $((50 * GIB))
 "
 # The datasets zfs create -p makes on the way, which set nothing of their own.
 parents="fil-one fil-one/control fil-one/ingot"
+
+# The cache pool holds one dataset, Ingot's data directory, which has the pool
+# to itself: no quota, and 1 MiB records. It mounts at the path the state
+# pool's layout gave ingot/blobs, inside data/fil-one/ingot, so the compose
+# binds stay as they were. zfs mount -a, which zfs-mount.service runs at boot,
+# mounts by path across every imported pool, so it mounts after its parent.
+# Section 1 found it exists.
 
 dataset_value() { # dataset_value <property> <dataset>
   zfs get -Hp -o value "$1" "$2" || fail datasets "cannot read $1 of $2"
@@ -533,7 +622,8 @@ mismatch() { # mismatch <dataset> <property> <actual> <expected>
 }
 # What every existing dataset must be, parent or not: mounted where it
 # belongs, so that a dataset created under it lands on it, mounted again at
-# boot, and unlocked by the pool's key, the only one the key unit loads at boot.
+# boot, and unlocked by its pool's key, the only one the key unit loads for
+# that pool at boot.
 check_existing() { # check_existing <dataset> <mount point>
   actual="$(dataset_value mountpoint "$1")"
   [ "$actual" = "$2" ] || mismatch "$1" mountpoint "$actual" "$2"
@@ -542,67 +632,80 @@ check_existing() { # check_existing <dataset> <mount point>
   actual="$(dataset_value canmount "$1")"
   [ "$actual" = on ] || mismatch "$1" canmount "$actual" on
   actual="$(dataset_value encryptionroot "$1")"
-  [ "$actual" = "$POOL" ] || mismatch "$1" encryptionroot "$actual" "$POOL"
+  [ "$actual" = "${1%%/*}" ] || mismatch "$1" encryptionroot "$actual" "${1%%/*}"
 }
-# A quota above the six datasets caps them all together, and a reservation
-# there takes space they were promised, so the pool's root dataset and the
-# parents must set neither. zfs get -p reads none as 0.
-for name in "" $parents; do
-  dataset="$POOL${name:+/$name}"
-  zfs list -H -o name "$dataset" >/dev/null 2>&1 || continue
-  for check_property in quota reservation; do
-    actual="$(dataset_value "$check_property" "$dataset")"
-    [ "$actual" = 0 ] || mismatch "$dataset" "$check_property" "$actual" 0
-  done
-  # The pool checks above cover the root dataset's mount and key.
-  [ -z "$name" ] || check_existing "$dataset" "$POOL_MOUNTPOINT/$name"
+# A quota or reservation, which must be the expected value, none reading 0.
+check_size() { # check_size <dataset> <property> <expected>
+  actual="$(dataset_value "$2" "$1")"
+  [ "$actual" = "$3" ] || mismatch "$1" "$2" "$actual" "$3"
+}
+# A quota above the datasets caps them all together, and a reservation there
+# takes space they were promised, so the pools' root datasets and the parents
+# must set neither. zfs get -p reads none as 0.
+# The pool checks above cover the root datasets' mounts and keys.
+for dataset in "$POOL" "$CACHE_POOL"; do
+  check_size "$dataset" quota 0
+  check_size "$dataset" reservation 0
 done
-while read -r name property want recordsize; do
+for name in $parents; do
+  dataset="$POOL/$name"
+  zfs list -H -o name "$dataset" >/dev/null 2>&1 || continue
+  check_size "$dataset" quota 0
+  check_size "$dataset" reservation 0
+  check_existing "$dataset" "$POOL_MOUNTPOINT/$name"
+done
+while read -r name property want; do
   [ -n "$name" ] || continue
   dataset="$POOL/fil-one/$name"
   zfs list -H -o name "$dataset" >/dev/null 2>&1 || continue
-  if [ -n "$recordsize" ]; then
-    actual="$(dataset_value recordsize "$dataset")"
-    [ "$actual" = "$recordsize" ] || mismatch "$dataset" recordsize "$actual" "$recordsize"
-  fi
-  # Its other size property must be none, which zfs get -p reads as 0.
+  # Its other size property must be none.
   for check_property in quota reservation; do
     expected=0
     [ "$check_property" != "$property" ] || expected="$want"
-    actual="$(dataset_value "$check_property" "$dataset")"
-    [ "$actual" = "$expected" ] || mismatch "$dataset" "$check_property" "$actual" "$expected"
+    check_size "$dataset" "$check_property" "$expected"
   done
   check_existing "$dataset" "$POOL_MOUNTPOINT/fil-one/$name"
 done <<<"$datasets"
+actual="$(dataset_value recordsize "$CACHE_DATASET")"
+[ "$actual" = "$CACHE_RECORDSIZE" ] || mismatch "$CACHE_DATASET" recordsize "$actual" "$CACHE_RECORDSIZE"
+check_size "$CACHE_DATASET" quota 0
+check_size "$CACHE_DATASET" reservation 0
+check_existing "$CACHE_DATASET" "$CACHE_MOUNTPOINT"
+# Ingot's cache on the state pool, from the layout before the split, would
+# take the cache dataset's mount point and fill the pool Postgres is on.
+if zfs list -H -o name "$POOL/fil-one/ingot/blobs" >/dev/null 2>&1; then
+  echo "ERROR: $POOL/fil-one/ingot/blobs exists; Ingot's cache belongs on $CACHE_DATASET, which mounts at $CACHE_MOUNTPOINT" >&2
+  mismatches=$((mismatches + 1))
+fi
 [ "$mismatches" -eq 0 ] ||
   fail datasets "$mismatches dataset value(s) differ from this script's and were left alone.
        Change them by hand with 'zfs set' or 'zfs mount', or change this script, then run it again.
        A quota or reservation expected to be 0 is cleared with 'zfs set <property>=none'.
        A record size applies only to files created after 'zfs set recordsize=<size>'.
-       A dataset with an encryption root of its own must be created again under the pool's key."
+       A dataset with an encryption root of its own must be created again under its pool's key,
+       or made to inherit it with 'zfs change-key -i' once its own key is loaded."
 
 # --- 2. Datasets -------------------------------------------------------------
 
-while read -r name property want recordsize; do
+while read -r name property want; do
   [ -n "$name" ] || continue
   dataset="$POOL/fil-one/$name"
   zfs list -H -o name "$dataset" >/dev/null 2>&1 && continue
-  options=(-o "$property=$want")
-  [ -z "$recordsize" ] || options+=(-o "recordsize=$recordsize")
-  echo "  creating $dataset ($property $want${recordsize:+, recordsize $recordsize})"
-  zfs create -p "${options[@]}" "$dataset" || fail datasets "could not create $dataset"
+  echo "  creating $dataset ($property $want)"
+  zfs create -p -o "$property=$want" "$dataset" || fail datasets "could not create $dataset"
 done <<<"$datasets"
 
 # Each one where the bind mounts will look for it, and mounted there, so that
 # nothing lands on the pool's root dataset instead.
+check_mounted() { # check_mounted <dataset> <mount point>
+  actual="$(dataset_value mountpoint "$1")"
+  [ "$actual" = "$2" ] || fail "datasets mounted" "$1 is at '$actual', expected $2"
+  [ "$(dataset_value mounted "$1")" = yes ] || fail "datasets mounted" "$1 is not mounted"
+}
 for name in $parents $(awk 'NF { print "fil-one/" $1 }' <<<"$datasets"); do
-  dataset="$POOL/$name"
-  actual="$(dataset_value mountpoint "$dataset")"
-  [ "$actual" = "$POOL_MOUNTPOINT/$name" ] ||
-    fail "datasets mounted" "$dataset is at '$actual', expected $POOL_MOUNTPOINT/$name"
-  [ "$(dataset_value mounted "$dataset")" = yes ] ||
-    fail "datasets mounted" "$dataset is not mounted"
+  check_mounted "$POOL/$name" "$POOL_MOUNTPOINT/$name"
 done
+check_mounted "$CACHE_DATASET" "$CACHE_MOUNTPOINT"
 
 # --- 3. Docker's log rotation ------------------------------------------------
 
@@ -668,8 +771,9 @@ if [ "$(compare_file "$STAMP" </dev/null)" = absent ]; then
 fi
 
 # node.env commits this value, so it is printed rather than written: 80% of
-# the blobs quota, leaving room above the budget for bodies in flight and under
-# the 10%-free alert. provision-apps.sh refuses to start until it is set.
+# the cache pool's size, leaving room above the budget for bodies in flight,
+# and the dataset above the 10%-free alert after ZFS keeps back its own share.
+# provision-apps.sh refuses to start until it is set.
 echo "prod/us-east-2 bootstrap complete"
 echo "Set this in nodes/$NODE/node.env:"
-echo "  INGOT_LOCAL_BLOB_MAX_BYTES=$((blobs_quota * 80 / 100))"
+echo "  INGOT_LOCAL_BLOB_MAX_BYTES=$((cache_size * 80 / 100))"

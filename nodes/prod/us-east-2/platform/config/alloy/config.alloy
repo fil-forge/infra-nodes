@@ -175,8 +175,10 @@ loki.source.docker "containers" {
 // zfs is here for node_zfs_zpool_state{zpool, state}: 1 for the
 // state each pool is in and 0 for the others, read from the kernel's
 // /proc/spl/kstat/zfs/<pool>/state through the /host/proc mount. That file is
-// world-readable and not namespaced, so the existing mount is enough. It is what
-// says a drive of the mirror has failed while every container keeps running.
+// world-readable and not namespaced, so the existing mount is enough. It covers
+// both pools: data, the mirror whose degraded state is the only sign that a
+// drive has failed while every container keeps running, and blobcache, the
+// stripe that a failed drive takes down with Ingot's cache.
 // The ARC's statistics come from /proc/spl/kstat/zfs/arcstats the same way;
 // prometheus.relabel "host" says why they go on.
 // What the last scrub found is not in the kernel's statistics;

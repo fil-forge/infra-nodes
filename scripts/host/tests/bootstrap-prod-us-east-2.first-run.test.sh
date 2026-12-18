@@ -33,14 +33,14 @@ check "creates piri with its quota" \
   prop_is data/fil-one/piri quota "$EXPECT_PIRI_QUOTA"
 check "creates ingot/segments with its quota" \
   prop_is data/fil-one/ingot/segments quota "$EXPECT_SEGMENTS_QUOTA"
-check "creates ingot/blobs with its quota" \
-  prop_is data/fil-one/ingot/blobs quota "$EXPECT_BLOBS_QUOTA"
-check "creates ingot/blobs with 1 MiB records" \
-  prop_is data/fil-one/ingot/blobs recordsize "$EXPECT_BLOBS_RECORDSIZE"
-check "tries the key file without loading it" called '^zfs load-key -n data$'
-check "creates exactly eight datasets" \
-  test "$(grep -c '^zfs create' "$STATE/calls")" -eq 8
-check "checks where the blobs dataset mounted" called '^zfs get .*mountpoint data/fil-one/ingot/blobs$'
+check "creates nothing on the cache pool" not_called '^zfs create .* blobcache/'
+check "creates no Ingot cache on the state pool" not_called '^zfs create .* data/fil-one/ingot/blobs$'
+check "checks the cache dataset's record size" called '^zfs get .*recordsize blobcache/blobs$'
+check "tries the key file on the state pool without loading it" called '^zfs load-key -n data$'
+check "tries the key file on the cache pool without loading it" called '^zfs load-key -n blobcache$'
+check "creates exactly seven datasets" \
+  test "$(grep -c '^zfs create' "$STATE/calls")" -eq 7
+check "checks where the cache dataset mounted" called '^zfs get .*mountpoint blobcache/blobs$'
 check "writes daemon.json with json-file rotation" \
   grep -q '"log-driver": "json-file"' "$ROOT/etc/docker/daemon.json"
 check "restarts Docker for the new daemon.json" called '^systemctl restart docker'

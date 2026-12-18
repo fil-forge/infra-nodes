@@ -16,28 +16,64 @@ echo "bootstrap-prod-us-east-2.sh"
 # --- Datasets ----------------------------------------------------------------
 
 new_case "datasets with other values beside missing ones"
-zfs_set data/fil-one/ingot/blobs quota 1000000
+zfs_set data/fil-one/ingot/segments quota 1000000
 zfs_set data/fil-one/control/postgres reservation 2000000
 run_bootstrap
 check "exits non-zero" failed
-check "reports the blobs quota" said "data/fil-one/ingot/blobs: quota is 1000000, expected $EXPECT_BLOBS_QUOTA"
+check "reports the segments quota" said "data/fil-one/ingot/segments: quota is 1000000, expected $EXPECT_SEGMENTS_QUOTA"
 check "reports the postgres reservation as well" \
   said "data/fil-one/control/postgres: reservation is 2000000, expected $EXPECT_POSTGRES_RESERVATION"
-check "leaves the blobs quota alone" prop_is data/fil-one/ingot/blobs quota 1000000
+check "leaves the segments quota alone" prop_is data/fil-one/ingot/segments quota 1000000
 check "leaves the postgres reservation alone" prop_is data/fil-one/control/postgres reservation 2000000
 check "creates none of the missing ones" not_called '^zfs create'
 check "changes nothing" changed_nothing
 check "calls ufw only to read its status" only_ufw_status
 
-new_case "ingot/blobs with 128K records"
-zfs_set data/fil-one/ingot/blobs quota "$EXPECT_BLOBS_QUOTA"
-zfs_set data/fil-one/ingot/blobs mounted yes
-zfs_set data/fil-one/ingot/blobs recordsize 131072
+new_case "cache dataset missing"
+rm -r "$STATE/zfs/blobcache%blobs"
+expect_check_failure "cache dataset"
+check "says how to create it" \
+  said "zfs create -o recordsize=1M -o mountpoint=/mnt/data/fil-one/ingot/blobs blobcache/blobs"
+
+new_case "cache dataset with 128K records"
+zfs_set blobcache/blobs recordsize 131072
 run_bootstrap
 check "exits non-zero" failed
 check "reports the record size" \
-  said "data/fil-one/ingot/blobs: recordsize is 131072, expected $EXPECT_BLOBS_RECORDSIZE"
-check "leaves the record size alone" prop_is data/fil-one/ingot/blobs recordsize 131072
+  said "blobcache/blobs: recordsize is 131072, expected $EXPECT_BLOBS_RECORDSIZE"
+check "leaves the record size alone" prop_is blobcache/blobs recordsize 131072
+check "creates none of the missing ones" not_called '^zfs create'
+check "changes nothing" changed_nothing
+
+new_case "cache dataset with a quota"
+zfs_set blobcache/blobs quota 1000000
+run_bootstrap
+check "exits non-zero" failed
+check "reports the quota" said "blobcache/blobs: quota is 1000000, expected 0"
+check "changes nothing" changed_nothing
+
+new_case "cache dataset mounted elsewhere"
+zfs_set blobcache/blobs mountpoint /blobcache/blobs
+run_bootstrap
+check "exits non-zero" failed
+check "reports the mount point" \
+  said "blobcache/blobs: mountpoint is /blobcache/blobs, expected /mnt/data/fil-one/ingot/blobs"
+check "changes nothing" changed_nothing
+
+new_case "cache dataset with an encryption root of its own"
+zfs_set blobcache/blobs encryptionroot blobcache/blobs
+run_bootstrap
+check "exits non-zero" failed
+check "reports the encryption root" \
+  said "blobcache/blobs: encryptionroot is blobcache/blobs, expected blobcache"
+check "changes nothing" changed_nothing
+
+new_case "Ingot's cache dataset left on the state pool"
+zfs_set data/fil-one/ingot/blobs mounted yes
+run_bootstrap
+check "exits non-zero" failed
+check "reports it" said "data/fil-one/ingot/blobs exists"
+check "creates none of the missing ones" not_called '^zfs create'
 check "changes nothing" changed_nothing
 
 new_case "data/fil-one mounted elsewhere"
@@ -87,7 +123,7 @@ check "reports canmount" said "data/fil-one: canmount is noauto, expected on"
 check "changes nothing" changed_nothing
 
 for property in quota reservation; do
-  for dataset in data data/fil-one data/fil-one/ingot; do
+  for dataset in data blobcache data/fil-one data/fil-one/ingot; do
     new_case "$dataset with a $property"
     zfs_set "$dataset" mounted yes
     zfs_set "$dataset" "$property" 1000000

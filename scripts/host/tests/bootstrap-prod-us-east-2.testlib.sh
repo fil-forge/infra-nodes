@@ -37,25 +37,27 @@ REAL_RM="$(command -v rm)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/bootstrap-prod-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-# 7 TB, a round number so the expected values below can be checked by hand.
-POOL_SIZE=7000000000000
+# The state pool's size and the cache pool's, round numbers so the expected
+# values below can be checked by hand.
+POOL_SIZE=500000000000
+CACHE_POOL_SIZE=14000000000000
 MIB=1048576
 GIB=1073741824
 # Documentation addresses (RFC 5737), never real ones.
 JUMP=192.0.2.10
 OTHER=198.51.100.7
 
-# The values bootstrap must compute from POOL_SIZE: a percentage of the pool,
-# rounded down to a whole MiB, or a fixed size.
-EXPECT_POSTGRES_RESERVATION=$((POOL_SIZE * 20 / 100 / MIB * MIB))
+# The values bootstrap must compute from the pool sizes: a percentage of the
+# state pool, rounded down to a whole MiB, a fixed size, or a percentage of the
+# cache pool.
+EXPECT_POSTGRES_RESERVATION=$((POOL_SIZE * 50 / 100 / MIB * MIB))
 EXPECT_OPENBAO_RESERVATION=$((10 * GIB))
 EXPECT_STATE_QUOTA=$((50 * GIB))
 EXPECT_CADDY_QUOTA=$((1 * GIB))
 EXPECT_ALLOY_QUOTA=$((10 * GIB))
 EXPECT_PIRI_QUOTA=$((50 * GIB))
-EXPECT_SEGMENTS_QUOTA=$((POOL_SIZE * 5 / 100 / MIB * MIB))
-EXPECT_BLOBS_QUOTA=$((POOL_SIZE * 50 / 100 / MIB * MIB))
-EXPECT_BLOB_BUDGET=$((EXPECT_BLOBS_QUOTA * 80 / 100))
+EXPECT_SEGMENTS_QUOTA=$((50 * GIB))
+EXPECT_BLOB_BUDGET=$((CACHE_POOL_SIZE * 80 / 100))
 EXPECT_BLOBS_RECORDSIZE=$((1 * MIB))
 # 256 GiB, written out so that a change to the script's arithmetic shows.
 EXPECT_ZFS_CONF='options zfs zfs_arc_max=274877906944'
@@ -99,7 +101,7 @@ STUB
   # each property is a file in its directory. An unset quota or reservation
   # reads 0, which is what `zfs get -p` prints for none, and an unset
   # mountpoint is inherited from the nearest ancestor that sets one. An unset
-  # encryptionroot reads data, as for a dataset that inherits the pool's key,
+  # encryptionroot reads the dataset's pool, as for one that inherits its key,
   # and an unset canmount reads on, its default. An unset recordsize reads
   # 131072, the 128K the pool's datasets inherit.
   # A file get-fails-<property> makes reading that property fail.
@@ -128,7 +130,7 @@ case "$1" in
       done
       echo "$(cat "$root/$(key "$d")/mountpoint")$rest"
     else
-      case "$prop" in quota|reservation) echo 0 ;; encryptionroot) echo data ;; canmount) echo on ;; recordsize) echo 131072 ;; *) echo - ;; esac
+      case "$prop" in quota|reservation) echo 0 ;; encryptionroot) echo "${ds%%/*}" ;; canmount) echo on ;; recordsize) echo 131072 ;; *) echo - ;; esac
     fi ;;
   create)
     shift
@@ -156,26 +158,31 @@ case "$1" in
     done ;;
   load-key)
     [ "$2" = -n ] || { echo "stub zfs: load-key without -n" >&2; exit 2; }
-    [ ! -f "$STUB_STATE/load-key-fails" ] || { echo "Key load error: Failed to open key material file." >&2; exit 255; }
+    [ ! -f "$STUB_STATE/load-key-fails-$ds" ] || { echo "Key load error: Failed to open key material file." >&2; exit 255; }
     exit 0 ;;
   *)
     exit 0 ;;
 esac
 STUB
 
+  # Imported pools are directories under $STUB_STATE/zpool, and each property
+  # and the pool's status a file in its directory. A file get-fails-<property>
+  # or status-fails there makes reading it fail.
   cat >"$bin/zpool" <<'STUB'
 #!/usr/bin/env bash
 echo "zpool $*" >>"$STUB_STATE/calls"
-[ -f "$STUB_STATE/zpool-imported" ] || { echo "cannot open 'data': no such pool" >&2; exit 1; }
+pool="${!#}"
+dir="$STUB_STATE/zpool/$pool"
+[ -d "$dir" ] || { echo "cannot open '$pool': no such pool" >&2; exit 1; }
 case "$1" in
-  list) echo data ;;
+  list) echo "$pool" ;;
   get)
     prop="${@: -2:1}"
-    [ ! -f "$STUB_STATE/zpool-get-fails-$prop" ] || { echo "stub zpool: get $prop failed" >&2; exit 1; }
-    cat "$STUB_STATE/zpool-$prop" ;;
+    [ ! -f "$dir/get-fails-$prop" ] || { echo "stub zpool: get $prop failed" >&2; exit 1; }
+    cat "$dir/$prop" ;;
   status)
-    [ ! -f "$STUB_STATE/zpool-status-fails" ] || { echo "stub zpool: status failed" >&2; exit 1; }
-    cat "$STUB_STATE/zpool-status" ;;
+    [ ! -f "$dir/status-fails" ] || { echo "stub zpool: status failed" >&2; exit 1; }
+    cat "$dir/status" ;;
   *) exit 0 ;;
 esac
 STUB
@@ -320,6 +327,11 @@ zfs_set() { # zfs_set <dataset> <property> <value>
   printf '%s\n' "$3" >"$dir/$2"
 }
 
+zpool_set() { # zpool_set <pool> <property> <value>
+  mkdir -p "$STATE/zpool/$1"
+  printf '%s\n' "$3" >"$STATE/zpool/$1/$2"
+}
+
 # A new case: fresh state, a host that passes every check, and no calls yet.
 new_case() {
   current="$1"
@@ -335,22 +347,30 @@ new_case() {
   echo 2.40.3 >"$STATE/compose-version"
   : >"$STATE/containers"
 
-  touch "$STATE/zpool-imported"
-  echo ONLINE >"$STATE/zpool-health"
-  echo "$POOL_SIZE" >"$STATE/zpool-size"
-  echo 12 >"$STATE/zpool-ashift"
-  echo on >"$STATE/zpool-autotrim"
-  write_pool_status nvme-FIRST_DRIVE nvme-SECOND_DRIVE
+  local pool setting
+  for pool in data blobcache; do
+    zpool_set "$pool" health ONLINE
+    zpool_set "$pool" ashift 12
+    zpool_set "$pool" autotrim on
+    for setting in encryption=aes-256-gcm keystatus=available \
+      keylocation=file:///etc/zfs/keys/data.key compression=lz4 atime=off \
+      xattr=sa acltype=posix; do
+      zfs_set "$pool" "${setting%%=*}" "${setting#*=}"
+    done
+  done
+  zpool_set data size "$POOL_SIZE"
+  zpool_set blobcache size "$CACHE_POOL_SIZE"
+  write_pool_status nvme-FIRST_DRIVE-part1 nvme-SECOND_DRIVE-part1
+  write_cache_status nvme-FIRST_DRIVE-part2 nvme-SECOND_DRIVE-part2
 
   zfs_set data mountpoint /mnt/data
   zfs_set data mounted yes
-  zfs_set data encryption aes-256-gcm
-  zfs_set data keystatus available
-  zfs_set data keylocation file:///etc/zfs/keys/data.key
-  zfs_set data compression lz4
-  zfs_set data atime off
-  zfs_set data xattr sa
-  zfs_set data acltype posix
+  zfs_set blobcache mountpoint none
+  zfs_set blobcache mounted no
+  # The cache dataset, created with its pool as the storage record gives it.
+  zfs_set blobcache/blobs mountpoint /mnt/data/fil-one/ingot/blobs
+  zfs_set blobcache/blobs mounted yes
+  zfs_set blobcache/blobs recordsize "$EXPECT_BLOBS_RECORDSIZE"
 
   echo enabled >"$STATE/enabled-zfs-load-key-data.service"
   write_key_unit
@@ -359,8 +379,7 @@ new_case() {
   # As systemctl show prints a command: its argv joined by spaces.
   printf '%s\n' "{ path=/bin/sh ; argv[]=/bin/sh -c $GUARD ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }" \
     >"$STATE/docker-execstartpre"
-  printf '%s\n' "{ path=/bin/sh ; argv[]=/bin/sh -c $LOAD_KEY ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }" \
-    >"$STATE/key-execstart"
+  write_key_execstart "$LOAD_KEY" "$LOAD_CACHE_KEY"
 
   write_ufw_status "22/tcp                     ALLOW       $JUMP"
   ROOT_BEFORE="$(root_tree)"
@@ -377,7 +396,7 @@ write_key_unit() { # write_key_unit [contents]
   fi
   cat >"$dir/zfs-load-key-data.service" <<'INI'
 [Unit]
-Description=Load the ZFS encryption key for the data pool
+Description=Load the ZFS encryption keys for the data and blobcache pools
 DefaultDependencies=no
 After=zfs-import.target
 Before=zfs-mount.service
@@ -386,17 +405,28 @@ Before=zfs-mount.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh -c 'zfs get -H -o value keystatus data | grep -qx available || zfs load-key data'
+ExecStart=/bin/sh -c 'zfs get -H -o value keystatus blobcache | grep -qx available || zfs load-key blobcache'
 
 [Install]
 WantedBy=zfs-mount.service
 INI
 }
 
-# The command the key unit runs to load the pool's key.
+# The commands the key unit runs to load each pool's key.
 LOAD_KEY='zfs get -H -o value keystatus data | grep -qx available || zfs load-key data'
+LOAD_CACHE_KEY='zfs get -H -o value keystatus blobcache | grep -qx available || zfs load-key blobcache'
+
+# The key unit's ExecStart as systemctl show prints it: one line per command,
+# each its argv joined by spaces, here running the given commands.
+write_key_execstart() { # write_key_execstart <command>...
+  local command
+  for command in "$@"; do
+    printf '%s\n' "{ path=/bin/sh ; argv[]=/bin/sh -c $command ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+  done >"$STATE/key-execstart"
+}
 
 # The mount guard the drop-in runs before Docker starts.
-GUARD='zfs list -H -o name data >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data | grep -vqx yes'
+GUARD='zfs list -H -o name data blobcache/blobs >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data blobcache/blobs | grep -vqx yes'
 
 # The Docker drop-in as the storage record gives it, or with the given
 # contents instead.
@@ -413,40 +443,58 @@ Wants=zfs-mount.service
 After=zfs-mount.service
 
 [Service]
-ExecStartPre=/bin/sh -c 'zfs list -H -o name data >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data | grep -vqx yes'
+ExecStartPre=/bin/sh -c 'zfs list -H -o name data blobcache/blobs >/dev/null && ! zfs get -H -r -t filesystem -o value mounted data blobcache/blobs | grep -vqx yes'
 INI
 }
 case_count=0
 
-# zpool status for pool data with one mirror of the given members. A member
-# is a name, name:STATE for one that is not ONLINE, or name:STATE:CKSUM for one
-# that counts checksum errors. $POOL_DATA_ERRORS, when set, replaces the final
-# "No known data errors". $POOL_EXTRA, when set,
-# is appended after the pool's own tree, as a logs or cache section would be.
+# zpool status for the state pool, data, with one mirror of the given members.
+# A member is a name, name:STATE for one that is not ONLINE, or
+# name:STATE:CKSUM for one that counts checksum errors. $POOL_DATA_ERRORS, when
+# set, replaces the final "No known data errors". $POOL_EXTRA, when set, is
+# appended after the pool's own tree, as a logs or cache section would be.
 # The status and scan lines carry tab-indented continuations, as real output
 # does, which the script must not take for the config.
 write_pool_status() { # write_pool_status <member>...
-  local member name state cksum
+  write_status data "${VDEV_ROW_COUNTS:-0     0     0}" "$@"
+}
+
+# zpool status for the cache pool, blobcache, with the given devices as its
+# top-level vdevs: a stripe. Each is written as a member is above, and
+# $POOL_ROW_COUNTS, $POOL_DATA_ERRORS and $POOL_EXTRA apply the same way.
+write_cache_status() { # write_cache_status <device>...
+  write_status blobcache "" "$@"
+}
+
+# zpool status for a pool: a mirror of the devices when vdev counts are given,
+# or a stripe of them when they are empty.
+write_status() { # write_status <pool> <mirror-0 counts, or empty> <device>...
+  local pool="$1" counts="$2" member name state cksum indent='  '
+  shift 2
+  mkdir -p "$STATE/zpool/$pool"
   {
-    printf '  pool: data\n state: ONLINE\n'
+    printf '  pool: %s\n state: ONLINE\n' "$pool"
     printf 'status: Some supported and requested features are not enabled on the pool.\n'
     printf '\tThe pool can still be used, but some features are unavailable.\n'
     printf '  scan: scrub repaired 0B in 00:00:01 with 0 errors on Sun Nov  8 00:24:02 2026\n'
     printf 'config:\n\n'
     printf '\tNAME                    STATE     READ WRITE CKSUM\n'
-    printf '\tdata                    ONLINE       %s\n' "${POOL_ROW_COUNTS:-0     0     0}"
-    printf '\t  mirror-0              ONLINE       %s\n' "${VDEV_ROW_COUNTS:-0     0     0}"
+    printf '\t%-22s  ONLINE       %s\n' "$pool" "${POOL_ROW_COUNTS:-0     0     0}"
+    if [ -n "$counts" ]; then
+      printf '\t  mirror-0              ONLINE       %s\n' "$counts"
+      indent='    '
+    fi
     for member in "$@"; do
       name="${member%%:*}"
       state=ONLINE
       cksum=0
       [ "$name" = "$member" ] || state="${member#*:}"
       case "$state" in *:*) cksum="${state#*:}" state="${state%%:*}" ;; esac
-      printf '\t    %-20s  %s       0     0     %s\n' "$name" "$state" "$cksum"
+      printf '\t%s%-20s  %s       0     0     %s\n' "$indent" "$name" "$state" "$cksum"
     done
     [ -z "${POOL_EXTRA:-}" ] || printf '%b' "$POOL_EXTRA"
     printf '\nerrors: %s\n' "${POOL_DATA_ERRORS:-No known data errors}"
-  } >"$STATE/zpool-status"
+  } >"$STATE/zpool/$pool/status"
 }
 
 write_ufw_status() { # write_ufw_status <rule line>...
