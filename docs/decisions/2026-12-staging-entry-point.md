@@ -129,8 +129,9 @@ table is IPv4 only, so `b`'s Caddy publishes its ports on IPv4 only.
   entry point before it starts Piri and Ingot.
 - After either switch, it reads `filone-node-status.json` through the entry point and compares the
   document's `machine` field, which each machine writes with its own letter, with the target. This
-  catches a flag that Caddy cannot read. A switch to `b` that `b` does not answer is undone, so the
-  flag never names a machine the entry point is not routing to.
+  catches a flag that Caddy cannot read. A switch to `b` that `b` does not answer is undone, so a
+  new flag never names a machine the entry point is not routing to. A run that found `b` the target
+  already leaves the flag and fails: removing it would move clients to `a`.
 - It has no option to skip the checks. An operator who has to override creates or removes the flag
   file by hand ([runbook](../runbook/switch-staging-entry-point.md)).
 

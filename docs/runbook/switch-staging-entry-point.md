@@ -38,9 +38,10 @@ docker logs "$(docker ps -q --filter label=com.docker.compose.service=caddy)" 2>
 
 It then creates `/etc/fil-one/entry-point/b` and reads the status document through the entry point.
 When machine `b` wrote it, the switch is done. When another machine did, or the document cannot be
-read, it removes the file again and fails. Check that the host Caddy has loaded the snippet with the
-switch in it, which `scripts/host/reload-staging-host-caddy.sh` validates and loads, and that the
-user it runs as can read `/etc/fil-one/entry-point`.
+read, it removes the file again and fails. If `b` was the target before the run, it fails and
+leaves the file: removing it would be a switch to `a`. Check that the host Caddy has loaded the
+snippet with the switch in it, which `scripts/host/reload-staging-host-caddy.sh` validates and
+loads, and that the user it runs as can read `/etc/fil-one/entry-point`.
 
 ## Route clients back to machine a
 

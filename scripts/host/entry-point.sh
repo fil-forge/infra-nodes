@@ -19,6 +19,7 @@
 # the entry point and compares the machine that wrote it with the target. A
 # Caddy that cannot read the flag file serves machine a without a word, and
 # this is what says so. A switch to b that machine b does not answer is undone.
+# A run that found b the target already leaves the flag file as it is.
 #
 # Every run writes the target to Alloy's textfile collector, as
 # entry_point.prom:
@@ -134,9 +135,14 @@ case "$command" in
     ;;
   b)
     check_certificates
+    was="$(target)"
     install -d -m 0755 "$FLAG_DIR"
     install -m 0644 /dev/null "$FLAG"
     if ! confirm_target; then
+      if [ "$was" = b ]; then
+        report_target
+        die "machine b was the target before this run: left the flag file in place"
+      fi
       rm -f "$FLAG"
       report_target
       die "undid the switch: the entry point routes clients to machine a again"
