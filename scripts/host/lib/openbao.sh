@@ -244,6 +244,9 @@ bao_is_initialised() {
 #
 # A switchover hands leadership from a working leader to a non-voter, which
 # becomes the only voter. switchover-openbao.sh does it, on the leader.
+#
+# A rejoin brings the machine that led before back as a non-voter, on an empty
+# store, and rejoin-openbao.sh does it.
 FILONE_OPENBAO_API_PORT=8210
 FILONE_OPENBAO_CLUSTER_PORT=8201
 # The openbao group of the pinned image, which has to read the key. The
