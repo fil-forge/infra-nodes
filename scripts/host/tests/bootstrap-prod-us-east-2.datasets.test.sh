@@ -29,6 +29,17 @@ check "creates none of the missing ones" not_called '^zfs create'
 check "changes nothing" changed_nothing
 check "calls ufw only to read its status" only_ufw_status
 
+new_case "ingot/blobs with 128K records"
+zfs_set data/fil-one/ingot/blobs quota "$EXPECT_BLOBS_QUOTA"
+zfs_set data/fil-one/ingot/blobs mounted yes
+zfs_set data/fil-one/ingot/blobs recordsize 131072
+run_bootstrap
+check "exits non-zero" failed
+check "reports the record size" \
+  said "data/fil-one/ingot/blobs: recordsize is 131072, expected $EXPECT_BLOBS_RECORDSIZE"
+check "leaves the record size alone" prop_is data/fil-one/ingot/blobs recordsize 131072
+check "changes nothing" changed_nothing
+
 new_case "data/fil-one mounted elsewhere"
 zfs_set data/fil-one mountpoint /srv/fil-one
 run_bootstrap

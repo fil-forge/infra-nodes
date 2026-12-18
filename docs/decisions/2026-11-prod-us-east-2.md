@@ -192,7 +192,7 @@ layout in the
 | `control/alloy` | the write-ahead log Alloy buffers telemetry in | quota, 10 GiB |
 | `piri` | Piri's config and the key store holding its wallet key | quota, 50 GiB |
 | `ingot/segments` | Ingot's segments | quota, 5% of the pool |
-| `ingot/blobs` | Ingot's spool and cache | quota, 50% of the pool |
+| `ingot/blobs` | Ingot's spool and cache | quota, 50% of the pool; 1 MiB records |
 
 A reservation keeps space for Postgres and OpenBao however full the rest of the pool gets. A quota
 stops one kind of state from growing into the space the others share. The quotas of
@@ -209,13 +209,45 @@ central pages when an Ingot volume has less than 10% free. Bootstrap prints the 
 `node.env` commits it before the apps are provisioned: `provision-apps.sh` refuses to start
 without it. The 2026-11-20 run printed 3071760610099, 80% of the 3839700762624-byte quota.
 
+## Ingot's cache uses 1 MiB records
+
+`ingot/blobs` is created with `recordsize=1M`. The other datasets keep the pool's 128K default.
+
+The pool could not take Ingot's writes at 128K. Measured on 2026-12-18:
+
+| Measure | Value |
+|---|---|
+| Logical writes the pool accepts | 0.49 to 0.76 GB/s |
+| Write transactions held by the ZFS write throttle | 99.5% |
+| 128K writes one drive sustains | about 0.7 GB/s |
+| Rate at which Ingot evicts to stay inside its 3.07 TB budget | 0.4 to 2 GB/s |
+| Capture box upload time per GB to Ingot | rising from 58 to 96 s |
+| Import read-back time per GB | 5 to 7 s |
+
+The two PM983 drives are a mirror, so each drive writes every byte. Raising
+`zfs_vdev_async_write_max_active` from 10 to 32 on the live host, 16:34 to 16:47 UTC that day,
+brought no lasting gain: drive write latency rose from 1.5 ms to 6 ms. It was set back to 10.
+Encryption costs about 1.4 cores and stays on.
+
+Ingot's cache files average 226 MB, and 97% are 128 MB or larger. At 1M a 226 MB file is 216
+records instead of 1,724, so the drives take fewer, larger writes, and an eviction frees an eighth
+as many blocks. Compression and encryption work per record and are unchanged.
+
+A record size applies only to blocks written after it is set. Files already in the cache keep
+128K records until Ingot evicts them, so the change takes full effect once about 3.07 TB of new
+cache has been written. If the pool still accepts at most about 0.76 GB/s of logical writes after
+that, the record size was not the limit. To reverse it, run `zfs set recordsize=128K
+data/fil-one/ingot/blobs` and drop the record size from the datasets table in
+`scripts/host/bootstrap-prod-us-east-2.sh`; the cache turns back over the same way.
+
 ## Bootstrap changes nothing it did not create
 
 `scripts/host/bootstrap-prod-us-east-2.sh` first checks the host against this record: the pool, its
 encryption and key file, the key unit, the Docker drop-in and the SSH rule. A failed check names
 itself and stops the run before anything changes.
 
-An existing dataset whose reservation, quota or mount point differs from the table above, that is
+An existing dataset whose reservation, quota, mount point or, for `ingot/blobs`, record size
+differs from the table above, that is
 unmounted, that has `canmount` set to anything but `on` and so would stay unmounted after a reboot,
 or that has an encryption root other than the pool, which the key unit would not unlock, is reported
 and left alone. So is a quota or reservation on the pool's root dataset or on a dataset above the

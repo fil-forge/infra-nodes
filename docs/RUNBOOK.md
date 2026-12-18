@@ -975,6 +975,20 @@ state and Alloy's write-ahead log to their `control/` datasets (Caddy's to `data
 on `control/caddy`), Piri to `piri-0/` on `piri`, and Ingot's data directory to `ingot/blobs` with
 `ingot/segments` over its `segments`.
 
+Bootstrap creates `ingot/blobs` with 1 MiB records, and stops with a report if an existing one has
+another record size; [the storage
+record](decisions/2026-11-prod-us-east-2.md#ingots-cache-uses-1-mib-records) says why. On a host
+whose `ingot/blobs` predates that, set it by hand as root. Ingot keeps running; files written
+afterwards get the new size, and the older ones go as Ingot evicts them:
+
+```sh
+zfs set recordsize=1M data/fil-one/ingot/blobs
+zfs get recordsize data/fil-one/ingot/blobs   # VALUE 1M, SOURCE local
+```
+
+`stat -c %o <file>` under `/mnt/data/fil-one/ingot/blobs` prints a file's block size: 1048576 for
+a cache file written since the change, 131072 for one written before it.
+
 Caddy publishes 80 and 443 on every host address. The host has one public address, so that is the
 address it serves. If the host gains a second address, publish the two ports on the public one
 alone, as `"<address>:80:80"` and `"<address>:443:443"` in
@@ -990,7 +1004,7 @@ Reboot before anything holds state, and confirm the key loads, every dataset mou
 starts:
 
 ```sh
-zfs list -o name,quota,reservation,mounted -r data
+zfs list -o name,quota,reservation,recordsize,mounted -r data
 systemctl is-active docker.service
 ```
 

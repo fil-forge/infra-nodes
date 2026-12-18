@@ -35,6 +35,8 @@ check "creates ingot/segments with its quota" \
   prop_is data/fil-one/ingot/segments quota "$EXPECT_SEGMENTS_QUOTA"
 check "creates ingot/blobs with its quota" \
   prop_is data/fil-one/ingot/blobs quota "$EXPECT_BLOBS_QUOTA"
+check "creates ingot/blobs with 1 MiB records" \
+  prop_is data/fil-one/ingot/blobs recordsize "$EXPECT_BLOBS_RECORDSIZE"
 check "tries the key file without loading it" called '^zfs load-key -n data$'
 check "creates exactly eight datasets" \
   test "$(grep -c '^zfs create' "$STATE/calls")" -eq 8

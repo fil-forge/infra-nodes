@@ -475,7 +475,7 @@ if [ "$zfs_conf_state" = differs ]; then
   fail "zfs arc cap" "$ZFS_MODPROBE_CONF differs from the ARC cap above. Move any other zfs options to a file of their own under /etc/modprobe.d, leave only the line above in it, then run this again"
 fi
 
-# The datasets, and the one property each sets. Following the appliance layout
+# The datasets, and the size property each sets. Following the appliance layout
 # RFC's fast pool: control state is reserved or capped, Ingot's two are capped.
 #
 # piri holds what piri init writes and the config provision-apps.sh renders;
@@ -498,6 +498,12 @@ fi
 # the control directory is. And Ingot keeps its segments and cache under
 # one data directory, so its compose file binds ingot/blobs as that
 # directory, for the cache, and ingot/segments over its segments.
+#
+# ingot/blobs also sets a record size of 1 MiB, in a fourth column. Ingot's cache
+# files average 226 MB, and larger records write them to the mirror in fewer,
+# larger writes and free them in fewer blocks when Ingot evicts. The other
+# datasets keep the pool's 128K default, and nothing checks theirs. See
+# docs/decisions/2026-11-prod-us-east-2.md.
 percent() { echo $((pool_size * $1 / 100 / MIB * MIB)); }
 blobs_quota="$(percent 50)"
 datasets="
@@ -508,7 +514,7 @@ control/caddy quota $((1 * GIB))
 control/alloy quota $((10 * GIB))
 piri quota $((50 * GIB))
 ingot/segments quota $(percent 5)
-ingot/blobs quota $blobs_quota
+ingot/blobs quota $blobs_quota $((1 * MIB))
 "
 # The datasets zfs create -p makes on the way, which set nothing of their own.
 parents="fil-one fil-one/control fil-one/ingot"
@@ -551,10 +557,14 @@ for name in "" $parents; do
   # The pool checks above cover the root dataset's mount and key.
   [ -z "$name" ] || check_existing "$dataset" "$POOL_MOUNTPOINT/$name"
 done
-while read -r name property want; do
+while read -r name property want recordsize; do
   [ -n "$name" ] || continue
   dataset="$POOL/fil-one/$name"
   zfs list -H -o name "$dataset" >/dev/null 2>&1 || continue
+  if [ -n "$recordsize" ]; then
+    actual="$(dataset_value recordsize "$dataset")"
+    [ "$actual" = "$recordsize" ] || mismatch "$dataset" recordsize "$actual" "$recordsize"
+  fi
   # Its other size property must be none, which zfs get -p reads as 0.
   for check_property in quota reservation; do
     expected=0
@@ -568,16 +578,19 @@ done <<<"$datasets"
   fail datasets "$mismatches dataset value(s) differ from this script's and were left alone.
        Change them by hand with 'zfs set' or 'zfs mount', or change this script, then run it again.
        A quota or reservation expected to be 0 is cleared with 'zfs set <property>=none'.
+       A record size applies only to blocks written after 'zfs set recordsize=<size>'.
        A dataset with an encryption root of its own must be created again under the pool's key."
 
 # --- 2. Datasets -------------------------------------------------------------
 
-while read -r name property want; do
+while read -r name property want recordsize; do
   [ -n "$name" ] || continue
   dataset="$POOL/fil-one/$name"
   zfs list -H -o name "$dataset" >/dev/null 2>&1 && continue
-  echo "  creating $dataset ($property $want)"
-  zfs create -p -o "$property=$want" "$dataset" || fail datasets "could not create $dataset"
+  options=(-o "$property=$want")
+  [ -z "$recordsize" ] || options+=(-o "recordsize=$recordsize")
+  echo "  creating $dataset ($property $want${recordsize:+, recordsize $recordsize})"
+  zfs create -p "${options[@]}" "$dataset" || fail datasets "could not create $dataset"
 done <<<"$datasets"
 
 # Each one where the bind mounts will look for it, and mounted there, so that
