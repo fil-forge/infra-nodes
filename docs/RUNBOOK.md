@@ -1253,6 +1253,9 @@ new image on one machine before the other, and
 [Rotate a machine's OpenBao peer certificate](runbook/rotate-openbao-peer-certificate.md) replaces
 the certificate the machines pin, and says what the pin alert means.
 
+When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
+the standby's OpenBao the leader.
+
 Finish with the node's smoke test:
 
 ```sh
