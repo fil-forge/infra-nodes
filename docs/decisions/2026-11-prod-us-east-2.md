@@ -57,9 +57,9 @@ today. If it gains a second, both ports must be bound to the public address alon
 
 ## The pools
 
-Each 7.68 TB NVMe drive has two partitions. The first partitions, 512 GiB each, form a ZFS mirror,
-the state pool `data`, mounted at `/mnt/data`, with about 508 GiB usable. The second partitions,
-the rest of each drive, form a stripe, the cache pool `blobcache`, about 12.97 TiB, which holds
+Each 7.68 TB NVMe drive has two partitions. The first partitions, 1 TiB each, form a ZFS mirror,
+the state pool `data`, mounted at `/mnt/data`, with about 1016 GiB usable. The second partitions,
+the rest of each drive, form a stripe, the cache pool `blobcache`, about 11.97 TiB, which holds
 Ingot's cache and nothing else. The operating system stays on its own disk. The node's control and
 data directories go on the state pool, under `/mnt/data/fil-one`, and the cache pool's one dataset
 mounts at `/mnt/data/fil-one/ingot/blobs`, where Ingot's data directory is bound from.
@@ -232,8 +232,8 @@ of the pool for itself, so the budget leaves at least 17% of the dataset free. C
 Ingot volume falls below 10% free, but that alert matches only the cloud nodes'
 `/mnt/fil-one/data`, so it does not yet cover this dataset. Bootstrap prints the value, and `node.env` commits it before the
 apps are provisioned: `provision-apps.sh` refuses to start without it. A stripe of the two
-partitions above is 830 metaslabs of 16 GiB, 14259291422720 bytes, so the budget is
-11407433138176.
+partitions above is 766 metaslabs of 16 GiB, 13159779794944 bytes, so the budget is
+10527823835955.
 
 ## Ingot's cache uses 1 MiB records
 
@@ -305,11 +305,12 @@ gives the procedure.
 
 | Pool | Layout | Size |
 |---|---|---|
-| `data` | mirror of two 512 GiB partitions | 508 GiB, 127 metaslabs of 4 GiB |
-| `blobcache` | stripe of two 7131736903680-byte partitions | 14259291422720 bytes (12.97 TiB), 830 metaslabs of 16 GiB |
+| `data` | mirror of two 1 TiB partitions | 1016 GiB, 127 metaslabs of 8 GiB |
+| `blobcache` | stripe of two 6581981089792-byte partitions | 13159779794944 bytes (11.97 TiB), 766 metaslabs of 16 GiB |
 
-The state partition is 512 GiB, about 20 times the state on 2026-12-18. Postgres used 25.6 GB, 18
-GB of it one queue table, `ingot.queue_bucket_tasks`, and the rest of the state was under 150 MB.
+The state partition is 1 TiB, about 40 times the state on 2026-12-18, chosen for room to grow.
+Postgres used 25.6 GB, 18 GB of it one queue table, `ingot.queue_bucket_tasks`, and the rest of the
+state was under 150 MB.
 Postgres's growth rate is not yet measured: the cluster dates from 2026-11-20, and most of its rows
 arrived with the IST-1 import from about 2026-12-12.
 `node_filesystem_avail_bytes{mountpoint="/mnt/data/fil-one/control/postgres"}` in Grafana gives it.
@@ -320,7 +321,7 @@ destroy the cache pool, delete partition 2 on both drives, enlarge partition 1, 
 and the cache pool again, and run `zpool online -e data` on both state partitions. The kernel must
 see the larger partitions first, which on drives in use can take a reboot.
 
-The budget, 80% of the cache pool, is 11.4 TB. Ingot's cache TTL bounds the cache below that in
+The budget, 80% of the cache pool, is 10.5 TB. Ingot's cache TTL bounds the cache below that in
 practice: prod sets no `cache_ttl`, so a blob leaves the cache an hour after it was written or last
 read, and the 2.65 TB the cache held on 2026-12-18 is about an hour of ingest at 0.7 to 1 GB/s. At
 2 GB/s an hour is 7.2 TB, still under the budget.
@@ -330,12 +331,15 @@ read, and the 2.65 TB the cache held on 2026-12-18 is about an hour of ingest at
 The state pool runs degraded on the other drive, as the mirror of whole drives did. Postgres,
 OpenBao and Piri keep running, and Piri keeps proving.
 
-The cache pool fails with the drive. ZFS suspends the pool, and every read or write to it blocks
-(the pool's `failmode` is ZFS's default, `wait`), so Ingot stops serving: uploads in flight fail,
-and reads hang until Ingot is stopped. No data is lost, since every cached blob is also in Piri's
-store. A reboot in this state brings the state pool back and leaves the cache pool unimported, so
-the Docker drop-in refuses to start Docker, and nothing runs, Piri included, until the cache pool
-exists again. That is deliberate: without it, Ingot would start on the empty `ingot/blobs`
+The cache pool fails with the drive. It is created with `failmode=continue`, so on ZFS 2.4 Ingot's
+writes and fsyncs to it return I/O errors instead of blocking as they would under ZFS's default,
+`wait`, and reads of records on the failed drive return errors too. Ingot keeps running, but
+uploads fail, and so do reads of cached blobs that touch the failed drive, because Ingot does not
+fall back to Piri on a local read error. Unmounting the pool, as a reboot does, can still hang on
+data ZFS had already accepted. The state pool keeps the default. No data is lost, since every
+cached blob is also in Piri's store. A reboot in this state brings the state pool back and leaves
+the cache pool unimported, so the Docker drop-in refuses to start Docker, and nothing runs, Piri
+included, until the cache pool exists again. That is deliberate: without it, Ingot would start on the empty `ingot/blobs`
 directory on the state pool and fill the pool Postgres is on.
 
 Recovery has two stages, and the runbook's "A drive of prod/us-east-2 has failed" gives the
@@ -343,10 +347,10 @@ commands:
 
 1. Until the drive is replaced, the cache pool is created again on the surviving drive's second
    partition alone, with an empty cache, and Ingot runs on it at one drive's write rate. That pool
-   is about 7.1 TB, smaller than the 11.4 TB budget, so Ingot runs either with `INGOT_LOCAL_BLOB_MAX_BYTES`
-   lowered to 80% of the one-partition pool, or with `cache_writes: false` in its config, which
-   drops each body's local copy once Piri accepts it and keeps only bodies in flight on disk. Every
-   read then goes to Piri. Bootstrap's checks refuse this layout, so bootstrap is not run until the
+   is about 6.6 TB, smaller than the 10.5 TB budget, so Ingot runs either with
+   `INGOT_LOCAL_BLOB_MAX_BYTES` lowered to 80% of the one-partition pool, or with
+   `cache_writes: false` in its config, which drops each body's local copy once Piri accepts it and
+   keeps only bodies in flight on disk. Every read then goes to Piri. Bootstrap's checks refuse this layout, so bootstrap is not run until the
    drive is replaced.
 2. The new drive is partitioned like the surviving one. Its first partition replaces the failed
    member of the state pool, and its second joins the cache pool as a second top-level vdev, after
@@ -473,7 +477,7 @@ D1=/dev/disk/by-id/nvme-<first drive>
 D2=/dev/disk/by-id/nvme-<second drive>
 for d in "$D1" "$D2"; do
   sgdisk -a 2048 \
-    -n 1:2048:+512G -t 1:BF01 -c 1:filone-state \
+    -n 1:2048:+1T -t 1:BF01 -c 1:filone-state \
     -n 2:0:0        -t 2:BF01 -c 2:filone-cache "$d"
 done
 udevadm settle
@@ -481,7 +485,7 @@ udevadm settle
 COMMON='-o ashift=12 -o autotrim=on -O compression=lz4 -O atime=off -O xattr=sa -O acltype=posixacl
   -O encryption=aes-256-gcm -O keyformat=hex -O keylocation=file:///etc/zfs/keys/data.key'
 zpool create $COMMON -O mountpoint=/mnt/data data mirror "$D1-part1" "$D2-part1"
-zpool create $COMMON -O mountpoint=none blobcache "$D1-part2" "$D2-part2"
+zpool create $COMMON -o failmode=continue -O mountpoint=none blobcache "$D1-part2" "$D2-part2"
 ```
 
 Use the drives' `nvme-<model>_<serial>` names, not the `_1` aliases beside them. `sgdisk -n 2:0:0`

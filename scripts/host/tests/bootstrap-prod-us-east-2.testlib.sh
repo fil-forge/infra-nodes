@@ -368,6 +368,7 @@ new_case() {
   done
   zpool_set data size "$POOL_SIZE"
   zpool_set blobcache size "$CACHE_POOL_SIZE"
+  zpool_set blobcache failmode continue
   write_pool_status nvme-FIRST_DRIVE-part1 nvme-SECOND_DRIVE-part1
   write_cache_status nvme-FIRST_DRIVE-part2 nvme-SECOND_DRIVE-part2
 

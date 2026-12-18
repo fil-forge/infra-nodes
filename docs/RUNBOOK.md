@@ -134,7 +134,7 @@ Prod/us-east-2: Ingot's cache has the `blobcache` pool to itself, and its catalo
 which leaves room for bodies in flight and keeps at least 17% of the dataset free. infra-central's
 10%-free alert does not cover `/mnt/data/fil-one/ingot/blobs` yet: it matches the cloud nodes'
 `/mnt/fil-one/data` only. On the
-record's 12.97 TiB stripe that is 11407433138176 bytes (10.4 TiB), which `node.env` commits, well
+record's 11.97 TiB stripe that is 10527823835955 bytes (9.57 TiB), which `node.env` commits, well
 above the 2.16 TiB ten-minute peak. A second host needs its own printed value committed before
 step 6. `provision-apps.sh` and `deploy-apps.sh` refuse anything but a positive byte count.
 
@@ -2416,7 +2416,7 @@ which is the same tidying step 2 above describes.
 
 A one-off that moves prod/us-east-2 from one ZFS mirror of whole drives to the two pools [the
 storage record](decisions/2026-11-prod-us-east-2.md#ingots-cache-has-a-pool-of-its-own) gives: a
-512 GiB partition of each drive mirrored as the state pool `data`, and the rest of each drive
+1 TiB partition of each drive mirrored as the state pool `data`, and the rest of each drive
 striped as the cache pool `blobcache`. The state, about 25 GB, is saved to the OS disk and received
 into the new state pool. Ingot's cache, 2.65 TB on 2026-12-18, is not copied, because Piri holds
 every blob in it, so the cache starts empty and Ingot reads from Piri until it refills.
@@ -2435,7 +2435,7 @@ reconcile's state.
 The change that commits this layout to the repository, the cache pool's budget in `node.env`, the
 key unit and Docker drop-in in `nodes/prod/us-east-2/host/`, and bootstrap's checks for two pools,
 is merged at the end of step 9. Merged while reconcile runs, it would give Ingot the new pool's
-11.4 TB budget on the old pool's 3.84 TB cache quota; reconcile is off from step 3. Before step 3:
+10.5 TB budget on the old pool's 3.84 TB cache quota; reconcile is off from step 3. Before step 3:
 
 - Have that change approved, with CI green, so that merging it is one click.
 - Hold any open change that promotes images to prod/us-east-2. Step 11 deploys whatever `main`
@@ -2458,11 +2458,19 @@ them set.
    docker exec filone-piri-0 piri status upgrade-check --config /data/piri/piri-config.toml; echo "exit $?"
    ```
 
-   The first prints the current epoch, `Has Proven`, and `Next Challenge Epoch` twice, with the
-   time until it. An epoch is 30 seconds. A proving period is 2880 epochs, a day, and its challenge
-   window is its last 60 epochs, half an hour. Start only after the day's proof: `Has Proven` reads
-   true, and both `Next Challenge Epoch` lines are most of a day ahead. Ignore
-   `Next Challenge Window`, which can read a day ahead while the day's challenge is still to come.
+   The first prints the current epoch, `In Fault State`, `In Challenge Window`, `Has Proven`, and
+   `Next Challenge Epoch` twice, with the time until it. An epoch is 30 seconds. A proving period
+   is 2880 epochs, a day, and its challenge window is its last 60 epochs, half an hour. Start only
+   after the day's proof: `In Fault State` and `In Challenge Window` read false, and both
+   `Next Challenge Epoch` lines are most of a day ahead. Both flags follow from the first
+   `Next Challenge Epoch` line and read false whenever it is most of a day ahead. `In Fault State`
+   also reads true briefly after each window closes, even when the proof landed, until Piri
+   schedules the next period; read again. If it stays true, Piri has not scheduled the next period:
+   do not start, and find out why. Ignore `Has Proven`: Piri reports it true only while the
+   challenge window is open, so it reads false the rest of the day whether or not the proof
+   landed. On 2026-12-18 at 22:30 UTC it read false, with the next challenge 21 hours ahead. Ignore
+   `Next Challenge Window` too, which can read a day ahead while the day's challenge is still to
+   come.
    `upgrade-check` exits 0, `Safe to upgrade`, whenever the window is not open, however close it
    is, and the gate in step 6 does the same: it only waits out a window that is already open. On
    2026-12-18 at 18:39 UTC it exited 0 with `Has Proven` false and the challenge 57 minutes away.
@@ -2558,9 +2566,9 @@ them set.
 
    To undo: `scripts/host/deploy-apps.sh`.
 
-6. **Stop Piri at a safe moment.** Read `proofset state` once more, as in step 1: `Has Proven`
-   true and both `Next Challenge Epoch` lines most of a day ahead. The gate then only waits out a
-   window that is already open:
+6. **Stop Piri at a safe moment.** Read `proofset state` once more, as in step 1: `In Fault State`
+   and `In Challenge Window` false and both `Next Challenge Epoch` lines most of a day ahead. The
+   gate then only waits out a window that is already open:
 
    ```sh
    flock /run/fil-one/deploy.lock sh -c 'scripts/host/pdp-gate.sh piri-0 </dev/null && docker stop filone-piri-0'
@@ -2664,18 +2672,18 @@ them set.
 
     Bootstrap compares both installed files byte for byte with the checkout's.
 
-12. **Partition both drives**: partition 1, 512 GiB, for the state pool, and partition 2, the rest,
+12. **Partition both drives**: partition 1, 1 TiB, for the state pool, and partition 2, the rest,
     for the cache pool:
 
     ```sh
     D1=$(sed -n 1p /var/tmp/split/drives); D2=$(sed -n 2p /var/tmp/split/drives)
     for d in "$D1" "$D2"; do
       sgdisk -a 2048 \
-        -n 1:2048:+512G -t 1:BF01 -c 1:filone-state \
+        -n 1:2048:+1T -t 1:BF01 -c 1:filone-state \
         -n 2:0:0        -t 2:BF01 -c 2:filone-cache "$d"
     done
     partprobe "$D1" "$D2"; udevadm settle
-    sgdisk -p "$D1"; sgdisk -p "$D2"   # 1: sectors 2048-134219775; 2: 134219776-1875366480
+    sgdisk -p "$D1"; sgdisk -p "$D2"   # 1: sectors 2048-268437503; 2: 268437504-1875366480
     ls -l "$D1-part1" "$D1-part2" "$D2-part1" "$D2-part2"
     ```
 
@@ -2724,10 +2732,10 @@ them set.
 14. **Create the cache pool and its dataset**, and put Ingot's token store back:
 
     ```sh
-    zpool create $COMMON -O mountpoint=none blobcache "$D1-part2" "$D2-part2"
+    zpool create $COMMON -o failmode=continue -O mountpoint=none blobcache "$D1-part2" "$D2-part2"
     zfs create -o recordsize=1M -o mountpoint=/mnt/data/fil-one/ingot/blobs blobcache/blobs
     cp -a /var/tmp/split/tokens.cbor /mnt/data/fil-one/ingot/blobs/
-    zpool get -Hp -o value size blobcache   # 14259291422720
+    zpool get -Hp -o value size blobcache   # 13159779794944
     ```
 
     Then check that both keys load the way they will at boot. Exporting and importing the pools
@@ -2933,7 +2941,8 @@ it.
 On prod/us-east-2 two pools share the two drives: `data`, the mirror of the first partitions, and
 `blobcache`, the stripe of the second ([the storage
 record](decisions/2026-11-prod-us-east-2.md#the-pools)). One failed drive shows as `data`
-`DEGRADED` together with `blobcache` `UNAVAIL` or `SUSPENDED`, and Ingot stops serving; follow
+`DEGRADED` together with `blobcache` `UNAVAIL` or `SUSPENDED`, and Ingot's uploads and cached
+reads fail; follow
 **A drive of prod/us-east-2 has failed** below rather than `zpool replace` alone.
 
 **A drive of prod/us-east-2 has failed.** The state pool runs on the other drive, Postgres,
@@ -2969,7 +2978,7 @@ As root, from `/opt/fil-one/infra-nodes`:
    ```sh
    zpool destroy -f blobcache 2>/dev/null || true   # only if it is still imported
    zpool labelclear -f "$S-part2"
-   zpool create -o ashift=12 -o autotrim=on \
+   zpool create -o ashift=12 -o autotrim=on -o failmode=continue \
      -O compression=lz4 -O atime=off -O xattr=sa -O acltype=posixacl \
      -O encryption=aes-256-gcm -O keyformat=hex -O keylocation=file:///etc/zfs/keys/data.key \
      -O mountpoint=none blobcache "$S-part2"

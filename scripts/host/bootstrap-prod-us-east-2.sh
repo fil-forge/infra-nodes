@@ -378,6 +378,12 @@ for pool in "$POOL" "$CACHE_POOL"; do
   zfs load-key -n "$pool" >/dev/null ||
     fail "pool key file" "${POOL_KEYLOCATION#file://} does not unlock $pool, so the pool would stay locked after a reboot"
 done
+# The cache pool returns errors when its drive fails rather than blocking every
+# read and write; the state pool keeps ZFS's default, wait.
+value="$(zpool get -H -o value failmode "$CACHE_POOL")" ||
+  fail "pool properties" "cannot read failmode of $CACHE_POOL"
+[ "$value" = continue ] ||
+  fail "pool properties" "$CACHE_POOL failmode is '$value', expected continue: zpool set failmode=continue $CACHE_POOL"
 
 # Sizes come from the pools' sizes, which `zpool get size` reports as a fixed
 # number of bytes for a mirror and for a stripe, so every run computes the same

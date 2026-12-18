@@ -169,6 +169,10 @@ new_case "cache pool without autotrim"
 zpool_set blobcache autotrim off
 expect_check_failure "pool properties"
 
+new_case "cache pool with the default failmode"
+zpool_set blobcache failmode wait
+expect_check_failure "pool properties"
+
 for pool in data blobcache; do
   for setting in compression=off atime=on xattr=on acltype=off; do
     new_case "$pool with ${setting%%=*} ${setting#*=}"
