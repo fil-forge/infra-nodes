@@ -17,7 +17,8 @@
 # check and site secret file, the hash a changed render forgets, the container
 # removed when a setting is a placeholder again, and the key source its compose
 # definition gives it; and the check that holds staging's move to PostgreSQL 18
-# until the apps are reset.
+# until the apps are reset; and the public status document, which leaves the
+# compatibility server out.
 #
 # No real mount is made. Stub stat, mv, cp and install come first on PATH: stat
 # reports a directory named in $STUB_STATE/mounts as on a device of its own,
@@ -1558,6 +1559,24 @@ current="deploy-platform.sh"
 check "asks before anything it starts or stops" \
   test "$(grep -nx 'require_reset_for_postgres_18' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)" \
   -lt "$(grep -nx 'create_volume_dirs platform' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)"
+
+echo "==> the public status document"
+
+new_case "a node that deployed apps and the compatibility server"
+"$REAL_MKDIR" -p "$CASE/revisions" "$CASE/state/deploys"
+echo aaaa >"$CASE/revisions/apps"
+echo cccc >"$CASE/revisions/compat"
+status=0
+(FILONE_REVISIONS_DIR="$CASE/revisions" FILONE_STATE_DIR="$CASE/state" \
+  FILONE_NODE=prod/us-east-2 STAGE=prod
+  piri_containers() { :; }
+  docker() { return 1; }
+  publish_node_status) 2>"$CASE/stderr" || status=$?
+check "succeeds" test "$status" -eq 0
+check "lists apps" \
+  test "$(jq -r '.projects.apps.revision' "$CASE/state/filone-node-status.json")" = aaaa
+check "leaves compat out" \
+  test "$(jq -r '.projects | has("compat")' "$CASE/state/filone-node-status.json")" = false
 
 echo
 if [ "$failures" -ne 0 ]; then

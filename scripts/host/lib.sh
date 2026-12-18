@@ -2110,6 +2110,9 @@ publish_node_status() {
   for revision_file in "$FILONE_REVISIONS_DIR"/*; do
     [ -f "$revision_file" ] || continue
     project="$(basename "$revision_file")"
+    # The compatibility server stays off this public document: its images are
+    # private, and nothing outside the node needs to know it runs here.
+    [ "$project" = compat ] && continue
     revision="$(cat "$revision_file")"
     [ -n "$revision" ] || continue
     stamped_at=''
