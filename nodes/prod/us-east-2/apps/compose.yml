@@ -51,6 +51,15 @@ x-piri-base: &piri-base
     # init. It is an env var because `piri init` ignores `[pdp.aggregation]`
     # in piri-base-config.toml.
     PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 200
+    # The Go heap's soft limit, about 90% of mem_limit below; change both
+    # together. With GOGC at its default of 100 and no limit, the heap grows
+    # to twice the live data before each collection: during an import on
+    # 2026-12-18, 37 GiB of heap objects set a GC goal of 46 GiB. At the
+    # earlier 32 GiB limit the kernel killed Piri 97 times on 2026-12-17 and
+    # 18. The limit makes the GC collect before the container's limit is
+    # reached. It does not cap the live heap, which grows with the uploads in
+    # flight. It is not among init's inputs, so a change does not re-run init.
+    GOMEMLIMIT: 57GiB
   healthcheck:
     test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/readyz | grep -qE '\"status\":[[:space:]]*\"ok\"'"]
     start_interval: 2s
@@ -72,6 +81,8 @@ x-piri-base: &piri-base
   # at 02:20 UTC, with 28 GiB of anonymous memory each time. Its memory grew
   # with the uploads in flight, 130 to 200 MiB each, so it gets 64 GiB; the
   # ZFS ARC cap came down to make room (docs/decisions/2026-11-prod-us-east-2.md).
+  # GOMEMLIMIT in the environment above is about 90% of this limit; change
+  # both together.
   mem_limit: 64g
   cpus: 32
   restart: unless-stopped

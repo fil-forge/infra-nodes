@@ -3080,6 +3080,12 @@ The first lists what holds memory now, the second what grew between the two. A p
 stack traces and fragments of the service's memory, so share it only with people who could read the
 host.
 
+On `prod/us-east-2`, Piri runs with `GOMEMLIMIT` at about 90% of its container's `mem_limit`, both
+set in the node's apps `compose.yml`. Go collects garbage harder as the heap nears that limit, so
+when the live heap approaches it, Piri spends its CPU on garbage collection before the kernel kills
+it. A Piri near its CPU limit while its memory sits just under `GOMEMLIMIT` holds more live data
+than the limit leaves room for; the heap profile shows what.
+
 ### The node rebooted
 
 The first reconcile pass after boot brings the Piris and Ingot back, about a minute after boot plus
