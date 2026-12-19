@@ -51,7 +51,7 @@ In the node's OpenBao, path `compat`:
 | `db_password_storage_server`, `db_password_locker` | the passwords of the account database's roles `pandora_storage_server` and `locker` |
 | `ledger_dsn` | the pack ledger's DSN in keyword form, without a password, with `sslmode=verify-full` |
 | `ledger_password` | the ledger role's password |
-| `s3_access_key_id`, `s3_secret_key` | the server's Ingot credential, with access to the import service's buckets |
+| `s3_access_key_id`, `s3_secret_key` | the server's own Ingot service key on the estate tenant, with the estate key's permissions. The capture boxes hold the estate key, which is revoked when capture ends, so the server does not share it |
 | `registry_username`, `registry_token` | a read-only pull credential for the server's private image |
 
 The site secret and the bucket list are the import service's, `import-service#site_secret` and
