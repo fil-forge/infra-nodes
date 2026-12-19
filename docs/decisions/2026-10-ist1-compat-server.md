@@ -185,9 +185,11 @@ holds:
   Moving an account to another shard moves its directory.
 - `logs/`, the rotated server logs described under Observability.
 
-Every process sets the server's lease name to one fixed name for the node. The default is the host
-name, which under Docker is the container ID. It changes on every recreate and would refuse logins
-for a minute or two after each deploy.
+Every process sets the server's lease name to the import service's, `IMPORT_SERVICE_LEASE_HOLDER`,
+since one appliance is one site. The default is the host name, which under Docker is the container
+ID. It changes on every recreate and would refuse logins for a minute or two after each deploy, and
+a name apart from the import service's refuses a login for up to 90 seconds after the import
+service touches the account.
 
 The project runs only on a data volume mirrored across two drives. A node turns it on after its
 drive layout is confirmed. Ingot acknowledges a PUT once its catalog change is fsynced on the box
