@@ -113,6 +113,10 @@ services:
       # The address every shard listens on, the one the routing rows name.
       COMPAT_SERVER_IP: ${COMPAT_SERVER_ADDRESS:-}
       COMPAT_DATA_CENTER_NAME: ${COMPAT_DATA_CENTER_NAME}
+      # The import service's lease name: one appliance is one site, and with two
+      # names a login is refused for up to 90 seconds after the import service
+      # touches the account.
+      COMPAT_PACK_LEASE_HOLDER: ${IMPORT_SERVICE_LEASE_HOLDER}
       # Each shard's stats server takes a dump lock of its own. Unset, all 32
       # would queue on the lock the legacy fleet's stats servers share, and
       # a dump across the WAN would hold up theirs.
