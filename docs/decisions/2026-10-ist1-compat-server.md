@@ -161,7 +161,7 @@ like the apps project's (`scripts/host/deploy-apps.sh:40-104`):
 |---|---|---|
 | Account database line and role passwords | operator, by hand | `compat-pgbouncer`; the server authenticates to it with the same roles |
 | Ledger database line and password | operator, by hand | `compat-ledger-pgbouncer` and the server |
-| Ingot S3 access key | operator, by hand | `compat-server` |
+| Ingot S3 access key: a service key of its own on the estate tenant, with the estate key's permissions, since the estate key is revoked when capture ends | operator, by hand | `compat-server` |
 | Site secret and bucket list | the import service's, since one appliance is one site | `compat-server` |
 | Registry pull credential, read-only | operator, by hand | Docker on the host, only for the length of the pull |
 | VPN pre-shared keys | operator, by hand, from the central account's Secrets Manager | strongSwan, through the boot unit |
