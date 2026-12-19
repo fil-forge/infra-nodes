@@ -78,6 +78,12 @@ if [ "$1" = inspect ]; then
     exit 1
   fi
 fi
+# The compat project's containers, listed by compose label, are the ids in a
+# file compat-containers.
+if [ "$1" = ps ] && [[ " $* " == *" label=com.docker.compose.project=filone-compat "* ]]; then
+  cat "$STUB_STATE/compat-containers" 2>/dev/null || true
+  exit 0
+fi
 # The import service's containers, listed by compose label, are the ids in a
 # file import-replicas, and those also in a file unhealthy report unhealthy.
 # A file docker-restart-fails makes `docker restart` fail.
@@ -259,13 +265,28 @@ STAGE=test
 REGION_LABEL=test-1
 FILONE_TAKES_BACKUPS=false
 IMPORT_SERVICE_REPLICAS=${CASE_REPLICAS:-}
+COMPAT_ENABLED=${CASE_COMPAT_ENABLED:-}
 ENV
   echo "services: {}" >"$ORIGIN_WORK/nodes/$NODE/apps/compose.yml"
   echo "services: {}" >"$ORIGIN_WORK/nodes/$NODE/platform/compose.yml"
+  # A compat project, the IST-1 compatibility server, when CASE_COMPAT is set.
+  if [ -n "${CASE_COMPAT:-}" ]; then
+    mkdir -p "$ORIGIN_WORK/nodes/$NODE/compat"
+    echo "services: {}" >"$ORIGIN_WORK/nodes/$NODE/compat/compose.yml"
+    echo "COMPAT_SERVER_IMAGE=registry.example/fork-server:v1@sha256:$(printf '0%.0s' {1..64})" \
+      >"$ORIGIN_WORK/nodes/$NODE/compat/versions.env"
+    cat >>"$ORIGIN_WORK/nodes/$NODE/node.env" <<ENV
+COMPAT_DATA_CENTER_NAME=${CASE_COMPAT_DC_NAME-test-dc}
+COMPAT_PACK_S3_BUCKET=test-bucket
+COMPAT_SUBNET=10.9.0.0/24
+IMPORT_SERVICE_RECOVERY_PUBLIC_KEY=00
+ENV
+  fi
   write_deploy_stub deploy-platform.sh
   write_deploy_stub deploy-apps.sh
   write_deploy_stub deploy-rag.sh
   write_deploy_stub deploy-import.sh
+  write_deploy_stub deploy-compat.sh
   write_deploy_stub import-firewall.sh
   write_deploy_stub openbao-firewall.sh
   write_deploy_stub openbao-peer-cert.sh
@@ -345,6 +366,8 @@ deployed_at_head() {
   mkdir -p "$state/revisions"
   git -C "$CHECKOUT" rev-parse HEAD >"$state/revisions/platform"
   git -C "$CHECKOUT" rev-parse HEAD >"$state/revisions/apps"
+  [ ! -d "$CHECKOUT/nodes/$NODE/compat" ] ||
+    git -C "$CHECKOUT" rev-parse HEAD >"$state/revisions/compat"
   touch "$ROOT/run/fil-one/apps-deployed"
 }
 
