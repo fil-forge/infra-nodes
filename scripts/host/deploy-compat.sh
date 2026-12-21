@@ -15,9 +15,11 @@
 # exits 0: there is nothing to retry until a commit fills them.
 #
 # Otherwise, in order: its secrets from OpenBao into the secrets tmpfs; its
-# images, the server's pulled with a registry login that lives only in the
-# secrets tmpfs for the length of the pull; then each PgBouncer and the server,
-# each recreated only when something it reads changed. A running server is
+# images, the private ones pulled with a registry login that lives only in the
+# secrets tmpfs for the length of the pull; then each PgBouncer, the server and
+# the two routers, each recreated only when something it reads changed. The
+# routers run only once their image and public addresses are set; until then
+# the server runs without them and any router left is removed. A running server is
 # drained before it is recreated: the drain stops the daemons and waits for
 # every queued commit, so no commit worker is killed mid-write. A drain that
 # fails has already stopped the daemons, so the server is restarted to serve
@@ -43,10 +45,14 @@ PGBOUNCER_UID=998
 PGBOUNCER_GID=996
 # The shards' user in the server image, which reads its files on the tmpfs.
 SERVER_UID=10001
+# The routers' user in their image, which reads the certificate, its key and
+# the database password.
+ROUTER_UID=10001
 COMPAT_SECRETS="$FILONE_SECRETS_DIR/compat"
 SERVER_SECRETS="$COMPAT_SECRETS/server"
 ACCOUNTS_PGBOUNCER_SECRETS="$COMPAT_SECRETS/pgbouncer"
 LEDGER_PGBOUNCER_SECRETS="$COMPAT_SECRETS/ledger-pgbouncer"
+ROUTER_SECRETS="$COMPAT_SECRETS/router"
 # The OpenBao paths, under the node's mount. The site secret and the bucket list
 # are the import service's: one appliance is one site.
 BAO_PATH=compat
@@ -57,6 +63,8 @@ IMPORT_BAO_PATH=import-service
 STOP_SECONDS=960
 # The server's health check allows ten minutes to start 32 shards.
 SERVER_HEALTH_SECONDS=900
+# A router answers its health check within seconds; its start period is 30.
+ROUTER_HEALTH_SECONDS=120
 
 # reconcile.sh reads this as a reason to run this script on its next pass.
 compat_retry="$FILONE_STATE_DIR/compat-retry"
@@ -164,13 +172,30 @@ if [ "$(stat -c %u:%g "$COMPAT_DATA_DIR")" != "$SERVER_UID:$SERVER_UID" ]; then
   chmod 0750 "$COMPAT_DATA_DIR" || die "could not set $COMPAT_DATA_DIR's mode"
 fi
 
+# The routers, only once their image, both public addresses and Caddy's bind
+# address are set. Each address takes 443 on its own.
+router_unset="$(compat_router_placeholders)"
+if [ -n "$router_unset" ]; then
+  routers=0
+  echo "  the routers are not configured, so the server runs without them. Still unset:"
+  while read -r name; do echo "    $name"; done <<<"$router_unset"
+else
+  routers=1
+  why="$(compat_public_addresses_valid "$COMPAT_STORAGE_PUBLIC_ADDRESS" \
+    "$COMPAT_FETCH_PUBLIC_ADDRESS" "$CADDY_BIND_ADDRESS" 2>&1)" ||
+    die "the routers' addresses in nodes/$FILONE_NODE/node.env: $why"
+fi
+
 pinned() { [[ "$1" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; }
-for pin in COMPAT_SERVER_IMAGE COMPAT_PGBOUNCER_IMAGE; do
+pins=(COMPAT_SERVER_IMAGE COMPAT_PGBOUNCER_IMAGE)
+[ "$routers" -eq 0 ] || pins+=(COMPAT_ROUTER_IMAGE)
+for pin in "${pins[@]}"; do
   pinned "$(compat_pin "$pin")" ||
     die "$pin in nodes/$FILONE_NODE/compat/versions.env is not pinned as
        <image>:<tag>@sha256:<digest>."
 done
 COMPAT_SERVER_IMAGE="$(compat_pin COMPAT_SERVER_IMAGE)"
+COMPAT_ROUTER_IMAGE="$(compat_pin COMPAT_ROUTER_IMAGE)"
 import_recovery_key_is_hex "$IMPORT_SERVICE_RECOVERY_PUBLIC_KEY" ||
   die "IMPORT_SERVICE_RECOVERY_PUBLIC_KEY in nodes/$FILONE_NODE/node.env is not hex, two
        digits a byte."
@@ -230,6 +255,12 @@ ledger_rendered=0
 render_server() { mark server_rendered forget_hash_on_change "compat-$SERVER" "$@"; }
 render_accounts() { mark accounts_rendered forget_hash_on_change "compat-$ACCOUNTS_PGBOUNCER" "$@"; }
 render_ledger() { mark ledger_rendered forget_hash_on_change "compat-$LEDGER_PGBOUNCER" "$@"; }
+# Both routers read the same files, so a change forgets both their hashes.
+routers_rendered=0
+render_routers() {
+  mark routers_rendered forget_hash_on_change "compat-${COMPAT_ROUTERS[0]}" \
+    forget_hash_on_change "compat-${COMPAT_ROUTERS[1]}" "$@"
+}
 
 # The site secret every pack's keys derive from: the import service's, so the
 # server opens the packs the import service recorded.
@@ -307,6 +338,25 @@ render_accounts write_secret_file "$ACCOUNTS_PGBOUNCER_SECRETS/userlist.txt" \
   "$(import_pgbouncer_auth_line pandora_storage_server "$COMPAT_DB_PASSWORD_STORAGE_SERVER")
 $(import_pgbouncer_auth_line locker "$COMPAT_DB_PASSWORD_LOCKER")"
 
+# The routers' client-facing certificate and its key, and the password of the
+# role their lookups use, pandora_storage_server, the daemons' own. Each PEM
+# gets a trailing newline, as deploy-apps.sh's do. Without the routers the
+# directory goes once they are removed, below.
+if [ "$routers" -eq 1 ]; then
+  install -d -m 0500 -o "$ROUTER_UID" -g "$ROUTER_UID" "$ROUTER_SECRETS"
+  router_certificate="$(bao_get "$BAO_PATH" router_certificate)"
+  render_routers write_secret_file "$ROUTER_SECRETS/cert.pem" "$router_certificate
+"
+  unset router_certificate
+  router_key="$(bao_get "$BAO_PATH" router_key)"
+  render_routers write_secret_file "$ROUTER_SECRETS/key.pem" "$router_key
+"
+  unset router_key
+  render_routers write_secret_file "$ROUTER_SECRETS/db-password" "$COMPAT_DB_PASSWORD_STORAGE_SERVER"
+  chown "$ROUTER_UID:$ROUTER_UID" "$ROUTER_SECRETS"/* ||
+    die "could not give $ROUTER_SECRETS to the routers' user"
+fi
+
 COMPAT_S3_ACCESS_KEY_ID="$(bao_get "$BAO_PATH" s3_access_key_id)"
 plain_value "$BAO_PATH#s3_access_key_id" "$COMPAT_S3_ACCESS_KEY_ID"
 export COMPAT_LEDGER_DSN COMPAT_DB_PASSWORD_STORAGE_SERVER COMPAT_DB_PASSWORD_LOCKER \
@@ -325,27 +375,42 @@ chown "$PGBOUNCER_UID:$PGBOUNCER_GID" "$ACCOUNTS_PGBOUNCER_SECRETS"/* "$LEDGER_P
 
 # --- 2. Pull ----------------------------------------------------------------
 
-# Only when the host lacks the pinned image. The server image is private: the
-# login goes into a Docker config directory on the secrets tmpfs, used for this
-# one pull and removed with it, so no registry credential is left on the disk.
+# Only when the host lacks the pinned image. The server's and the routers'
+# images are private: the login goes into a Docker config directory on the
+# secrets tmpfs, used for these pulls and removed with them, so no registry
+# credential is left on the disk.
 echo "[2/3] Images"
-if docker image inspect "$COMPAT_SERVER_IMAGE" >/dev/null 2>&1; then
-  echo "  the server's image is present"
-else
-  registry="${COMPAT_SERVER_IMAGE%%/*}"
-  registry_username="$(bao_get "$BAO_PATH" registry_username)"
-  registry_token="$(bao_get "$BAO_PATH" registry_token)"
-  docker_config="$(mktemp -d "$FILONE_SECRETS_DIR/.docker.XXXXXX")" ||
-    die "mktemp failed in $FILONE_SECRETS_DIR"
-  DOCKER_CONFIG="$docker_config" docker login "$registry" \
-    --username "$registry_username" --password-stdin <<<"$registry_token" >/dev/null ||
-    die "could not log in to $registry with $FILONE_BAO_MOUNT/$BAO_PATH#registry_username"
-  unset registry_token
-  DOCKER_CONFIG="$docker_config" docker pull --quiet "$COMPAT_SERVER_IMAGE" >/dev/null ||
-    die "could not pull $COMPAT_SERVER_IMAGE"
+# Pull <image> when the host lacks it, logging in to its registry first, once a
+# run. Both private images take the same read-only pull credential.
+logged_in=""
+pull_private() { # pull_private <what> <image>
+  local what="$1" image="$2" registry="${2%%/*}" registry_username registry_token
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    echo "  the $what's image is present"
+    return 0
+  fi
+  if [ -z "$docker_config" ]; then
+    docker_config="$(mktemp -d "$FILONE_SECRETS_DIR/.docker.XXXXXX")" ||
+      die "mktemp failed in $FILONE_SECRETS_DIR"
+  fi
+  if [ "$logged_in" != "$registry" ]; then
+    registry_username="$(bao_get "$BAO_PATH" registry_username)"
+    registry_token="$(bao_get "$BAO_PATH" registry_token)"
+    DOCKER_CONFIG="$docker_config" docker login "$registry" \
+      --username "$registry_username" --password-stdin <<<"$registry_token" >/dev/null ||
+      die "could not log in to $registry with $FILONE_BAO_MOUNT/$BAO_PATH#registry_username"
+    unset registry_token
+    logged_in="$registry"
+  fi
+  DOCKER_CONFIG="$docker_config" docker pull --quiet "$image" >/dev/null ||
+    die "could not pull $image"
+  echo "  the $what's image pulled"
+}
+pull_private server "$COMPAT_SERVER_IMAGE"
+[ "$routers" -eq 0 ] || pull_private router "$COMPAT_ROUTER_IMAGE"
+if [ -n "$docker_config" ]; then
   rm -rf "$docker_config"
   docker_config=""
-  echo "  the server's image pulled"
 fi
 # PgBouncer's is public.
 compose_compat pull --quiet --policy missing "$ACCOUNTS_PGBOUNCER" "$LEDGER_PGBOUNCER"
@@ -395,6 +460,28 @@ deploy_one() { # deploy_one <service> <changed> <health timeout>
 deploy_one "$ACCOUNTS_PGBOUNCER" "$accounts_rendered" 180
 deploy_one "$LEDGER_PGBOUNCER" "$ledger_rendered" 180
 deploy_one "$SERVER" "$server_rendered" "$SERVER_HEALTH_SECONDS"
+
+# The routers last, each on its own address, so a router never answers a
+# client before the shards it routes to are up. Unconfigured, any router left
+# from before is stopped and removed, then its secrets, so no key is left on
+# the tmpfs, and its deploy is forgotten, since nothing would bring it back to
+# its settings.
+if [ "$routers" -eq 1 ]; then
+  for router in "${COMPAT_ROUTERS[@]}"; do
+    deploy_one "$router" "$routers_rendered" "$ROUTER_HEALTH_SECONDS"
+  done
+else
+  left="$(compose_compat ps -aq "${COMPAT_ROUTERS[@]}")" || die "could not list the routers' containers"
+  if [ -n "$left" ]; then
+    echo "  removing the routers, which are no longer configured"
+    compose_compat rm --stop --force "${COMPAT_ROUTERS[@]}" ||
+      die "could not remove the routers' containers"
+  fi
+  rm -rf "$ROUTER_SECRETS" || die "could not remove $ROUTER_SECRETS"
+  for router in "${COMPAT_ROUTERS[@]}"; do
+    rm -f "$FILONE_STATE_DIR/compat-$router.sha256"
+  done
+fi
 
 rm -f "$compat_retry"
 stamp_deploy_success compat

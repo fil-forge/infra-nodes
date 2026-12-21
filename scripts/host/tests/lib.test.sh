@@ -976,6 +976,54 @@ check "refuses a network too small for both and a gateway" eval '! compat_addres
 check "refuses an IPv6 network" eval '! compat_addresses 2001:db8::/64 2>/dev/null'
 check "refuses the placeholder" eval '! compat_addresses PLACEHOLDER 2>/dev/null'
 
+# compat_router_placeholders and compat_expected_services read the router pin
+# from a node directory of the case's own, and the addresses from the shell.
+compat_router_node() { # compat_router_node <router pin>
+  "$REAL_MKDIR" -p "$CASE/node/compat"
+  printf 'COMPAT_ROUTER_IMAGE=%s\n' "$1" >"$CASE/node/compat/versions.env"
+}
+new_case "the routers' settings"
+compat_router_node "registry.example/ist1-router:v1@sha256:$(printf 'a%.0s' {1..64})"
+check "lists nothing once all four are set" test -z "$(FILONE_NODE_DIR="$CASE/node" \
+  COMPAT_STORAGE_PUBLIC_ADDRESS=192.0.2.10 COMPAT_FETCH_PUBLIC_ADDRESS=192.0.2.11 \
+  CADDY_BIND_ADDRESS=192.0.2.1 compat_router_placeholders)"
+check "lists Caddy's bind address while it is empty" test "$(FILONE_NODE_DIR="$CASE/node" \
+  COMPAT_STORAGE_PUBLIC_ADDRESS=192.0.2.10 COMPAT_FETCH_PUBLIC_ADDRESS=192.0.2.11 \
+  CADDY_BIND_ADDRESS='' compat_router_placeholders)" = CADDY_BIND_ADDRESS
+compat_router_node PLACEHOLDER
+check "lists the image while it is a placeholder" test "$(FILONE_NODE_DIR="$CASE/node" \
+  COMPAT_STORAGE_PUBLIC_ADDRESS=192.0.2.10 COMPAT_FETCH_PUBLIC_ADDRESS=192.0.2.11 \
+  CADDY_BIND_ADDRESS=192.0.2.1 compat_router_placeholders)" = COMPAT_ROUTER_IMAGE
+
+new_case "the routers' public addresses"
+check "takes three different IPv4 addresses" compat_public_addresses_valid 192.0.2.10 192.0.2.11 192.0.2.1
+run compat_public_addresses_valid 192.0.2.10 192.0.2.10 192.0.2.1
+check "refuses one address for both routers" said "COMPAT_STORAGE_PUBLIC_ADDRESS and COMPAT_FETCH_PUBLIC_ADDRESS are both 192.0.2.10"
+run compat_public_addresses_valid 192.0.2.10 192.0.2.11 192.0.2.11
+check "refuses a router on Caddy's address" said "COMPAT_FETCH_PUBLIC_ADDRESS and CADDY_BIND_ADDRESS are both 192.0.2.11"
+run compat_public_addresses_valid 2001:db8::10 192.0.2.11 192.0.2.1
+check "refuses IPv6" said "COMPAT_STORAGE_PUBLIC_ADDRESS is not an IPv4 host address"
+run compat_public_addresses_valid 192.0.2.10 0.0.0.0 192.0.2.1
+check "refuses every address" said "COMPAT_FETCH_PUBLIC_ADDRESS is not an IPv4 host address"
+run compat_public_addresses_valid 192.0.2.10 192.0.2.11 caddy
+check "refuses a name" said "CADDY_BIND_ADDRESS is not an IP address"
+
+new_case "the compat services reconcile expects running"
+printf '%s\n' '{"services": {"compat-server": {}, "compat-pgbouncer": {},
+  "compat-router-storage": {}, "compat-router-fetch": {}}}' >"$STUB_STATE/compose.json"
+compat_router_node PLACEHOLDER
+check "leaves out the routers while they are unconfigured" \
+  test "$(FILONE_NODE_DIR="$CASE/node" compat_expected_services | paste -sd ' ')" = 'compat-pgbouncer compat-server'
+compat_router_node "registry.example/ist1-router:v1@sha256:$(printf 'a%.0s' {1..64})"
+check "takes every service once they are configured" test "$(FILONE_NODE_DIR="$CASE/node" \
+  COMPAT_STORAGE_PUBLIC_ADDRESS=192.0.2.10 COMPAT_FETCH_PUBLIC_ADDRESS=192.0.2.11 \
+  CADDY_BIND_ADDRESS=192.0.2.1 compat_expected_services | paste -sd ' ')" = \
+  'compat-pgbouncer compat-router-fetch compat-router-storage compat-server'
+current="reconcile.sh"
+# shellcheck disable=SC2016 # the literal line grep looks for
+check "checks only the compat services it expects running" \
+  grep -qx '      stopped="$(stopped_services compat $expected)"' "$SCRIPTS/reconcile.sh"
+
 new_case "the ledger's password file line"
 check "matches any host, port, database and user" \
   test "$(import_pgpass_line 'plain')" = '*:*:*:*:plain'
