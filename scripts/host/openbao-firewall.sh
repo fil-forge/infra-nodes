@@ -6,6 +6,9 @@
 #                                 is gone, has lost its drop rule, or admits other
 #                                 addresses than the peers
 #   openbao-firewall.sh loaded    succeed when the table is loaded with its drop rule
+#   openbao-firewall.sh checks    print "<check> 1" or "<check> 0" for each way the
+#                                 loaded table can differ from the one this script
+#                                 would load: table, drop_rule, peers, ports
 #
 # Compose publishes OpenBao's API and Raft ports on the machine's public
 # address, and UFW does not filter a port Docker publishes. So, as
@@ -34,7 +37,7 @@ NODE_CONF=/etc/fil-one/node.conf
 NFT_RULESET=/run/fil-one/openbao-nftables.conf
 NFT_TABLE=filone_openbao
 
-usage() { die "usage: $(basename "$0") [status|loaded]"; }
+usage() { die "usage: $(basename "$0") [status|loaded|checks]"; }
 
 main() {
   [ "$(id -u)" -eq 0 ] || die "must run as root"
@@ -42,6 +45,7 @@ main() {
     apply) load_peers && apply ;;
     status) load_peers && status ;;
     loaded) table_loaded ;;
+    checks) load_peers && checks ;;
     *) usage ;;
   esac
 }
@@ -121,6 +125,25 @@ peers_match() {
   [ "$loaded" = "$(tr ' ' '\n' <<<"$PEERS" | sed '/^$/d' | sort)" ]
 }
 
+# The ports the rule in a ruleset or a listing guards, one per line, numerically
+# sorted. Takes either because nft lists the rule as it was written, with a
+# range or a lone port as it may print one.
+guarded_ports() {
+  tr '\n' ' ' | sed -n 's/.*tcp dport \({[^}]*}\|[0-9][0-9-]*\).*/\1/p' |
+    tr -d '{}' | tr ',' ' ' |
+    awk '{ for (i = 1; i <= NF; i++) { n = split($i, r, "-"); for (p = r[1]; p <= r[n]; p++) print p } }' |
+    sort -un
+}
+
+# The loaded rule guards the ports this script would load it with. The expected
+# ones come from the ruleset the script itself generates, so whatever decides
+# them, they are never restated here.
+ports_match() {
+  local loaded
+  loaded="$(nft list table ip "$NFT_TABLE" 2>/dev/null | guarded_ports)"
+  [ -n "$loaded" ] && [ "$loaded" = "$(nft_ruleset | guarded_ports)" ]
+}
+
 describe_peers() {
   if [ -z "$PEERS" ]; then
     echo "no peer on the link yet: OpenBao's peer ports are closed to every address"
@@ -164,6 +187,23 @@ status() {
     return 1
   fi
   describe_peers
+}
+
+# One line per check, for report-openbao-firewall.sh. A check that cannot be made
+# because there is no table counts as failed, which is what it is.
+checks() {
+  local listing
+  listing="$(nft list table ip "$NFT_TABLE" 2>/dev/null)" || listing=""
+  flag table grep -q 'hook forward' <<<"$listing"
+  flag drop_rule grep -qF 'saddr != @peers drop' <<<"$listing"
+  flag peers peers_match
+  flag ports ports_match
+}
+
+flag() { # flag <name> <command...>
+  local name="$1"
+  shift
+  if "$@"; then echo "$name 1"; else echo "$name 0"; fi
 }
 
 main "$@"

@@ -124,6 +124,7 @@ store it refuses anyway, because an init would start a second store.
 systemctl enable --now filone-reconcile.timer
 systemctl enable --now filone-seal-token-renew.timer
 systemctl enable --now filone-openbao-peer.timer
+systemctl enable --now filone-openbao-firewall-report.timer
 ```
 
 The snapshot timer stays off: machine `a` snapshots the store both machines share.

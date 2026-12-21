@@ -349,6 +349,13 @@ deployed_at_head() {
 }
 
 # The Postgres WAL report every pass writes.
+# deploy-failure.prom: which phases the latest failed pass reported.
+failure_report() { echo "$ROOT/mnt/fil-one/control/state/metrics/deploy-failure.prom"; }
+failed_in() { grep -qxF "deploy_pass_failed{phase=\"$1\"} 1" "$(failure_report)"; }
+failure_phases() { [ "$(grep -c '^deploy_pass_failed' "$(failure_report)")" -eq "$1" ]; }
+no_failure_temp() { [ -z "$(find "$ROOT/mnt/fil-one/control/state/metrics" -name ".deploy-failure.*")" ]; }
+no_failure_report() { [ ! -e "$(failure_report)" ]; }
+
 postgres_report() { echo "$ROOT/mnt/fil-one/control/state/metrics/postgres.prom"; }
 reported() { [ -f "$(postgres_report)" ]; }
 not_reported() { [ ! -e "$(postgres_report)" ]; }

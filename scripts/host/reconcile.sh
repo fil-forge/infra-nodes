@@ -52,6 +52,34 @@ echo "=== reconcile ($FILONE_NODE) ==="
 # scripts below take the same lock when they are run on their own.
 take_deploy_lock
 
+# Which phase a failure belongs to, for deploy-failure.prom, so that on-call
+# sees what failed and not only that the pass stopped finishing. The phase
+# names are the labels of deploy_pass_failed in docs/observability.md. A step
+# that fails the pass at the end and lets the rest run, as the platform deploy
+# does, is noted; any other failure ends the script where it is, and the phase
+# set at that point is the one reported. Set only after the lock, so a pass
+# that waited on another deploy and gave up reports nothing: the stale stamp
+# says so.
+phase=checkout
+failed_phases=()
+note_failure() { failed_phases+=("$1"); }
+finish_pass() {
+  local status=$?
+  rm -rf "$FILONE_RECONCILE_COPY"
+  [ "$status" -ne 0 ] || return 0
+  local reported=("${failed_phases[@]}")
+  [ -z "$phase" ] || reported+=("$phase")
+  [ "${#reported[@]}" -gt 0 ] || return 0
+  echo "ERROR: the reconcile pass failed in: ${reported[*]}" >&2
+  # Never changes the exit status: the pass already failed.
+  stamp_deploy_failure "${reported[@]}" ||
+    echo "WARNING: could not write $FILONE_METRICS_DIR/deploy-failure.prom" >&2
+}
+# systemd's timeout stops a hung pass with SIGTERM, which bash does not report
+# as a failing status to an EXIT trap unless it exits with one itself.
+trap 'exit 143' TERM
+trap finish_pass EXIT
+
 # Report Postgres's WAL position first, so that a pass that fails later, in
 # the fetch, a token renewal or a deploy, still measures it. It only reads,
 # warns instead of failing, and bounds both psql and its Docker calls; lib.sh
@@ -89,6 +117,7 @@ fi
 
 # --- 2. Reconcile the systemd units -----------------------------------------
 
+phase=units
 sync_systemd_units
 
 # The staging appliance uses the host's Caddy. Its snippet is imported directly
@@ -111,6 +140,7 @@ fi
 peer_link_failed=0
 if [ -n "$FILONE_MACHINE_DIR" ] &&
   [ -n "$(machine_setting "$FILONE_NODE_DIR" "$FILONE_MACHINE" OPENBAO_ADDRESS)" ]; then
+  phase=peer-link
   echo "==> OpenBao peer link"
   if ! "$FILONE_CHECKOUT/scripts/host/openbao-firewall.sh"; then
     echo "WARNING: the OpenBao peer firewall table could not be loaded; openbao-firewall.sh status says what is loaded. See above." >&2
@@ -120,9 +150,12 @@ if [ -n "$FILONE_MACHINE_DIR" ] &&
     echo "WARNING: the OpenBao peers' pins could not be installed. See above." >&2
     peer_link_failed=1
   fi
+  [ "$peer_link_failed" -eq 0 ] || note_failure peer-link
 fi
 
 # --- 3. Work out what changed ----------------------------------------------
+
+phase=plan
 
 # Per project, against the revision that project was last deployed from rather
 # than against the checkout's previous HEAD. A deploy that failed leaves its
@@ -245,6 +278,7 @@ fi
 # OpenBao's container is not running, both renewals are left to the platform
 # deploy this pass makes to start it, which renews once OpenBao is up. A renewal
 # here would fail the pass before that deploy could run.
+phase=token
 if container_running "$FILONE_BAO_CONTAINER"; then
   renew_bao_token
 
@@ -276,13 +310,16 @@ fi
 # fails at the end, so it is retried and stamps no success.
 platform_failed=0
 if [ "$deploy_platform" -eq 1 ]; then
+  phase=platform
   echo "==> deploying platform"
   if ! "$FILONE_CHECKOUT/scripts/host/deploy-platform.sh"; then
     echo "WARNING: the platform deploy failed; deploying the apps anyway" >&2
     platform_failed=1
+    note_failure platform
   fi
 fi
 
+phase=apps
 if [ "$deploy_apps" -eq 1 ]; then
   echo "==> deploying apps"
   "$FILONE_CHECKOUT/scripts/host/deploy-apps.sh"
@@ -304,6 +341,7 @@ if [ "$deploy_platform" -eq 0 ] && [ "$deploy_apps" -eq 0 ] && [ "$retry_rag" -e
   echo "  nothing to deploy"
 fi
 
+phase=import-service
 # An import replica whose healthcheck fails keeps running, out of the load
 # balancer's rotation, and Docker's restart policy acts only on a process that
 # exits. Every pass that did not run deploy-import.sh, which does the same
@@ -372,6 +410,8 @@ if [ "$import_deployed" -eq 1 ] && ! "$FILONE_CHECKOUT/scripts/host/import-firew
   fi
 fi
 
+# Every failed step is noted by now, so none is also the phase in progress.
+phase=""
 [ "$platform_failed" -eq 0 ] || die "the platform deploy failed; its output above says why"
 [ "$peer_link_failed" -eq 0 ] || die "the OpenBao peer link could not be prepared; its output above says why"
 
@@ -379,6 +419,8 @@ fi
 # nothing. That is what makes it a deadman: the metric goes stale when the node
 # stops reconciling, whether or not anyone was shipping.
 stamp_deploy_success reconcile
+clear_deploy_failure
+phase=backups
 
 # Every pass, so a write whose snapshot failed, or one made by a script that
 # does not ask for a snapshot itself, goes up within five minutes rather than
