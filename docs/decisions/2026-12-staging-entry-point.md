@@ -115,7 +115,7 @@ request.
 
 Docker publishes `b`'s ports 80 and 443 past UFW, so they are open to every address once Caddy
 starts. The peer firewall table drops them for every address but `a`'s, switched on by
-`CADDY_ADMITS_PEERS_ONLY=true` in `b`'s `machine.env`. It is a setting for one machine because on
+`FIREWALL_ADMITS_PEERS_ONLY=true` in `b`'s `machine.env`. It is a setting for one machine because on
 IST-1 the standby's Caddy takes public traffic through the NAT once it holds the virtual IP. The
 table is IPv4 only, so `b`'s Caddy publishes its ports on IPv4 only.
 
