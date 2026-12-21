@@ -1240,8 +1240,9 @@ nothing:
 systemctl enable --now filone-caddy-certs.timer
 ```
 
-infra-central's "Caddy certificate report is missing" fires for a machine that reconciles and sends
-no report, so a machine that skipped this is found. See [Caddy's
+infra-central's "Caddy certificate report is missing" fires for a machine listed in its
+`caddy_cert_machines` that reconciles and sends no report, so a machine that skipped this is found
+once it is listed there too. See [Caddy's
 certificates](observability.md#caddys-certificates).
 
 `filone-openbao-snapshot.timer` is not on that list on purpose. `provision-backups.sh` enables it

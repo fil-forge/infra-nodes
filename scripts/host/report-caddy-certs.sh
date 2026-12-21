@@ -76,17 +76,24 @@ trap 'rm -rf "$work"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
 
 # The host names of the file's top-level `https://<host> {` blocks, one per
 # line and each once. Snippets and nested blocks are indented, or open with
-# something else, and are not matched.
+# something else, and are not matched; neither is a site without the
+# `https://` scheme, a comma-separated list, or a brace on the next line.
 site_hosts() { # site_hosts <caddyfile>
-  local address var
+  local address rest out var
   while IFS= read -r address; do
-    # Caddy's {$VAR} placeholder, read from the environment when the file loads.
-    while [[ "$address" =~ \{\$([A-Za-z_][A-Za-z0-9_]*)\} ]]; do
-      var="${BASH_REMATCH[1]}"
+    # Caddy's {$VAR} placeholder, read from the environment when the file
+    # loads. One pass, so a value is never itself read for placeholders.
+    rest="$address"
+    out=""
+    while [[ "$rest" =~ ^([^{]*)\{\$([A-Za-z_][A-Za-z0-9_]*)\}(.*)$ ]]; do
+      var="${BASH_REMATCH[2]}"
+      out+="${BASH_REMATCH[1]}"
+      rest="${BASH_REMATCH[3]}"
       [ -n "${!var:-}" ] ||
         die "$1 names a site by {\$$var}, which node.env does not set"
-      address="${address//"{\$$var}"/${!var}}"
+      out+="${!var}"
     done
+    address="$out$rest"
     if [[ "$address" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
       printf '%s\n' "$address"
     else

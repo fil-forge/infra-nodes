@@ -180,7 +180,7 @@ site in `identifier`, and retries with a backoff for up to 30 days, so one line 
 [Caddy's certificates](#caddys-certificates) says what is:
 
 ```logql
-{service_name=~"appliance-.*-caddy"} | json | level="error" | logger =~ "tls.(obtain|renew).*|tls.maintenance" | line_format "{{.identifier}} {{.msg}} {{.error}}"
+{service_name=~"appliance-.*-caddy"} | json | level="error" | logger =~ "tls.(obtain|renew).*|tls.cache.maintenance" | line_format "{{.identifier}} {{.msg}} {{.error}}"
 ```
 
 Warnings and errors from Caddy on every node:
@@ -433,7 +433,7 @@ until clients start to get TLS errors. `scripts/host/report-caddy-certs.sh` writ
 The script reads the certificate Caddy serves, by connecting to Caddy's own listener on the
 machine's loopback with each site as the server name, so it sees what a client of that machine
 would, including on a machine whose public ports are closed to everything but its peer. It does not
-verify the chain. The hosts are the site addresses of the checkout's Caddy configuration for the
+verify the chain. The hosts are the `https://<host> {` blocks of the checkout's Caddy configuration for the
 machine, `platform/config/caddy/Caddyfile`, or `host-caddy.caddy` where `node.conf` sets
 `FILONE_HOST_CADDY=true`. A machine with neither file gets no `caddy_certs.prom`. A failed handshake
 is `caddy_site_tls_probe_success 0` and no dates, and the run still succeeds. Alloy adds the
@@ -482,7 +482,8 @@ signal, as for the import service's certificates:
 time() - node_textfile_mtime_seconds{file=~".*/caddy_certs[.]prom"} > 60 * 60
 ```
 
-Each run logs to the journal of `filone-caddy-certs.service`, including each site it could not read:
+Each run logs to the journal of `filone-caddy-certs.service`, including each site it could not read.
+Prod ships that journal to Loki; staging does not, so there read it on the machine with `journalctl`:
 
 ```logql
 {node="prod/us-east-2", unit="filone-caddy-certs.service"}

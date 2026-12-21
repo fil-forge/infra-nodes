@@ -146,6 +146,7 @@ while [ "\$#" -gt 0 ] && [ "\$1" != -servername ]; do shift; done
 printf 'CONNECTED(00000003)\n---\nCertificate chain\n'
 cat "\$STUB_STATE/sni-\$2"
 printf -- '---\nServer certificate\n'
+[ ! -f "\$STUB_STATE/exit1-\$2" ] || exit 1
 STUB
 chmod +x "$BIN"/*
 
@@ -360,6 +361,25 @@ run_report
 check "succeeds" succeeded
 check "reports each as not probed" samples 2
 check "the file parses" well_formed
+show_output_on_failure "$before"
+
+before=$failures
+new_case "a probe that fails after the certificate arrived"
+: >"$STUB_STATE/exit1-$HOST_S3"
+run_report
+check "succeeds" succeeded
+check "still reports the certificate it read" \
+  has_line "caddy_site_tls_not_after_timestamp_seconds{host=\"$HOST_S3\"} 1803859200"
+check "as probed" has_line "caddy_site_tls_probe_success{host=\"$HOST_S3\"} 1"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "a placeholder value that is not a plain host name"
+sed -i "s/^INGOT_HOSTNAME=.*/INGOT_HOSTNAME='a\\&b.{\$INGOT_HOSTNAME}'/" "$NODE_DIR/node.env"
+run_report
+check "succeeds" succeeded
+check "names the site as not probed, its value taken as written" \
+  said "not probing the site address a&b.{\$INGOT_HOSTNAME}"
 show_output_on_failure "$before"
 
 before=$failures
