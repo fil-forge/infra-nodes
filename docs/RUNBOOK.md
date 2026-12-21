@@ -1252,6 +1252,8 @@ brings up a machine whose OpenBao joins the node's store, as staging's machine b
 new image on one machine before the other, and
 [Rotate a machine's OpenBao peer certificate](runbook/rotate-openbao-peer-certificate.md) replaces
 the certificate the machines pin, and says what the pin alert means.
+[Switch staging's entry point between its machines](runbook/switch-staging-entry-point.md) routes
+staging's clients to machine b and back.
 
 Finish with the node's smoke test:
 

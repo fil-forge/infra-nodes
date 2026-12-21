@@ -1969,6 +1969,10 @@ postgres_wal_unreported() {
 # versions.env, which is the point. A pin the node never applied shows up as a
 # mismatch instead of as agreement with itself.
 #
+# `machine` is the letter of the machine that wrote the document. Where a
+# node's entry point can route to either of two machines, it is how
+# route-to.sh tells which one answered.
+#
 # Public and unauthenticated, and it carries nothing else: a commit SHA from a
 # public repository and digests of public images.
 publish_node_status() {
@@ -2016,10 +2020,11 @@ publish_node_status() {
   jq -n \
     --arg node "$FILONE_NODE" \
     --arg stage "$STAGE" \
+    --arg machine "${FILONE_MACHINE:-}" \
     --arg published_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --argjson projects "$projects" \
     --argjson images "$images" \
-    '{node: $node, stage: $stage, published_at: $published_at,
+    '{node: $node, stage: $stage, machine: $machine, published_at: $published_at,
       projects: $projects, images: $images}' >"$tmp"
   chmod 0644 "$tmp"
   mv "$tmp" "$FILONE_STATE_DIR/filone-node-status.json"
