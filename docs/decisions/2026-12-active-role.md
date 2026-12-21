@@ -1,0 +1,70 @@
+# The active role is runtime state, and a gate keeps the apps off a machine without it
+
+A node with a standby runs the apps on one machine only. Which machine that is changes at a
+failover, faster than a commit reaches the node, and a machine that rebooted must not take it on its
+own. So the role is runtime state on the machine, not configuration in git. This record covers the
+first part of [the runtime role in Phase 1][appendix-b] ([sc-1548][sc-1548]): the target, the claim
+and the apps gate.
+
+## The switch
+
+A machine runs this way only while its `/etc/fil-one/node.conf` sets `FILONE_ACTIVE_ROLE=true`.
+Without it nothing changes: a machine that runs Postgres runs the apps. The switch stays off on
+staging and prod until a machine that rebooted can ask its peer whether it was promoted. Until then
+a reboot of the active machine leaves the node without apps until an operator runs `resume`.
+
+## The target
+
+`filone-active.target` is the role. It has no `[Install]` section, so it cannot be enabled, and
+every machine boots without it. `active-role.sh resume` starts it. It requires
+`filone-claim.service`, whose start is the claim and whose stop is the release; stopping the target
+stops the claim, and so does a clean shutdown.
+
+- **The claim** refuses unless the switch is on, the machine runs Postgres, and its Postgres cluster
+  exists and holds no `standby.signal`, which a replica has until it is promoted. A check that fails
+  is a refusal. Then it opens the apps gate and starts a reconcile pass, which deploys the apps.
+- **The release** closes the apps gate, then stops every container of the apps project, Ingot first.
+  It needs no control volume, because it also runs at shutdown.
+- **`machine_is_active`** in `lib.sh` is the one test reconcile, `deploy-apps.sh` and
+  `provision-apps.sh` ask. With the switch off it is `machine_runs_postgres`; with it on, whether the
+  target runs.
+
+## The apps gate
+
+Docker starts every container with a restart policy when its daemon starts, before any script runs,
+so a machine that was hard-reset while active would start the apps again. Each container of the apps
+project therefore bind-mounts `/run/fil-one/gate/apps` with `create_host_path: false`, and Docker
+refuses to start it while the file is missing, at its own start and on `docker start` or
+`compose up` by hand.
+
+- `compose_apps` adds the bind through an override it writes to `/run/fil-one/apps-gate.yml` from
+  the apps project's `compose.yml`, so every service is gated, a new Piri from its first deploy.
+- `filone-gates.service` deletes the gate directory at boot, before Docker. `/run` is a tmpfs, but a
+  soft reboot keeps it. Reconcile enables the unit on a machine with the switch on.
+- Only the claim opens the gate. Nothing else creates the file.
+
+Postgres and OpenBao get their gates with replication to the standby: their evidence on the disk, a
+`standby.signal` and a permit written by the non-voter join, does not exist before then.
+
+## What is not here yet
+
+- Asking the peer at boot, and the stand-down record. A machine with the switch on stays without the
+  role after every reboot until `resume`.
+- The standby's single-writer timers, `provision-apps.sh --standby`, and the cleanup of Ingot's and
+  Piri's local state at promotion.
+- Alerts. "Appliance container is not running" would page for a gated container on a machine that
+  ran it before, and a node needs a metric for having no active machine, or two.
+
+## Operating it
+
+```sh
+scripts/host/active-role.sh status   # whether this machine holds the role, and why not
+scripts/host/active-role.sh resume   # take it, on the machine that was active last
+systemctl stop filone-active.target  # give it up: closes the gate, stops the apps
+```
+
+Run `resume` only once you know the other machine is not running the apps. Never create a gate file
+or start an app container by hand.
+
+[appendix-b]: https://github.com/fil-one/RFC/pull/49
+[sc-1548]: https://app.shortcut.com/filone/story/1548

@@ -1,0 +1,8 @@
+[Unit]
+# The active role: running on the one machine of a node that runs the apps.
+# There is no [Install] section on purpose, so the target cannot be enabled and
+# every machine boots without the role. active-role.sh resume starts it, and
+# docs/decisions/2026-12-active-role.md says when.
+Description=FilOne active role
+Requires=filone-claim.service
+After=filone-claim.service

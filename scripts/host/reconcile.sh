@@ -168,12 +168,21 @@ if [ -n "$FILONE_MACHINE_DIR" ]; then
   apps_paths+="|^nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine\.env$"
 fi
 
-# A machine without Postgres runs no apps, so nothing below deploys, retries or
-# waits on them there: not a commit, not a reboot, not a stopped container.
+# A machine without Postgres, or without the active role, runs no apps, so
+# nothing below deploys, retries or waits on them there: not a commit, not a
+# reboot, not a stopped container.
 runs_apps=1
 if ! machine_runs_postgres; then
   runs_apps=0
   echo "  this machine runs without Postgres, so it runs no apps"
+elif ! machine_is_active; then
+  runs_apps=0
+  echo "  this machine does not hold the active role, so it runs no apps"
+fi
+# The unit that closes every gate at boot, before Docker can start a container
+# of the active role.
+if is_active_role_enforced; then
+  systemctl enable --quiet filone-gates.service
 fi
 
 deploy_platform=0

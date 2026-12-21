@@ -158,11 +158,12 @@ STUB
 [ "${*: -1}" = / ] && echo 1 || echo 2
 STUB
 
-  # Nothing is enabled, so no snapshot is ever requested.
+  # Nothing is enabled, so no snapshot is ever requested, and no target runs.
+  # Enabling a unit succeeds.
   cat >"$bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "systemctl $*" >>"$STUB_STATE/calls"
-exit 1
+[ "$1" = enable ]
 STUB
 
   # The real install, without the root ownership a test run cannot set.
