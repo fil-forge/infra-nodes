@@ -61,6 +61,10 @@ check "deploys no apps" not_deployed deploy-apps.sh
 check "says it does not hold the active role" said "this machine does not hold the active role, so it runs no apps"
 check "enables the unit that closes the gates at boot" \
   grep -qxF "systemctl enable --quiet filone-gates.service" "$STUB_STATE/calls"
+check "releases the apps" \
+  grep -qxF "docker ps -a --filter label=com.docker.compose.project=filone-apps --format {{.Names}}" "$STUB_STATE/calls"
+check "publishes that it does not hold the role" \
+  grep -qxF "filone_active_role 0" "$ROOT/mnt/fil-one/control/state/metrics/role.prom"
 show_output_on_failure "$before"
 
 new_case "machine a with Postgres, the active role off"
@@ -69,6 +73,7 @@ before=$failures
 run_reconcile
 check "deploys the apps" deployed deploy-apps.sh
 check "enables no gates unit" test -z "$(grep -F filone-gates.service "$STUB_STATE/calls")"
+check "publishes no role" test ! -e "$ROOT/mnt/fil-one/control/state/metrics/role.prom"
 show_output_on_failure "$before"
 
 new_case "machine b without Postgres, deployed, with retries left from before"

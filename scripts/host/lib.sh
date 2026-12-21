@@ -232,6 +232,58 @@ machine_is_active() {
   systemctl is-active --quiet "$FILONE_ACTIVE_TARGET"
 }
 
+# Take the apps down on a machine without the active role. The gate first, so
+# nothing can start an app again while they are stopped; then every container
+# of the apps project, Ingot first, since it writes through to the Piris.
+#
+# A container without the gate bind, one deployed before the switch was set,
+# is removed as well: Docker would start it again at its next start, gate or
+# no gate. The next deploy on the active machine recreates it with the bind;
+# its data is on bind mounts. Runs at every clean shutdown too, so it needs no
+# control volume.
+release_apps() {
+  rm -f "$FILONE_APPS_GATE"
+  local containers container running mounts
+  containers="$(docker ps -a --filter label=com.docker.compose.project=filone-apps \
+    --format '{{.Names}}')" || die "could not list the filone-apps containers"
+  for container in $(grep -x filone-ingot <<<"$containers" || true) \
+    $(grep -vx filone-ingot <<<"$containers" || true); do
+    running="$(docker inspect -f '{{.State.Running}}' "$container")" ||
+      die "could not inspect $container"
+    if [ "$running" = true ]; then
+      echo "  stopping $container"
+      docker stop "$container" >/dev/null || die "could not stop $container"
+    fi
+    mounts="$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$container")" ||
+      die "could not inspect $container"
+    if ! grep -qxF "$FILONE_APPS_GATE" <<<"$mounts"; then
+      echo "  removing $container, which has no apps gate"
+      docker rm "$container" >/dev/null || die "could not remove $container"
+    fi
+  done
+}
+
+# Publish whether this machine holds the active role, for Alloy's textfile
+# collector: filone_active_role 1 or 0, in role.prom. A machine without the
+# switch publishes nothing, and its old file is removed.
+stamp_active_role() {
+  local value=0 tmp
+  if ! is_active_role_enforced; then
+    rm -f "$FILONE_METRICS_DIR/role.prom"
+    return 0
+  fi
+  ! machine_is_active || value=1
+  mkdir -p "$FILONE_METRICS_DIR"
+  tmp="$(mktemp "$FILONE_METRICS_DIR/.role.XXXXXX")"
+  {
+    echo "# HELP filone_active_role Whether this machine holds the node's active role and runs the apps."
+    echo "# TYPE filone_active_role gauge"
+    echo "filone_active_role $value"
+  } >"$tmp"
+  chmod 0644 "$tmp"
+  mv "$tmp" "$FILONE_METRICS_DIR/role.prom"
+}
+
 # Stop a script that runs or provisions the apps on a machine without the
 # active role, after require_postgres_machine.
 require_active_machine() {

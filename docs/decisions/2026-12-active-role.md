@@ -23,8 +23,12 @@ stops the claim, and so does a clean shutdown.
 - **The claim** refuses unless the switch is on, the machine runs Postgres, and its Postgres cluster
   exists and holds no `standby.signal`, which a replica has until it is promoted. A check that fails
   is a refusal. Then it opens the apps gate and starts a reconcile pass, which deploys the apps.
-- **The release** closes the apps gate, then stops every container of the apps project, Ingot first.
-  It needs no control volume, because it also runs at shutdown.
+- **The release** closes the apps gate, then stops every container of the apps project, Ingot first,
+  and removes each one that does not bind the gate. It needs no control volume, because it also
+  runs at shutdown. Reconcile runs it on every pass of a machine without the role, so apps deployed
+  before the switch was set, which have no gate, are stopped and removed rather than left running or
+  started again by Docker at its next start. The next deploy on the active machine recreates them
+  with the gate; their data is on bind mounts.
 - **`machine_is_active`** in `lib.sh` is the one test reconcile, `deploy-apps.sh` and
   `provision-apps.sh` ask. With the switch off it is `machine_runs_postgres`; with it on, whether the
   target runs.
@@ -52,8 +56,9 @@ Postgres and OpenBao get their gates with replication to the standby: their evid
   role after every reboot until `resume`.
 - The standby's single-writer timers, `provision-apps.sh --standby`, and the cleanup of Ingot's and
   Piri's local state at promotion.
-- Alerts. "Appliance container is not running" would page for a gated container on a machine that
-  ran it before, and a node needs a metric for having no active machine, or two.
+- Alerts. Reconcile publishes `filone_active_role` (docs/observability.md, "The active role"), but
+  "Appliance container is not running" still pages for the apps of a machine at 0, and nothing yet
+  alerts on a node with no active machine, or two. Both rules are in fil-forge/infra-central.
 
 ## Operating it
 

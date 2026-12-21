@@ -178,12 +178,16 @@ if ! machine_runs_postgres; then
 elif ! machine_is_active; then
   runs_apps=0
   echo "  this machine does not hold the active role, so it runs no apps"
+  # Apps left running from before the switch was set, or started by hand, go
+  # down here, and any container without the gate goes with them.
+  release_apps
 fi
 # The unit that closes every gate at boot, before Docker can start a container
 # of the active role.
 if is_active_role_enforced; then
   systemctl enable --quiet filone-gates.service
 fi
+stamp_active_role
 
 deploy_platform=0
 deploy_apps=0

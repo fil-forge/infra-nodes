@@ -85,20 +85,9 @@ claim() {
   systemctl start --no-block filone-reconcile.service
 }
 
-# The gate first, so nothing can start an app again while they are stopped.
-# Every container of the apps project, Ingot first, since it writes through to
-# the Piris.
 release() {
-  rm -f "$FILONE_APPS_GATE"
+  release_apps
   echo "closed the apps gate"
-  local containers container
-  containers="$(docker ps --filter label=com.docker.compose.project=filone-apps \
-    --format '{{.Names}}')" || die "could not list the filone-apps containers"
-  for container in $(grep -x filone-ingot <<<"$containers" || true) \
-    $(grep -vx filone-ingot <<<"$containers" || true); do
-    echo "  stopping $container"
-    docker stop "$container" >/dev/null || die "could not stop $container"
-  done
 }
 
 resume() {

@@ -60,17 +60,27 @@ cat >"$BIN/stat" <<'STUB'
 #!/usr/bin/env bash
 [ "${*: -1}" = / ] && echo 1 || echo 2
 STUB
-# A stop records whether the apps gate was still there.
+# The apps project's containers are the lines of app-containers. Each runs
+# unless it is a line of stopped, and binds the apps gate only if it is a line
+# of gated. A stop records whether the apps gate was still there.
 cat >"$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >>"$STUB_STATE/calls"
+listed() { grep -qxF "$1" "$STUB_STATE/$2" 2>/dev/null; }
 case "$1" in
   compose) cat "$STUB_STATE/platform.json" ;;
   ps) cat "$STUB_STATE/app-containers" 2>/dev/null || true ;;
+  inspect)
+    case "$3" in
+      '{{.State.Running}}') if listed "$4" stopped; then echo false; else echo true; fi ;;
+      *) ! listed "$4" gated || echo "$GATE" ;;
+    esac
+    ;;
   stop)
     if [ -e "$GATE" ]; then echo "gate open at stop of $2" >>"$STUB_STATE/calls"; fi
     echo "$2"
     ;;
+  rm) echo "$2" ;;
   *) exit 2 ;;
 esac
 STUB
@@ -179,16 +189,31 @@ CASES
 # --- release -----------------------------------------------------------------
 
 before=$failures
-new_case "release with the apps running"
+new_case "release with gated apps running"
 mkdir -p "$(dirname "$GATE")"
 : >"$GATE"
-printf 'filone-apps-piri-0-1\nfilone-ingot\nfilone-apps-piri-1-1\n' >"$STUB_STATE/app-containers"
+printf 'filone-apps-piri-0-1\nfilone-ingot\nfilone-apps-piri-1-1\n' | tee "$STUB_STATE/app-containers" >"$STUB_STATE/gated"
 run_role release
 check "succeeds" succeeded
 check "closes the apps gate" gate_closed
 check "closes it before it stops anything" not_called "gate open at stop"
 check "stops Ingot first" test "$(grep '^docker stop' "$STUB_STATE/calls" | head -1)" = "docker stop filone-ingot"
 check "stops every app" test "$(grep -c '^docker stop' "$STUB_STATE/calls")" -eq 3
+check "keeps the gated containers" not_called "docker rm"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "release with containers deployed before the switch"
+printf 'filone-ingot\nfilone-apps-piri-0-1\n' >"$STUB_STATE/app-containers"
+echo filone-apps-piri-0-1 >"$STUB_STATE/stopped"
+run_role release
+check "succeeds" succeeded
+check "stops only the running one" test "$(grep '^docker stop' "$STUB_STATE/calls")" = "docker stop filone-ingot"
+check "removes both, since neither binds the gate" \
+  test "$(grep '^docker rm' "$STUB_STATE/calls" | sort | tr '\n' ,)" = "docker rm filone-apps-piri-0-1,docker rm filone-ingot,"
+check "removes Ingot only after stopping it" \
+  test "$(grep -n 'docker stop filone-ingot' "$STUB_STATE/calls" | cut -d: -f1)" \
+  -lt "$(grep -n 'docker rm filone-ingot' "$STUB_STATE/calls" | cut -d: -f1)"
 show_output_on_failure "$before"
 
 before=$failures
