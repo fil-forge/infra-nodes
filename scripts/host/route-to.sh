@@ -2,9 +2,9 @@
 # Choose which machine the node's entry point routes clients to, on the machine
 # whose host Caddy is the entry point: staging/eu-central-3's machine a.
 #
-#   entry-point.sh b        route clients to machine b
-#   entry-point.sh a        route clients to machine a
-#   entry-point.sh status   say which machine the entry point routes to
+#   route-to.sh b        route clients to machine b
+#   route-to.sh a        route clients to machine a
+#   route-to.sh status   say which machine the entry point routes to
 #
 # The target is a flag file, /etc/fil-one/entry-point/b. The host Caddy looks
 # for it on every request (filone-entry-point in host-caddy.caddy): while it
@@ -40,7 +40,7 @@ case "${1:-}" in
   -h | --help)
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
     exit 0 ;;
-  *) die "usage: entry-point.sh a|b|status" ;;
+  *) die "usage: route-to.sh a|b|status" ;;
 esac
 
 filone_init

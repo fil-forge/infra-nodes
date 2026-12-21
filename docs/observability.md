@@ -802,7 +802,7 @@ boot to that of `filone-openbao-firewall.service`. Staging's machine a ships bot
 ### The entry point
 
 On staging, machine `a`'s host Caddy routes clients to machine `a` or to machine `b`
-([the record](decisions/2026-12-staging-entry-point.md)). `scripts/host/entry-point.sh` writes the
+([the record](decisions/2026-12-staging-entry-point.md)). `scripts/host/route-to.sh` writes the
 target to `entry_point.prom` in the textfile collector on machine `a`, each time it runs:
 
 | Metric | Value |

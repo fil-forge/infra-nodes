@@ -1971,7 +1971,7 @@ postgres_wal_unreported() {
 #
 # `machine` is the letter of the machine that wrote the document. Where a
 # node's entry point can route to either of two machines, it is how
-# entry-point.sh tells which one answered.
+# route-to.sh tells which one answered.
 #
 # Public and unauthenticated, and it carries nothing else: a commit SHA from a
 # public repository and digests of public images.

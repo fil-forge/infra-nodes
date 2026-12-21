@@ -121,7 +121,7 @@ table is IPv4 only, so `b`'s Caddy publishes its ports on IPv4 only.
 
 ## The switch script
 
-`scripts/host/entry-point.sh a|b|status` runs on the machine whose `node.conf` sets
+`scripts/host/route-to.sh a|b|status` runs on the machine whose `node.conf` sets
 `FILONE_HOST_CADDY=true`.
 
 - Before it targets `b`, it checks that `b` presents a valid certificate for every hostname, by

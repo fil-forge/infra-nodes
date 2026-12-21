@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for scripts/host/entry-point.sh, run from any machine:
+# Tests for scripts/host/route-to.sh, run from any machine:
 #
-#   scripts/host/tests/entry-point.test.sh
+#   scripts/host/tests/route-to.test.sh
 #
 # The script runs as root on the machine whose host Caddy is the node's entry
 # point, connects to the other machine's Caddy and reads the status document
@@ -143,9 +143,9 @@ FILONE_CHECKOUT=$CHECKOUT
 FILONE_MACHINE=a
 FILONE_HOST_CADDY=true
 CONF
-  cp -R "$SCRIPTS/entry-point.sh" "$SCRIPTS/lib.sh" "$SCRIPTS/lib" "$SRC/"
+  cp -R "$SCRIPTS/route-to.sh" "$SCRIPTS/lib.sh" "$SCRIPTS/lib" "$SRC/"
   local file
-  for file in "$SRC/entry-point.sh" "$SRC/lib.sh" "$SRC"/lib/*.sh "$NODE_DIR/node.env"; do
+  for file in "$SRC/route-to.sh" "$SRC/lib.sh" "$SRC"/lib/*.sh "$NODE_DIR/node.env"; do
     sed -e "s#/etc/fil-one#$ROOT/etc/fil-one#g" \
       -e "s#/run/fil-one#$ROOT/run/fil-one#g" \
       -e "s#/mnt/#$ROOT/mnt/#g" "$file" >"$file.new"
@@ -156,7 +156,7 @@ CONF
 run_entry_point() {
   status=0
   PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" STUB_FLAG="$FLAG" \
-    bash "$SRC/entry-point.sh" "$@" >"$CASE/output" 2>&1 || status=$?
+    bash "$SRC/route-to.sh" "$@" >"$CASE/output" 2>&1 || status=$?
 }
 
 succeeded() { [ "$status" -eq 0 ]; }
@@ -302,7 +302,7 @@ before=$failures
 new_case "an unknown target"
 run_entry_point c # only a, b and status
 check "fails" failed
-check "says what it takes" said "usage: entry-point.sh a|b|status"
+check "says what it takes" said "usage: route-to.sh a|b|status"
 check "connects to nothing" test ! -s "$STUB_STATE/calls"
 show_output_on_failure "$before"
 

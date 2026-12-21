@@ -5,13 +5,13 @@ Staging's `eu-central-3` runs on machines `a` and `b`, and DNS points every host
 it from its own apps, or `b`, whose Caddy it connects to by address.
 [The entry point record](../decisions/2026-12-staging-entry-point.md) says why.
 
-`scripts/host/entry-point.sh` sets the target. It runs on machine `a`, as root. It reloads nothing
+`scripts/host/route-to.sh` sets the target. It runs on machine `a`, as root. It reloads nothing
 and stops nothing, and a switch takes effect with the next request.
 
 ## See the target
 
 ```sh
-scripts/host/entry-point.sh status
+scripts/host/route-to.sh status
 ```
 
 It prints the machine the entry point routes clients to, and fails when the machine that answers
@@ -25,7 +25,7 @@ the status document through the entry point, so they read machine `b`'s while it
 the smoke test fails.
 
 ```sh
-scripts/host/entry-point.sh b
+scripts/host/route-to.sh b
 ```
 
 Before it changes anything, it connects to `b`'s Caddy under each of the node's hostnames and
@@ -46,7 +46,7 @@ loads, and that the user it runs as can read `/etc/fil-one/entry-point`.
 ## Route clients back to machine a
 
 ```sh
-scripts/host/entry-point.sh a
+scripts/host/route-to.sh a
 ```
 
 It removes the flag file and checks that machine `a` answers.
@@ -54,7 +54,7 @@ It removes the flag file and checks that machine `a` answers.
 ## Without the script
 
 The script has no option to skip its checks. To override them, create or remove the flag file on
-machine `a` by hand, then run `entry-point.sh status`, which also corrects the metric:
+machine `a` by hand, then run `route-to.sh status`, which also corrects the metric:
 
 ```sh
 install -d -m 0755 /etc/fil-one/entry-point
