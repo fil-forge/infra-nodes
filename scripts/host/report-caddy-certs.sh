@@ -90,7 +90,7 @@ site_hosts() { # site_hosts <caddyfile>
       out+="${BASH_REMATCH[1]}"
       rest="${BASH_REMATCH[3]}"
       [ -n "${!var:-}" ] ||
-        die "$1 names a site by {\$$var}, which node.env does not set"
+        die "$1 names a site by {\$$var}, which node.env leaves unset or empty"
       out+="${!var}"
     done
     address="$out$rest"
