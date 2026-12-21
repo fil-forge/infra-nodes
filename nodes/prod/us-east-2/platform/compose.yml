@@ -170,15 +170,15 @@ services:
     networks: [filone]
 
   # Terminates TLS for the node's public hostnames and obtains and renews their
-  # certificates over ACME. Publishes 80 and 443 on every host address. The
-  # host has one public address, so that is the one it serves. If the
-  # host gains a second, bind both ports to the public address alone, as
-  # "<address>:80:80" and "<address>:443:443".
+  # certificates over ACME. Publishes 80 and 443 on CADDY_BIND_ADDRESS from
+  # node.env, or on every host address while it is empty. A host with more
+  # than one public address sets it to the primary one, since a publish on
+  # every address takes 443 on all of them.
   caddy:
     image: ${CADDY_IMAGE}
     ports:
-      - "80:80"
-      - "443:443"
+      - "${CADDY_BIND_ADDRESS:+${CADDY_BIND_ADDRESS}:}80:80"
+      - "${CADDY_BIND_ADDRESS:+${CADDY_BIND_ADDRESS}:}443:443"
     environment:
       - PIRI_HOSTNAME_SUFFIX=${PIRI_HOSTNAME_SUFFIX}
       - INGOT_HOSTNAME=${INGOT_HOSTNAME}
