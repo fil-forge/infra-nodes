@@ -17,6 +17,31 @@
   }
 }
 
+# Machine b obtains its own certificates for the hostnames below. The
+# certificate authority validates a hostname by connecting to it over HTTP, and
+# DNS points every one of them here. Caddy answers the challenges it started
+# itself before any route runs, so the ones that reach this route are machine
+# b's, and go to its port 80. One way only: the authority never connects to
+# machine b first.
+(filone-acme-peer) {
+  handle /.well-known/acme-challenge/* {
+    reverse_proxy 172.255.232.182:80
+  }
+  handle {
+    redir https://{host}{uri} 308
+  }
+}
+
+http://piri-0.eu-central-3.staging.fil-forge.com,
+http://piri-1.eu-central-3.staging.fil-forge.com,
+http://piri-2.eu-central-3.staging.fil-forge.com,
+http://piri-3.eu-central-3.staging.fil-forge.com,
+http://piri-4.eu-central-3.staging.fil-forge.com,
+http://piri-5.eu-central-3.staging.fil-forge.com,
+http://s3.eu-central-3.staging.filonecontent.com {
+  import filone-acme-peer
+}
+
 https://piri-0.eu-central-3.staging.fil-forge.com {
   import filone-piri 15100
 }

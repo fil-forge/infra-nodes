@@ -22,7 +22,7 @@ store was created with, until its first rejoin empties the store; it becomes `â€
 
 | File                                      | Holds                                                                                                                                                                                                             |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `machines/<letter>/machine.env`           | the machine's control and data paths, its OpenBao node id and address, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
+| `machines/<letter>/machine.env`           | the machine's control and data paths, its OpenBao node id and address, `CADDY_ADMITS_PEERS_ONLY`, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
 | `machines/<letter>/platform-versions.env` | image pins that override `platform/versions.env` on that machine alone. Empty outside a rolling upgrade.                                                                                                          |
 | `machines/<letter>/openbao.crt`           | the machine's OpenBao certificate, which its peers pin                                                                                                                                                            |
 | `/etc/fil-one/node.conf`                  | `FILONE_MACHINE`, and temporary switches such as `FILONE_POSTGRES=false`                                                                                                                                          |
@@ -36,6 +36,10 @@ Postgres a profile nothing enables, so machine `a`'s service definitions and the
 not change. A machine without Postgres runs no apps: reconcile skips the apps project, the WAL and
 archive reports and the region-key renewal there, and `deploy-apps.sh` and `provision-apps.sh`
 refuse to run.
+
+`FILONE_HOST_CADDY=true` says the machine's host runs Caddy, as staging's machine `a` does. Any
+other machine runs Caddy in its platform project: staging's compose file gives Caddy a profile
+that only such a machine enables, so machine `b` runs it and machine `a` does not.
 
 A rolling upgrade pins the new image on one machine first, through its `platform-versions.env`,
 then on the other, and then folds the pin back into `versions.env`. Postgres moves by minor
@@ -59,7 +63,9 @@ them.
 - **Firewall.** UFW does not filter a port Docker publishes, so an nftables table, `filone_openbao`,
   drops both ports for every address except the peers'. The peers are the other machines'
   addresses in git. `filone-openbao-firewall.service` loads it at boot, before Docker, and every
-  reconcile pass loads it again.
+  reconcile pass loads it again. On a machine whose `machine.env` sets
+  `CADDY_ADMITS_PEERS_ONLY=true`, the same rule covers its compose Caddy's ports 80 and 443.
+  Staging's machine `b` sets it, because clients reach `b` only through machine `a`'s host Caddy.
 - **Certificates.** Each machine generates its own key and a self-signed certificate for its
   address, valid for two years, and commits only the certificate. A peer pins that certificate as
   the only CA it trusts, so no public CA and no private CA is needed, and a machine's key never
