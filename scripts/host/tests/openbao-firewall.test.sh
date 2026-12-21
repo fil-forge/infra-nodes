@@ -223,7 +223,11 @@ echo CADDY_ADMITS_PEERS_ONLY=true >>"$NODE_DIR/machines/a/machine.env"
 run_firewall
 check "succeeds" succeeded
 check "drops the others on Caddy's ports too" loaded_has "ct direction original ct status dnat tcp dport { 80, 443, 8201, 8210 } ip saddr != @peers drop"
-check "says so" said "Caddy's ports 80 and 443 admit the same addresses"
+check "says so" said "admitted to OpenBao's peer ports and Caddy's ports 80 and 443: $ADDRESS_B"
+sed -i.bak '/saddr != @peers drop/d' "$STUB_STATE/nft-loaded"
+run_firewall status
+check "status fails without the drop rule" failed
+check "and says Caddy's ports are open too" said "OpenBao's peer ports and Caddy's ports 80 and 443 admit every address"
 show_output_on_failure "$before"
 
 before=$failures
