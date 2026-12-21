@@ -415,6 +415,7 @@ phase=""
 [ "$platform_failed" -eq 0 ] || die "the platform deploy failed; its output above says why"
 [ "$peer_link_failed" -eq 0 ] || die "the OpenBao peer link could not be prepared; its output above says why"
 
+phase=stamp
 # Stamped on every pass that gets this far, including a pass that deployed
 # nothing. That is what makes it a deadman: the metric goes stale when the node
 # stops reconciling, whether or not anyone was shipping.

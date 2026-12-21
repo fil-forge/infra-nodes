@@ -222,6 +222,8 @@ write_deploy_stub() {
     # shellcheck disable=SC2016 # expanded by the stub, not here
     printf 'echo %s >>"$STUB_STATE/deploys"\n' "$name"
     # shellcheck disable=SC2016 # expanded by the stub, not here
+    printf '[ ! -e "$STUB_STATE/term-%s" ] || kill -TERM "$PPID"\n' "$name"
+    # shellcheck disable=SC2016 # expanded by the stub, not here
     printf '[ ! -e "$STUB_STATE/fail-%s" ] || exit 1\n' "$name"
     if [ "$name" = deploy-apps.sh ]; then
       # shellcheck disable=SC2016 # expanded by the stub, not here
@@ -348,7 +350,6 @@ deployed_at_head() {
   touch "$ROOT/run/fil-one/apps-deployed"
 }
 
-# The Postgres WAL report every pass writes.
 # deploy-failure.prom: which phases the latest failed pass reported.
 failure_report() { echo "$ROOT/mnt/fil-one/control/state/metrics/deploy-failure.prom"; }
 failed_in() { grep -qxF "deploy_pass_failed{phase=\"$1\"} 1" "$(failure_report)"; }
@@ -356,6 +357,7 @@ failure_phases() { [ "$(grep -c '^deploy_pass_failed' "$(failure_report)")" -eq 
 no_failure_temp() { [ -z "$(find "$ROOT/mnt/fil-one/control/state/metrics" -name ".deploy-failure.*")" ]; }
 no_failure_report() { [ ! -e "$(failure_report)" ]; }
 
+# The Postgres WAL report every pass writes.
 postgres_report() { echo "$ROOT/mnt/fil-one/control/state/metrics/postgres.prom"; }
 reported() { [ -f "$(postgres_report)" ]; }
 not_reported() { [ ! -e "$(postgres_report)" ]; }

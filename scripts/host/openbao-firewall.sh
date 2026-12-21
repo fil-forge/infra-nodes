@@ -126,10 +126,11 @@ peers_match() {
 }
 
 # The ports the rule in a ruleset or a listing guards, one per line, numerically
-# sorted. Takes either because nft lists the rule as it was written, with a
+# sorted. The rule is the one that ends in the saddr test, so another line with
+# a port in it is not mistaken for it. Takes either because nft lists the rule as it was written, with a
 # range or a lone port as it may print one.
 guarded_ports() {
-  tr '\n' ' ' | sed -n 's/.*tcp dport \({[^}]*}\|[0-9][0-9-]*\).*/\1/p' |
+  tr '\n' ' ' | sed -n 's/.*tcp dport \({[^}]*}\|[0-9][0-9-]*\) ip saddr.*/\1/p' |
     tr -d '{}' | tr ',' ' ' |
     awk '{ for (i = 1; i <= NF; i++) { n = split($i, r, "-"); for (p = r[1]; p <= r[n]; p++) print p } }' |
     sort -un
@@ -161,7 +162,7 @@ apply() {
     mv "$NFT_RULESET.new" "$NFT_RULESET"
     changed=1
   fi
-  if [ "$changed" = 1 ] || ! table_loaded || ! peers_match; then
+  if [ "$changed" = 1 ] || ! table_loaded || ! peers_match || ! ports_match; then
     echo "  loading nftables table $NFT_TABLE"
     # The file on disk has to match the loaded table, or the next run would
     # find nothing changed and load nothing. Removing it makes that run load.
@@ -184,6 +185,10 @@ status() {
   echo "nftables table $NFT_TABLE loaded"
   if ! peers_match; then
     echo "The loaded peer set differs from the machines in git. Run $(basename "$0") as root to load it again."
+    return 1
+  fi
+  if ! ports_match; then
+    echo "The loaded rule guards other ports than this script would. Run $(basename "$0") as root to load it again."
     return 1
   fi
   describe_peers

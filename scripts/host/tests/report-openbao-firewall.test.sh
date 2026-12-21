@@ -190,6 +190,9 @@ rm "$STUB_STATE/checks-fail"
 checks "table 1"
 run_report
 check "an incomplete answer fails too" failed
+checks "table 1" "table 1" "peers 1" "ports 1"
+run_report
+check "four lines for three checks fail too" failed
 show_output_on_failure "$before"
 
 before=$failures

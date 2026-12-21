@@ -284,6 +284,17 @@ check "missing ports are a mismatch" said "ports 0"
 sed -i.bak 's/dport { 8201 }/dport 8201-8210/' "$STUB_STATE/nft-loaded"
 run_firewall checks
 check "a range is not mistaken for the two ports" said "ports 0"
+# Loaded with other ports than the script would load, which neither the peers
+# nor the ruleset file shows: status says so, and apply loads it again.
+run_firewall
+sed -i.bak 's/dport { 8201, 8210 }/dport { 8201 }/' "$STUB_STATE/nft-loaded"
+run_firewall status
+check "status fails on other ports" failed
+check "and says the rule guards other ports" said "guards other ports"
+run_firewall
+check "apply loads it again" loads 4
+run_firewall status
+check "after which status succeeds" succeeded
 machine c "$ADDRESS_C"
 run_firewall
 machine c

@@ -731,8 +731,9 @@ phases are the ones `scripts/host/reconcile.sh` sets as it goes:
 | `plan` | working out which projects changed |
 | `token` | renewing the OpenBao tokens |
 | `platform` | the platform deploy |
-| `apps` | the apps deploy, including the retries of Bucket Intelligence and the import service |
-| `import-service` | the import service's firewall, restarting its unhealthy replicas |
+| `apps` | the apps deploy. The Bucket Intelligence and import service retries only warn |
+| `import-service` | the import service's firewall fallback: stopping its container, asking Docker whether it exists, or writing its retry marker. Restarting an unhealthy replica only warns |
+| `stamp` | writing the `reconcile` deploy stamp |
 | `backups` | requesting the OpenBao snapshot or syncing the Postgres base backups, after the stamp |
 
 A platform deploy that fails lets the apps deploy run, so a pass can report both. A pass that
@@ -837,7 +838,8 @@ OpenBao's API and Raft ports are published on the machine's public address, and 
 connections, and a table that failed to load leaves the one loaded before in place.
 `scripts/host/report-openbao-firewall.sh` writes `openbao_firewall.prom` to the textfile collector
 every five minutes, from `filone-openbao-firewall-report.timer`, on a machine on the peer link; any
-other machine gets no file.
+other machine gets no file. The timer is enabled by hand, including on a machine that was on the
+link before it existed.
 
 | Metric | Value |
 |---|---|
@@ -858,7 +860,11 @@ time() - openbao_firewall_checked_timestamp_seconds > 20 * 60
 ```
 
 A run that cannot make the checks fails and leaves the last file, so the second query, and not the
-gauges, is how that shows. Each run logs to the journal of `filone-openbao-firewall-report.service`.
+gauges, is how that shows. Each run logs to the journal of `filone-openbao-firewall-report.service`:
+
+```logql
+{unit="filone-openbao-firewall-report.service"}
+```
 
 ### Postgres's WAL rate
 

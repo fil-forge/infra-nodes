@@ -51,8 +51,10 @@ results="$("$FILONE_CHECKOUT/scripts/host/openbao-firewall.sh" checks)" ||
   die "openbao-firewall.sh could not make its checks; its output above says why"
 # Every check, or none: a missing one would read as passing in a rule that
 # looks only at the zeros.
-[ "$(grep -c '^[a-z_]* [01]$' <<<"$results")" -eq 4 ] ||
-  die "openbao-firewall.sh checks printed something other than four checks: $results"
+for check in table drop_rule peers ports; do
+  grep -qx "$check [01]" <<<"$results" ||
+    die "openbao-firewall.sh checks did not print the $check check: $results"
+done
 
 # Written aside and moved, so a scrape never reads half a file.
 tmp="$(mktemp "$FILONE_METRICS_DIR/.openbao-firewall.XXXXXX")"
