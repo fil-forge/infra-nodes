@@ -1230,6 +1230,20 @@ every five minutes:
 systemctl enable --now filone-pool-health.timer
 ```
 
+On every machine that runs Caddy, `prod/us-east-2` and staging's machine A today, enable the
+certificate report as well. It reads the certificate Caddy serves for each of its sites and writes
+when it expires for Alloy, every fifteen minutes, so that a certificate Caddy cannot renew is
+noticed weeks before it expires. A machine whose checkout has no Caddy configuration for it writes
+nothing:
+
+```sh
+systemctl enable --now filone-caddy-certs.timer
+```
+
+infra-central's "Caddy certificate report is missing" fires for a machine that reconciles and sends
+no report, so a machine that skipped this is found. See [Caddy's
+certificates](observability.md#caddys-certificates).
+
 `filone-openbao-snapshot.timer` is not on that list on purpose. `provision-backups.sh` enables it
 on a node that takes backups, once the stored key has written to the bucket, and a node without a
 working key has nothing to upload with.

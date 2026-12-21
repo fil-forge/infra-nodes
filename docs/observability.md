@@ -175,6 +175,14 @@ Certificate activity for a FilOne hostname on staging:
 {service_name="appliance-staging-eu-central-3-caddy"} | json | logger =~ "tls.*|http.acme_client" |= "s3.eu-central-3.staging.filonecontent.com"
 ```
 
+A certificate Caddy failed to obtain or renew. Caddy logs each failed attempt at `error`, with the
+site in `identifier`, and retries with a backoff for up to 30 days, so one line is not yet a problem;
+[Caddy's certificates](#caddys-certificates) says what is:
+
+```logql
+{service_name=~"appliance-.*-caddy"} | json | level="error" | logger =~ "tls.(obtain|renew).*|tls.maintenance" | line_format "{{.identifier}} {{.msg}} {{.error}}"
+```
+
 Warnings and errors from Caddy on every node:
 
 ```logql
@@ -200,7 +208,8 @@ built on them works on one node only.
 
 Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` family on staging
 and prod,
-Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
+Caddy's `caddy_http_*` family, `caddy_site_tls_*` ([Caddy's certificates](#caddys-certificates)),
+`deploy_last_success_timestamp`,
 `openbao_snapshot_last_success_timestamp`, `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
 WAL archive](#the-postgres-wal-archive)), and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
@@ -406,6 +415,86 @@ sum by (host) (rate(caddy_http_request_duration_seconds_count{node="staging/eu-c
 /
 sum by (host) (rate(caddy_http_request_duration_seconds_count{node="staging/eu-central-3", host=~"piri-[0-9]+.eu-central-3.staging.fil-forge.com|s3.eu-central-3.staging.filonecontent.com"}[5m]))
 ```
+
+### Caddy's certificates
+
+Caddy gets and renews the certificate of each site itself, over ACME. If it cannot, it keeps
+serving the old certificate until that expires, so nothing else on this page shows the failure
+until clients start to get TLS errors. `scripts/host/report-caddy-certs.sh` writes three families to
+`caddy_certs.prom` in the textfile collector every fifteen minutes, from
+`filone-caddy-certs.timer`, which the [runbook](RUNBOOK.md) enables on each machine that runs Caddy:
+
+| Metric | Value |
+|---|---|
+| `caddy_site_tls_probe_success{host}` | 1 when Caddy answered a handshake for the host with a certificate that names it, else 0 |
+| `caddy_site_tls_not_before_timestamp_seconds{host}` | when the certificate Caddy served became valid, as Unix time |
+| `caddy_site_tls_not_after_timestamp_seconds{host}` | when it expires, as Unix time |
+
+The script reads the certificate Caddy serves, by connecting to Caddy's own listener on the
+machine's loopback with each site as the server name, so it sees what a client of that machine
+would, including on a machine whose public ports are closed to everything but its peer. It does not
+verify the chain. The hosts are the site addresses of the checkout's Caddy configuration for the
+machine, `platform/config/caddy/Caddyfile`, or `host-caddy.caddy` where `node.conf` sets
+`FILONE_HOST_CADDY=true`. A machine with neither file gets no `caddy_certs.prom`. A failed handshake
+is `caddy_site_tls_probe_success 0` and no dates, and the run still succeeds. Alloy adds the
+`filone_machine` label.
+
+On staging, the file lists only the sites in `host-caddy.caddy`, so it leaves out Guppy's and
+Curio's, which the same host Caddy serves and which are not FilOne's to page about.
+
+Caddy starts renewing a certificate when a third of its lifetime is left, which is about 30 days
+for a 90-day certificate. CertMagic, the library Caddy uses, sets that as
+`DefaultRenewalWindowRatio = 1.0 / 3.0` and checks every ten minutes (`DefaultRenewCheckInterval`),
+both in [`maintain.go`](https://github.com/caddyserver/certmagic/blob/master/maintain.go). Its
+`certNeedsRenewal` in
+[`certificates.go`](https://github.com/caddyserver/certmagic/blob/master/certificates.go) renews on
+the time the CA's ACME Renewal Information selects, if the CA offers any, and otherwise, or as a
+backstop, once the ratio is reached, so renewal never starts later than the ratio says. After a
+failure Caddy retries
+[with at most a day between attempts and for up to 30
+days](https://github.com/caddyserver/website/blob/master/src/docs/markdown/automatic-https.md).
+Those are the `master` branches, not the release the platform's `CADDY_IMAGE` pins, and the
+host Caddy on staging is another release again.
+
+A certificate with a quarter of its lifetime left, 22.5 days of 90, is a twelfth of its lifetime
+past the point where Caddy should have started renewing it, which is 7.5 days of 90, with a retry
+at least daily meanwhile. A healthy renewal happens within minutes of that point, so the margin
+keeps the alert quiet for those, and still leaves three weeks to act. It uses a fraction of the
+certificate's own lifetime and not a day count, so it stays right if the CA's certificates get
+shorter:
+
+```promql
+caddy_site_tls_not_after_timestamp_seconds - time()
+  < 0.25 * (caddy_site_tls_not_after_timestamp_seconds - caddy_site_tls_not_before_timestamp_seconds)
+```
+
+A site Caddy does not serve a certificate for, which is a first issuance that has not worked, a
+Caddy that is down, or a certificate that does not name the site:
+
+```promql
+caddy_site_tls_probe_success == 0
+```
+
+When the report stops, its last file stays in place and the series with it, so its age is the
+signal, as for the import service's certificates:
+
+```promql
+time() - node_textfile_mtime_seconds{file=~".*/caddy_certs[.]prom"} > 60 * 60
+```
+
+Each run logs to the journal of `filone-caddy-certs.service`, including each site it could not read:
+
+```logql
+{node="prod/us-east-2", unit="filone-caddy-certs.service"}
+```
+
+There is no alert on Caddy's own ACME error lines. Each failed attempt logs one, and Caddy's
+documentation has it retry within moments and then over days, so most of those lines come from
+renewals that fix themselves. A rule on them would page for those, where the expiry alert waits
+until a renewal has been failing for a week and still leaves three weeks to act. On
+staging the host Caddy's log is also every other site on that host, Guppy's and Curio's, whose
+failures are not FilOne's to page about. When the alert does fire, the query under
+[Caddy](#caddy) shows why.
 
 ### Piri
 
