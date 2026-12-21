@@ -1,0 +1,532 @@
+// Telemetry out of a machine of the node: journald, container logs, host and
+// container metrics, the deploy stamp, Caddy's metrics and Piri's and Ingot's
+// OTLP metrics and traces, all pushed to Grafana Cloud. One config for both
+// machines; what a machine does not run, it sends nothing for.
+//
+// Push-only credentials, so this is a one-way pipe: nothing in Grafana Cloud
+// can reach back into the node.
+
+logging {
+	level  = "info"
+	format = "logfmt"
+}
+
+// Every series and every log line carries the node and its region label, which
+// is what lets one Grafana stack hold every appliance without them running
+// together, and an appliance label naming the stage and region in one value.
+// filone_machine names the machine within the node, from FILONE_MACHINE in
+// /etc/fil-one/node.conf. sys.env returns "" for an unset variable and Alloy
+// then drops the label silently, so compose.yml refuses to start Alloy without
+// it. It is not called machine because node exporter's node_uname_info already
+// has a machine label, which external_labels would not override.
+loki.write "grafana_cloud" {
+	endpoint {
+		url = sys.env("GRAFANA_LOGS_URL")
+
+		basic_auth {
+			username = sys.env("GRAFANA_LOGS_USER")
+			password = sys.env("GRAFANA_PUSH_TOKEN")
+		}
+	}
+
+	external_labels = {
+		node           = sys.env("FILONE_NODE"),
+		region         = sys.env("REGION_LABEL"),
+		appliance      = sys.env("APPLIANCE_LABEL"),
+		filone_machine = sys.env("FILONE_MACHINE"),
+	}
+}
+
+prometheus.remote_write "grafana_cloud" {
+	endpoint {
+		url = sys.env("GRAFANA_METRICS_URL")
+
+		basic_auth {
+			username = sys.env("GRAFANA_METRICS_USER")
+			password = sys.env("GRAFANA_PUSH_TOKEN")
+		}
+	}
+
+	external_labels = {
+		node           = sys.env("FILONE_NODE"),
+		region         = sys.env("REGION_LABEL"),
+		appliance      = sys.env("APPLIANCE_LABEL"),
+		filone_machine = sys.env("FILONE_MACHINE"),
+	}
+}
+
+// The host's journal: cloud-init, the reconcile timer, docker itself, and any
+// unit that fails. This is where a failed deploy is legible after the fact.
+loki.source.journal "host" {
+	forward_to = [loki.write.grafana_cloud.receiver]
+
+	// The journal is the host itself, not any one container, so it carries the
+	// -host service name rather than a per-unit one. The unit is on its own
+	// label below, which is what narrows a query to the failing timer.
+	labels = {
+		job          = "journal",
+		service_name = sys.env("SERVICE_NAME_PREFIX") + "-host",
+	}
+
+	relabel_rules = loki.relabel.journal.rules
+}
+
+loki.relabel "journal" {
+	forward_to = []
+
+	rule {
+		source_labels = ["__journal__systemd_unit"]
+		target_label  = "unit"
+	}
+}
+
+// Container logs, discovered rather than listed, so a service added to either
+// compose project starts shipping without a change here.
+discovery.docker "containers" {
+	host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+	// The Docker log source applies these rules to each entry's metadata.
+	targets = []
+
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+		target_label  = "compose_project"
+	}
+
+	// The label Grafana groups a service by, built from the compose service
+	// name. Two nodes in the same stage and region deliberately share it: it
+	// names the service, and the node label is what tells the instances apart.
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		// (.+) rather than the default (.*): a container started by hand carries
+		// no compose label, and the rule skips it instead of shipping a name
+		// that ends in a dash.
+		regex        = "(.+)"
+		replacement  = sys.env("SERVICE_NAME_PREFIX") + "-$1"
+		target_label = "service_name"
+	}
+
+	// The Piris are one service with one instance per storage volume, so
+	// piri-0, piri-1 and piri-2 share service_name ...-piri and are told apart
+	// by instance: <node>/piri-<n>, the service.instance.id each Piri reports.
+	// Piri's OTLP metrics and its cAdvisor series below carry the same pair.
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		regex         = "(piri)-[0-9]+"
+		replacement   = sys.env("SERVICE_NAME_PREFIX") + "-$1"
+		target_label  = "service_name"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		regex         = "(piri-[0-9]+)"
+		replacement   = sys.env("FILONE_NODE") + "/$1"
+		target_label  = "instance"
+	}
+
+	// The import service's replicas, run with IMPORT_SERVICE_REPLICAS set, are
+	// one Compose service whose containers Compose names
+	// filone-apps-import-service-<n>. They already share service_name
+	// ...-import-service, and take instance <node>/import-service-<n>. The
+	// single process, filone-import-service, matches neither rule.
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/filone-apps-(import-service-[0-9]+)"
+		replacement   = sys.env("FILONE_NODE") + "/$1"
+		target_label  = "instance"
+	}
+}
+
+loki.source.docker "containers" {
+	host          = "unix:///var/run/docker.sock"
+	targets       = discovery.docker.containers.targets
+	labels        = {job = "docker"}
+	relabel_rules = discovery.relabel.containers.rules
+	forward_to    = [loki.write.grafana_cloud.receiver]
+}
+
+// Host metrics, plus the textfile collector, which is how a shell script gets a
+// metric into Prometheus: the deploy scripts write deploy.prom into this
+// directory and Alloy picks it up on the next scrape.
+//
+// The collector list is deliberately short. Anything that needs a host mount
+// this container does not have, such as the dbus socket for the systemd
+// collector, is left out rather than shipped broken. Per-container metrics come
+// from the cAdvisor exporter further down.
+//
+// netdev is out for the same reason and cannot be brought back by a mount:
+// /proc/net resolves through /proc/self, so it reports whichever network
+// namespace the reader is in. Only host network mode would give this container
+// the appliance's interfaces, and that would also put Alloy's own listener on
+// the host.
+//
+// The three paths below point the remaining collectors at the host mounts in
+// compose.yml. Without them, filesystem would report the container's overlay
+// and describe none of the ZFS datasets this node's capacity actually depends
+// on.
+//
+// zfs is here for node_zfs_zpool_state{zpool, state}: 1 for the
+// state each pool is in and 0 for the others, read from the kernel's
+// /proc/spl/kstat/zfs/<pool>/state through the /host/proc mount. That file is
+// world-readable and not namespaced, so the existing mount is enough. The
+// machine's one pool, data, is a mirror, whose degraded state is the only sign
+// that a drive has failed while every container keeps running.
+// The ARC's statistics come from /proc/spl/kstat/zfs/arcstats the same way;
+// prometheus.relabel "host" says why they go on.
+// What the last scrub found is not in the kernel's statistics;
+// scripts/host/report-pool-health.sh writes that to the textfile directory.
+prometheus.exporter.unix "host" {
+	set_collectors = ["cpu", "diskstats", "filesystem", "loadavg", "meminfo", "textfile", "zfs"]
+
+	rootfs_path = "/host/root"
+	procfs_path = "/host/proc"
+	sysfs_path  = "/host/sys"
+
+	textfile {
+		directory = "/metrics"
+	}
+}
+
+prometheus.scrape "host" {
+	targets         = prometheus.exporter.unix.host.targets
+	forward_to      = [prometheus.relabel.host.receiver]
+	scrape_interval = "60s"
+}
+
+// service_name goes on the series rather than in external_labels, which would
+// stamp every series the writer carries, and Piri's series below carry their
+// own.
+prometheus.relabel "host" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// The zfs collector exports about 560 series on this host, and the
+	// per-dataset ones, about 27 each, grow with every dataset. Two groups go
+	// on. The pool state is one. The ARC's statistics are the other, about 150
+	// series that no dataset multiplies: its size, floor and ceiling, and its
+	// hit, miss and ghost-list counters. The kernel counts the ARC as used
+	// memory, so MemAvailable alone reads a host with a full ARC as out of
+	// memory; the host memory alert adds back the ARC above its floor, which
+	// ZFS gives up under pressure. The kept series are marked first, and every
+	// other node_zfs_ series is dropped.
+	rule {
+		source_labels = ["__name__"]
+		regex         = "node_zfs_zpool_state|node_zfs_arc_.+"
+		replacement   = "keep"
+		target_label  = "__tmp_zfs_keep"
+	}
+
+	rule {
+		source_labels = ["__name__", "__tmp_zfs_keep"]
+		separator     = ";"
+		regex         = "node_zfs_.+;"
+		action        = "drop"
+	}
+
+	rule {
+		action = "labeldrop"
+		regex  = "__tmp_zfs_keep"
+	}
+
+	rule {
+		replacement  = sys.env("SERVICE_NAME_PREFIX") + "-host"
+		target_label = "service_name"
+	}
+
+	// The exporter runs inside this container, so the scrape's instance label
+	// is the container's hostname: a Docker id that changes on every recreate
+	// and restarts every series under a new label set. Name the node instead.
+	rule {
+		replacement  = sys.env("FILONE_NODE")
+		target_label = "instance"
+	}
+}
+
+// Per-container CPU, memory, limits and OOM kills, from cAdvisor. Without these
+// the host's memory and CPU cannot be attributed to a container from Grafana.
+// infra-central's "Appliance container is not running" and container capacity
+// alerts, and the forge-regions dashboard's Containers panel, read them.
+//
+// compose.yml gives this container the host's cgroup namespace, /dev/kmsg for
+// OOM kills, and the Docker and containerd state cAdvisor needs to recognise a
+// cgroup as a container; its comments there say which does what.
+//
+// Only the cpu, memory and oom_event groups are collected. Disk, network and
+// process metrics are off: nothing reads them, and the network group would
+// report one series per interface per container. container_spec_* belong to
+// no group and always arrive.
+prometheus.exporter.cadvisor "containers" {
+	docker_only     = true
+	enabled_metrics = ["cpu", "memory", "oom_event"]
+
+	// cAdvisor turns every Docker label into a label on every series, about
+	// thirty per container. The two Compose labels are the ones the relabel
+	// below reads.
+	store_container_labels       = false
+	allowlisted_container_labels = ["com.docker.compose.project", "com.docker.compose.service"]
+}
+
+prometheus.scrape "containers" {
+	targets         = prometheus.exporter.cadvisor.containers.targets
+	forward_to      = [prometheus.relabel.containers.receiver]
+	scrape_interval = "60s"
+}
+
+prometheus.relabel "containers" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// The memory group alone is about twenty-five series per container. These
+	// are the ones the alerts and dashboards read, plus OOM kills. `up` is kept
+	// for the scrape-health alert.
+	//
+	// The three container_cpu_cfs_* counters show whether the kernel throttled
+	// a container for reaching its CPU limit: the share of 100ms enforcement
+	// periods in which it was throttled, and for how long. A container running
+	// just below its limit by the usage counter can still be throttled in
+	// bursts. cAdvisor reports them only for a container with a CPU limit.
+	//
+	// container_start_time_seconds is left out: this cAdvisor reports Docker's
+	// creation time there, which a restart in place does not change. A restart
+	// shows as a reset of container_cpu_usage_seconds_total instead.
+	rule {
+		source_labels = ["__name__"]
+		regex         = "up|container_(cpu_usage_seconds_total|cpu_cfs_periods_total|cpu_cfs_throttled_periods_total|cpu_cfs_throttled_seconds_total|memory_working_set_bytes|spec_memory_limit_bytes|spec_cpu_quota|spec_cpu_period|oom_events_total)"
+		action        = "keep"
+	}
+
+	// cAdvisor also reports the root cgroup, which has no Compose labels. The
+	// host exporter already covers the whole machine, so only Compose
+	// containers go on. Scoped to container_ so `up` survives.
+	rule {
+		source_labels = ["__name__", "container_label_com_docker_compose_service"]
+		separator     = ";"
+		regex         = "container_.+;"
+		action        = "drop"
+	}
+
+	// The same service_name as the container's logs, so one query joins a
+	// container's logs and its metrics.
+	rule {
+		source_labels = ["container_label_com_docker_compose_service"]
+		regex         = "(.+)"
+		replacement   = sys.env("SERVICE_NAME_PREFIX") + "-$1"
+		target_label  = "service_name"
+	}
+
+	// Every Piri shares ...-piri, as its logs and OTLP metrics do, and the
+	// instance rule at the end tells them apart. infra-central's container
+	// alerts have to group by instance as well as service_name, or one Piri
+	// down while another runs on this node stays quiet.
+	rule {
+		source_labels = ["container_label_com_docker_compose_service"]
+		regex         = "(piri)-[0-9]+"
+		replacement   = sys.env("SERVICE_NAME_PREFIX") + "-$1"
+		target_label  = "service_name"
+	}
+
+	// The exporter's own job is integrations/cadvisor; infra-central's alerts
+	// select job="cadvisor", the name staging's cAdvisor arrives under.
+	rule {
+		replacement  = "cadvisor"
+		target_label = "job"
+	}
+
+	// Same reason as the host relabel above: name the node, not the scrape.
+	rule {
+		replacement  = sys.env("FILONE_NODE")
+		target_label = "instance"
+	}
+
+	// Except each Piri, which takes <node>/piri-<n>, the instance its logs and
+	// OTLP metrics carry. After the rule above, which would overwrite it.
+	rule {
+		source_labels = ["container_label_com_docker_compose_service"]
+		regex         = "(piri-[0-9]+)"
+		replacement   = sys.env("FILONE_NODE") + "/$1"
+		target_label  = "instance"
+	}
+
+	// And each import service replica, which takes <node>/import-service-<n>
+	// from its container name, as its logs do, so the container alerts tell
+	// one replica down from the others running.
+	rule {
+		source_labels = ["name"]
+		regex         = "filone-apps-(import-service-[0-9]+)"
+		replacement   = sys.env("FILONE_NODE") + "/$1"
+		target_label  = "instance"
+	}
+}
+
+// Caddy's own metrics: request counts, durations and sizes per site, handler,
+// method and status code. Every public response the node gives passes through
+// Caddy, so this is the one scrape that sees all of them.
+// Caddy serves them on an unpublished HTTP listener that only this network
+// reaches; the Caddyfile says why it is not the admin API.
+//
+// Found through Docker rather than named, because only the machine that runs
+// the apps runs Caddy, and a fixed target would report Caddy down on the other.
+// One target per Caddy container: Docker lists one per published port.
+discovery.relabel "caddy" {
+	targets = discovery.docker.containers.targets
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_project", "__meta_docker_container_label_com_docker_compose_service", "__meta_docker_port_private"]
+		separator     = ";"
+		regex         = "filone-platform;caddy;80"
+		action        = "keep"
+	}
+
+	rule {
+		replacement  = "caddy:2020"
+		target_label = "__address__"
+	}
+}
+
+prometheus.scrape "caddy" {
+	targets         = discovery.relabel.caddy.output
+	job_name        = "caddy"
+	forward_to      = [prometheus.relabel.caddy.receiver]
+	scrape_interval = "60s"
+}
+
+prometheus.relabel "caddy" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// Caddy counts this scrape's own requests like any other. They would sit
+	// in every denominator, so the series recorded under the metrics server
+	// are dropped here. `up` carries no server label and passes through.
+	rule {
+		source_labels = ["server"]
+		regex         = "metrics"
+		action        = "drop"
+	}
+
+	rule {
+		replacement  = sys.env("SERVICE_NAME_PREFIX") + "-caddy"
+		target_label = "service_name"
+	}
+
+	// Same reason as the host relabel above: the scrape's instance label would
+	// be `caddy:2020`, and the node name is the value every other series uses.
+	rule {
+		replacement  = sys.env("FILONE_NODE")
+		target_label = "instance"
+	}
+}
+
+// Piri's and Ingot's metrics and traces, pushed over OTLP/HTTP to this receiver
+// on the filone network. compose.yml publishes no port for it, so nothing
+// outside that network reaches it. Piri pushes metrics every 30 seconds and
+// Ingot every minute; Piri's base config and Ingot's compose environment say
+// where.
+otelcol.receiver.otlp "apps" {
+	http {
+		endpoint = "0.0.0.0:4318"
+	}
+
+	output {
+		metrics = [otelcol.processor.batch.apps.input]
+		traces  = [otelcol.processor.transform.traces.input]
+	}
+}
+
+// Metrics get their labels from the Prometheus relabel below. Traces stay
+// OTLP all the way to Grafana Cloud, so they carry the node's identity as
+// resource attributes instead, under the same names as the labels.
+otelcol.processor.transform "traces" {
+	error_mode = "ignore"
+
+	trace_statements {
+		context    = "resource"
+		statements = [
+			string.format("set(resource.attributes[\"node\"], %q)", sys.env("FILONE_NODE")),
+			string.format("set(resource.attributes[\"region\"], %q)", sys.env("REGION_LABEL")),
+			string.format("set(resource.attributes[\"appliance\"], %q)", sys.env("APPLIANCE_LABEL")),
+		]
+	}
+
+	output {
+		traces = [otelcol.processor.batch.apps.input]
+	}
+}
+
+otelcol.processor.batch "apps" {
+	output {
+		metrics = [otelcol.exporter.prometheus.apps.input]
+		traces  = [otelcol.exporter.otlp.grafana_cloud.input]
+	}
+}
+
+// The stack's Tempo, which takes OTLP over gRPC, with TLS, at the host and port
+// in GRAFANA_TRACES_URL. OTLP over HTTP to the same host gets a 404, which the
+// exporter reports as Unimplemented and drops without retrying.
+otelcol.exporter.otlp "grafana_cloud" {
+	client {
+		endpoint = sys.env("GRAFANA_TRACES_URL")
+		auth     = otelcol.auth.basic.grafana_cloud.handler
+	}
+}
+
+otelcol.auth.basic "grafana_cloud" {
+	username = sys.env("GRAFANA_TRACES_USER")
+	password = sys.env("GRAFANA_PUSH_TOKEN")
+}
+
+// The OTLP-to-Prometheus conversion maps service.name to job and
+// service.instance.id to instance, and puts every other resource attribute on a
+// separate target_info series rather than on each series.
+otelcol.exporter.prometheus "apps" {
+	forward_to = [prometheus.relabel.apps.receiver]
+}
+
+prometheus.relabel "apps" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// Each sender's service_name comes from its job, which is namespace/name
+	// (forge/piri) when it sets service.namespace. Only the name is kept, to
+	// match the service_name its logs carry.
+	rule {
+		source_labels = ["job"]
+		regex         = "(?:[^/]+/)?(.+)"
+		replacement   = sys.env("SERVICE_NAME_PREFIX") + "-$1"
+		target_label  = "service_name"
+	}
+
+	// Every sender is named by the node, as every other series from this node
+	// is, except the replicated ones. A node runs several Piris, each with
+	// service.instance.id <node>/piri-<n>, and the import service can run as
+	// several replicas, each with <node>/import-service/<host name>. Each
+	// replica sends its own cumulative counters, so its instance is kept: set
+	// aside before the overwrite and put back after it. The import service as
+	// one process sets no service.instance.id and is named by the node.
+	rule {
+		source_labels = ["job", "instance"]
+		separator     = ";"
+		regex         = "forge/(?:piri|import-service);(.+)"
+		replacement   = "$1"
+		target_label  = "__tmp_replica_instance"
+	}
+
+	rule {
+		replacement  = sys.env("FILONE_NODE")
+		target_label = "instance"
+	}
+
+	rule {
+		source_labels = ["__tmp_replica_instance"]
+		regex         = "(.+)"
+		target_label  = "instance"
+	}
+
+	rule {
+		action = "labeldrop"
+		regex  = "__tmp_replica_instance"
+	}
+}

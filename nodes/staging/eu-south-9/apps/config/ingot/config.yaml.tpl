@@ -1,0 +1,72 @@
+# Ingot's config for the staging/eu-south-9 node. A secret: it embeds the
+# Postgres DSN and the region-key token, so it is rendered into the root-only
+# tmpfs.
+#
+# Caddy terminates TLS and forwards here over the filone network. Path-style
+# only: there is no wildcard certificate for bucket hostnames.
+addr: "0.0.0.0:9000"
+region: ${REGION_LABEL}
+data_dir: /data
+# Byte budget for the cache under data_dir, the ingot/blobs dataset; node.env
+# says how it is sized.
+local_blob_max_bytes: ${INGOT_LOCAL_BLOB_MAX_BYTES}
+log_level: info
+# Idle connections Ingot keeps to the Piri for its blob PUTs and retrieval
+# GETs (HTTP/1.1, one connection per transfer in flight), so a transfer reuses
+# a connection instead of opening a new TCP connection and TLS session.
+# staging/eu-central-3's size. No stripe_k or stripe_m: with one Piri the
+# region has no failure domains to code across, so bodies are stored whole.
+blob_max_idle_conns_per_host: 64
+# Browser origins the S3 listener answers CORS for: staging/eu-central-3's.
+cors_allowed_origins:
+  - "https://staging.fil.one"
+  - "https://staging.filone.ai"
+  - "https://*.dev.fil.one"
+  # Fil One's console on a local stack (Vite on floci, a local AWS emulator),
+  # which Fil One's E2E jobs drive.
+  - "https://localhost:5173"
+identity:
+  key_file: /keys/ingot.pem
+  service_id: ${INGOT_DID}
+# Postgres allows 100 connections, 3 of them reserved for superusers, and
+# piri-0 takes up to 16 (its DSN, compose.yml). 60 leaves about 21 for admin
+# sessions. Ingot's migrations run on its own pool, and a deploy stops the old
+# Ingot before starting the new one. Unset, pgx sizes the pool from the host's
+# CPUs, and Ingot took every free connection until PutObject failed with "too
+# many clients".
+postgres_dsn: "postgres://ingot:${INGOT_POSTGRES_PASSWORD}@postgres:5432/ingot?sslmode=disable&pool_max_conns=60"
+# Two workers shipped 1.5 catalog segments/s while 150 buckets sealed ~16/s on
+# staging, and a bucket's commits queue behind its pending ship (sc-104).
+task_workers:
+  bucket: 32
+# At the 5 s default, staging's 150 buckets sealed ~23 catalog segments/s and
+# Ingot shipped ~12 even with 32 workers, so the backlog grew (sc-104).
+seal_age: 60s
+upload_service_url: "${SPRUE_URL}"
+upload_service_did: "${SPRUE_DID}"
+upload_receipts_url: "${SPRUE_URL}/receipt"
+auth_service_url: "${HILT_URL}"
+auth_service_did: "${HILT_DID}"
+auth_service_proofs: "/proofs/hilt-ingot-proof.txt"
+
+# Swarf's revocation firehose. Hilt publishes a UCAN revocation for every key a
+# bucket policy change or key deletion affects; Ingot drops those keys from its
+# per-key authorization caches. Without it, a cached key keeps its old
+# permissions until the cache entry expires.
+revocation_service_url: "${SWARF_URL}"
+revocation_service_did: "${SWARF_DID}"
+regionkey:
+  provider: openbao
+  openbao:
+    address: "unix:///run/openbao/api.sock"
+    token: "${INGOT_REGIONKEY_TOKEN}"
+    mount: transit
+    key: "${FILONE_REGIONKEY_NAME}"
+tenantkey:
+  plc_directory_url: "${PLC_DIRECTORY_URL}"
+# Lets a tenant whose data arrives already encrypted set a bucket's default
+# encryption to "none", so Ingot stores its objects as received, with no
+# envelope. Ingot consults it only when PutBucketEncryption asks for "none";
+# a bucket keeps the setting it was given.
+encryption:
+  allow_none: true

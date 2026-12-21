@@ -1,0 +1,13 @@
+[Unit]
+Description=Load the ZFS encryption key for the data pool
+DefaultDependencies=no
+After=zfs-import.target
+Before=zfs-mount.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'zfs get -H -o value keystatus data | grep -qx available || zfs load-key data'
+
+[Install]
+WantedBy=zfs-mount.service

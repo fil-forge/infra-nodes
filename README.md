@@ -8,9 +8,10 @@ runs Grafana Alloy in the platform project; staging uses the host-owned Alloy se
 services live in [infra-central](https://github.com/fil-forge/infra-central); a node talks to them
 over public HTTPS and unseals its OpenBao against theirs.
 
-Two nodes: `staging/eu-central-3`, a bare-metal Servers.com appliance paired with infra-central's
-staging stage; and `prod/us-east-2`, a bare-metal appliance on the IST-1 host paired with the prod
-stage.
+Three nodes: `staging/eu-central-3`, a bare-metal Servers.com appliance paired with infra-central's
+staging stage; `staging/eu-south-9`, two bare-metal servers in Madrid paired with the same stage, for
+failover drills ([decision](docs/decisions/2026-12-staging-eu-south-9.md)); and `prod/us-east-2`, a
+bare-metal appliance on the IST-1 host paired with the prod stage.
 
 ## Contents
 
@@ -71,6 +72,7 @@ terraform/
     bootstrap/nonprod/  applied by hand, once per account
     staging/
       eu-central-3/     DNS records for the bare-metal staging appliance
+      eu-south-9/       DNS records for the Madrid drill node
 nodes/
   staging/
     eu-central-3/
@@ -80,6 +82,8 @@ nodes/
       machines/
         a/, b/          each machine's paths, OpenBao address and certificate, and
                         image pins of its own during a rolling upgrade
+    eu-south-9/         the same, for the Madrid drill node, with Caddy and Alloy in
+                        its platform project
   prod/
     us-east-2/          the same three, for the prod appliance, with Caddy and
                         Alloy in its platform project

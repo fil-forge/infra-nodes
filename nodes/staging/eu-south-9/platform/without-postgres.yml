@@ -1,0 +1,16 @@
+# Added by scripts/host/lib.sh on a machine whose /etc/fil-one/node.conf sets
+# FILONE_POSTGRES=false: the standby, which runs OpenBao and Alloy only. A
+# profile that nothing enables takes Postgres, postgres-init and Caddy out of
+# the project there, and compose.yml keeps their definitions exactly as the
+# active machine hashes them. Caddy goes with Postgres because it fronts the
+# apps, which a machine without Postgres does not run.
+#
+# Temporary. Delete it with the switch, once a machine's role in the node is
+# decided at run time.
+services:
+  postgres:
+    profiles: [never]
+  postgres-init:
+    profiles: [never]
+  caddy:
+    profiles: [never]

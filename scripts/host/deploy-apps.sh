@@ -51,6 +51,8 @@ require_apps_inputs
 # here. Every committed node carries real values, which pass.
 require_configured PDP_VERIFIER_ADDRESS 0x0000000000000000000000000000000000000000
 require_configured FWSS_VIEW_ADDRESS 0x0000000000000000000000000000000000000000
+require_configured PAYER_ADDRESS PLACEHOLDER
+require_configured PAYEE_ADDRESS PLACEHOLDER
 require_configured LOTUS_RPC_URL PLACEHOLDER
 require_configured OPERATOR_EMAIL PLACEHOLDER
 

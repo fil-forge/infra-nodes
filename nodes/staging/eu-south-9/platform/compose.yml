@@ -1,0 +1,321 @@
+# Platform services for the staging/eu-south-9 node: OpenBao, Postgres, Caddy
+# and Alloy, modelled on prod/us-east-2's, with OpenBao on the peer link
+# staging/eu-central-3's machines share.
+#
+# Every bind below from /mnt sits on a ZFS dataset
+# scripts/host/bootstrap-staging-eu-south-9.sh creates under /mnt/data/fil-one,
+# on both machines alike.
+#
+# Machine b runs OpenBao and Alloy only: its node.conf sets
+# FILONE_POSTGRES=false, and lib.sh then adds without-postgres.yml, which takes
+# Postgres and Caddy out.
+#
+# Run through scripts/host/deploy-platform.sh, which supplies the env files and
+# renders the secrets these definitions point at.
+#
+# Caddy publishes 80 and 443, and OpenBao its peer listener on the machine's
+# own address. Postgres is reachable on the filone network and nowhere else.
+name: filone-platform
+
+services:
+  openbao:
+    image: ${OPENBAO_IMAGE}
+    container_name: filone-openbao
+    # Root so the entrypoint can chown the raft directory before it drops to
+    # the `openbao` user; see staging/eu-central-3's compose.yml.
+    user: "0:0"
+    command: ["server", "-config=/etc/openbao/bao.hcl"]
+    # The node id and addresses on the peer link come from the machine's
+    # machine.env; scripts/host/lib/openbao.sh describes the link.
+    environment:
+      - VAULT_TRANSIT_SEAL_TOKEN=${SEAL_TOKEN}
+      - BAO_RAFT_NODE_ID=${OPENBAO_NODE_ID:?set OPENBAO_NODE_ID in machines/<letter>/machine.env}
+      - BAO_API_ADDR=https://${OPENBAO_ADDRESS:?set OPENBAO_ADDRESS in machines/<letter>/machine.env}:8210
+      - BAO_CLUSTER_ADDR=https://${OPENBAO_ADDRESS}:8201
+    # Only on the machine's own address; openbao-firewall.sh drops both ports
+    # to every address but the peers'.
+    ports:
+      - ${OPENBAO_ADDRESS}:8210:8210
+      - ${OPENBAO_ADDRESS}:8201:8201
+    volumes:
+      - ./config/openbao/bao.hcl:/etc/openbao/bao.hcl:ro
+      # The key, certificate and peers' pins from openbao-peer-cert.sh.
+      - type: bind
+        source: /mnt/data/fil-one/control/openbao-tls
+        target: /etc/openbao/tls
+        read_only: true
+        bind:
+          create_host_path: false
+      # create_host_path: false so a start fails when the dataset's directory
+      # is missing, including Docker's own restart at boot, instead of running
+      # on an empty directory somewhere else.
+      - type: bind
+        source: /mnt/data/fil-one/control/openbao
+        target: /openbao/file
+        bind:
+          create_host_path: false
+      - /run/fil-one/bao:/openbao/logs
+    healthcheck:
+      test: ["CMD-SHELL", "BAO_ADDR=http://127.0.0.1:8200 bao status >/dev/null"]
+      start_interval: 2s
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # Limits give the capacity alerts a denominator. Staging's sizes (FIL-1214).
+    mem_limit: 512m
+    cpus: 1
+    restart: unless-stopped
+
+  # One Postgres for both applications, with a role and a database each.
+  #
+  # PostgreSQL 18 keeps its cluster in /var/lib/postgresql/18/docker, one level
+  # per major version below the directory bound here, so a later major version
+  # can be initialised beside this one. initdb turns data checksums on by
+  # default from 18.
+  postgres:
+    image: ${POSTGRES_IMAGE}
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
+      # Read only when the data directory is empty. PostgreSQL's builtin
+      # C.UTF-8 sorts by code point and does not depend on the image's C
+      # library.
+      POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8 --encoding=UTF8
+    # The WAL archive. versions.env sets the mode and the timeout, off and 0
+    # until it is turned on; scripts/host/lib/walg.sh has the rest. With
+    # archiving on, every WAL segment goes to the backup bucket through WAL-G,
+    # and a segment is cut at least every 60 seconds while anything writes,
+    # which bounds what a restore from the archive can lose. A segment that
+    # fails to upload stays in pg_wal and is retried; the archive metrics and
+    # their alerts watch for it. filone-postgres-backup.timer takes the base
+    # backups, in a container of its own.
+    #
+    # filone-wal-push runs the WAL-G version and the config rendered for this
+    # cluster, both read from /etc/wal-g for each segment, so a new WAL-G pin
+    # or a new key needs no restart (config/postgres/wal-push.sh).
+    command:
+      - postgres
+      # A quarter of mem_limit, as on staging (#379). The 128 MB default is far
+      # below the catalogue's working set (sc-104). On this node the ZFS ARC
+      # caches the same pages as well, so a read that misses shared_buffers
+      # usually comes from RAM rather than the pool.
+      - -c
+      - shared_buffers=8GB
+      - -c
+      - archive_mode=${POSTGRES_ARCHIVE_MODE:?versions.env sets POSTGRES_ARCHIVE_MODE}
+      - -c
+      - archive_command=/usr/local/bin/filone-wal-push %p
+      - -c
+      - archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:?versions.env sets POSTGRES_ARCHIVE_TIMEOUT}
+    volumes:
+      - type: bind
+        source: /mnt/data/fil-one/control/postgres
+        target: /var/lib/postgresql
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config/postgres/wal-push.sh
+        target: /usr/local/bin/filone-wal-push
+        read_only: true
+      # install-tools.sh installs each pinned WAL-G under a directory of its
+      # version here. The directory rather than the binary, and one Docker may
+      # create, so that Postgres starts before WAL-G is installed: the archive
+      # then fails, and alerts, instead of the platform.
+      - type: bind
+        source: /usr/local/lib/fil-one/wal-g
+        target: /opt/wal-g
+        read_only: true
+      # WAL-G's config, the version to run and the off switch, which every
+      # reconcile pass renders on tmpfs. The directory rather than a file, and
+      # one Docker may create: tmpfs is empty after a reboot, and Postgres has
+      # to start before a pass renders the files again.
+      - type: bind
+        source: /run/fil-one/walg
+        target: /etc/wal-g
+        read_only: true
+    healthcheck:
+      # -h 127.0.0.1 forces a TCP check; see the staging node's compose.yml.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U admin -d admin"]
+      start_interval: 1s
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    # Parallel queries allocate in /dev/shm. Docker's 64 MB default failed the
+    # Piris' proving query on staging (#377, sc-104).
+    shm_size: 2gb
+    # Twice shared_buffers. The ARC holds the pool's pages outside this
+    # limit, so it covers shared_buffers, /dev/shm and the backends: 8 + 2 GiB
+    # and 100 backends at the 4 MB work_mem default. Staging's 32g also holds
+    # page cache from its ext4 disk (#377). It counts against the ARC cap,
+    # which bootstrap-staging-eu-south-9.sh sizes from the host's 123 GiB.
+    mem_limit: 16g
+    # A fast shutdown writes a checkpoint of up to 8 GB of shared_buffers.
+    # Past Docker's 10 s default Postgres is killed and runs crash recovery at
+    # its next start.
+    stop_grace_period: 120s
+    # Staging's 8, a quarter of the host's 32 cores.
+    cpus: 8
+    restart: unless-stopped
+    networks: [filone]
+
+  # Idempotent role and database creation; see staging/eu-central-3's
+  # compose.yml.
+  postgres-init:
+    image: ${POSTGRES_IMAGE}
+    depends_on: { postgres: { condition: service_healthy } }
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        export PGPASSWORD="$$POSTGRES_ADMIN_PASSWORD"
+        ensure_role() { printf '%s\n' "SELECT 'CREATE ROLE \"$$1\"' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$$1')" '\gexec' "ALTER ROLE \"$$1\" WITH LOGIN PASSWORD '$$2';" | psql -h postgres -U admin -d admin -v ON_ERROR_STOP=1 --quiet; }
+        ensure_database() { printf '%s\n' "SELECT 'CREATE DATABASE \"$$1\" OWNER \"$$2\"' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$$1')" '\gexec' | psql -h postgres -U admin -d admin -v ON_ERROR_STOP=1 --quiet; }
+        # One role for every Piri and one database each, named after its
+        # compose service with _ for -. This node runs piri-0 alone.
+        ensure_role piri "$$PIRI_POSTGRES_PASSWORD"
+        ensure_database piri_0 piri
+        ensure_role ingot "$$INGOT_POSTGRES_PASSWORD"
+        ensure_database ingot ingot
+    environment:
+      POSTGRES_ADMIN_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
+      PIRI_POSTGRES_PASSWORD: ${PIRI_POSTGRES_PASSWORD}
+      INGOT_POSTGRES_PASSWORD: ${INGOT_POSTGRES_PASSWORD}
+    restart: "no"
+    networks: [filone]
+
+  # Terminates TLS for the node's public hostnames and obtains and renews their
+  # certificates over ACME. Publishes 80 and 443 on every host address. The
+  # host has one public address, so that is the one it serves. If the host
+  # gains a second, bind both ports to the public address alone, as
+  # "<address>:80:80" and "<address>:443:443". DNS points the node's names at
+  # machine a; a failover that moves Caddy moves the records too.
+  caddy:
+    image: ${CADDY_IMAGE}
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - PIRI_HOSTNAME_SUFFIX=${PIRI_HOSTNAME_SUFFIX}
+      - INGOT_HOSTNAME=${INGOT_HOSTNAME}
+    volumes:
+      - ./config/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Issued certificates and ACME account keys, kept on the control/caddy
+      # dataset so a recreated container serves the same certificates.
+      - type: bind
+        source: /mnt/data/fil-one/control/caddy/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/data/fil-one/control/caddy/config
+        target: /config
+        bind:
+          create_host_path: false
+      # The node's status document, served at
+      # /.well-known/filone-node-status.json; the Caddyfile exposes that one
+      # file.
+      - type: bind
+        source: /mnt/data/fil-one/control/state
+        target: /srv/filone/.well-known
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:2019/config/"]
+      start_interval: 2s
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    # Ingot uploads blobs to Piri by its public URL. The aliases have the
+    # node's containers resolve those names to Caddy on this network, so the
+    # hop stays on the machine, whichever machine the records point at.
+    networks:
+      filone:
+        aliases:
+          - piri-0.${PIRI_HOSTNAME_SUFFIX}
+          - ${INGOT_HOSTNAME}
+
+  # Ships journald, container logs, host metrics, per-container metrics and the
+  # apps' OTLP metrics and traces to Grafana Cloud, with push-only credentials.
+  alloy:
+    image: ${ALLOY_IMAGE}
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    environment:
+      - GRAFANA_LOGS_URL=${GRAFANA_LOGS_URL}
+      - GRAFANA_LOGS_USER=${GRAFANA_LOGS_USER}
+      - GRAFANA_METRICS_URL=${GRAFANA_METRICS_URL}
+      - GRAFANA_METRICS_USER=${GRAFANA_METRICS_USER}
+      - GRAFANA_TRACES_URL=${GRAFANA_TRACES_URL}
+      - GRAFANA_TRACES_USER=${GRAFANA_TRACES_USER}
+      - GRAFANA_PUSH_TOKEN=${GRAFANA_PUSH_TOKEN}
+      - FILONE_NODE=${FILONE_NODE}
+      - REGION_LABEL=${REGION_LABEL}
+      - SERVICE_NAME_PREFIX=appliance-${STAGE}-${REGION_LABEL}
+      - APPLIANCE_LABEL=${STAGE}-${REGION_LABEL}
+      # From node.conf, which filone_init exports it from. Required: Alloy
+      # would otherwise ship everything without a filone_machine label.
+      - FILONE_MACHINE=${FILONE_MACHINE:?set FILONE_MACHINE in /etc/fil-one/node.conf}
+    volumes:
+      # The directory, not the file: the checkout replaces config.alloy on every
+      # change, and a single-file mount would keep showing Alloy the old one,
+      # so the in-place reload in deploy-platform.sh would load stale config.
+      - ./config/alloy:/etc/alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      # Where deploy scripts stamp deploy_last_success_timestamp.
+      - type: bind
+        source: /mnt/data/fil-one/control/state/metrics
+        target: /metrics
+        read_only: true
+        bind:
+          create_host_path: false
+      # Alloy's write-ahead log, on the control/alloy dataset.
+      - type: bind
+        source: /mnt/data/fil-one/control/alloy
+        target: /var/lib/alloy/data
+        bind:
+          create_host_path: false
+      # The host's filesystems, processes and devices, for the node exporter.
+      # rslave so the datasets mounted on the host show up here.
+      - /:/host/root:ro,rslave
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      # cAdvisor finds a container's writable layer before it reports the
+      # container at all: under /var/lib/docker with the overlay2 driver, and
+      # through containerd with Docker's containerd image store. Both are
+      # mounted because nothing in this repo pins which of the two the host
+      # uses. Without the right one, cAdvisor reports only the root cgroup and
+      # no container_* series carries a service_name.
+      - /var/lib/docker:/var/lib/docker:ro
+      # The directory, so the socket is looked up by name on every dial. A
+      # mount of the socket file pins the file that existed when Alloy
+      # started; containerd makes a new one when it restarts, and every
+      # container created after that goes unreported until Alloy restarts.
+      - /run/containerd:/run/containerd:ro
+    # The host's cgroup namespace, so /sys/fs/cgroup holds every container's
+    # cgroup. In Docker's default private namespace it holds Alloy's alone.
+    cgroup: host
+    # cAdvisor counts OOM kills from the kernel log. Ubuntu sets
+    # kernel.dmesg_restrict, so reading it takes CAP_SYSLOG as well as the
+    # device. Without both, container_oom_events_total stays at 0.
+    devices:
+      - /dev/kmsg:/dev/kmsg:r
+    cap_add:
+      - SYSLOG
+    restart: unless-stopped
+    networks: [filone]
+
+# Created by bootstrap, declared external by both projects, owned by neither.
+networks:
+  filone:
+    external: true
