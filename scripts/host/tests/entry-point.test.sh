@@ -94,6 +94,8 @@ if [[ " $* " == *" --resolve "* ]]; then
     { echo "curl: (60) SSL certificate problem: unable to get local issuer certificate" >&2; exit 60; }
   exit 0
 fi
+# The run is terminated while it waits for the status document.
+[ ! -e "$STUB_STATE/interrupt" ] || { kill -TERM "$PPID"; exit 7; }
 [ ! -e "$STUB_STATE/entry-down" ] ||
   { echo "curl: (7) Failed to connect to $host port 443" >&2; exit 7; }
 if [ -e "$STUB_STATE/answers-as" ]; then
@@ -245,6 +247,16 @@ run_entry_point b
 check "fails" failed
 check "says so" said "could not read the status document"
 check "removes the flag file again" test ! -e "$FLAG"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "to b, when the run is terminated before the switch is confirmed"
+touch "$STUB_STATE/interrupt"
+run_entry_point b
+check "fails" failed
+check "removes the flag file again" test ! -e "$FLAG"
+check "reports a as the target" \
+  test "$(gauge)" = 'filone_entry_point_target{target="a"} 1 filone_entry_point_target{target="b"} 0'
 show_output_on_failure "$before"
 
 before=$failures

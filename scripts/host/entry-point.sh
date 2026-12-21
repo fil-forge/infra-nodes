@@ -18,7 +18,8 @@
 # After a change, and for status, it reads the node's status document through
 # the entry point and compares the machine that wrote it with the target. A
 # Caddy that cannot read the flag file serves machine a without a word, and
-# this is what says so. A switch to b that machine b does not answer is undone.
+# this is what says so. A switch to b that machine b does not answer is undone,
+# and so is one cut short before that check, by Ctrl-C or a dropped session.
 # A run that found b the target already leaves the flag file as it is.
 #
 # Every run writes the target to Alloy's textfile collector, as
@@ -123,6 +124,15 @@ check_certificates() {
        Caddy says why a certificate was not issued."
 }
 
+# Runs on exit while a switch to b is unconfirmed.
+switching=false
+undo_switch() {
+  [ "$switching" = true ] || return 0
+  switching=false
+  rm -f "$FLAG"
+  report_target
+}
+
 case "$command" in
   status)
     report_target
@@ -137,16 +147,21 @@ case "$command" in
     check_certificates
     was="$(target)"
     install -d -m 0755 "$FLAG_DIR"
+    if [ "$was" = a ]; then
+      switching=true
+      trap undo_switch EXIT
+      trap 'exit 1' INT TERM HUP
+    fi
     install -m 0644 /dev/null "$FLAG"
     if ! confirm_target; then
       if [ "$was" = b ]; then
         report_target
         die "machine b was the target before this run: left the flag file in place"
       fi
-      rm -f "$FLAG"
-      report_target
+      undo_switch
       die "undid the switch: the entry point routes clients to machine a again"
     fi
+    switching=false
     report_target
     ;;
 esac
