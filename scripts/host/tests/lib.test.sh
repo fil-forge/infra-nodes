@@ -637,11 +637,14 @@ check "names the node, the stage and the machine" \
   = '{"node":"test/zone-1","stage":"test","machine":"b","projects":{},"images":{"ingot":null}}'
 
 # create_volume_dirs on the control volume, reading the given bind source, in
-# which @CONTROL@ stands for the case's control directory.
+# which @CONTROL@ stands for the case's control directory and @PROJECT@ for the
+# project directory Compose puts in front of a source it takes for relative.
 volume_case() { # volume_case <description> <source>
   new_case "create_volume_dirs, $1"
   echo "$CONTROL" >>"$STUB_STATE/mounts"
-  jq -n --arg source "${2//@CONTROL@/$CONTROL}" \
+  local source="${2//@CONTROL@/$CONTROL}"
+  source="${source//@PROJECT@/$PWD/nodes/test/platform}"
+  jq -n --arg source "$source" \
     '{services: {openbao: {volumes: [{type: "bind", source: $source, target: "/openbao/file"}]}}}' \
     >"$STUB_STATE/compose.json"
   status=0
@@ -654,6 +657,10 @@ volume_case() { # volume_case <description> <source>
 # shellcheck disable=SC2016 # literal text for the case, expanded by it
 volume_case "a source under \${FILONE_CONTROL_DIR}" '${FILONE_CONTROL_DIR}/alloy'
 check "creates it at the path the variable names" test -d "$CONTROL/alloy"
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+volume_case "a source under \${FILONE_CONTROL_DIR} behind the project directory" \
+  '@PROJECT@/${FILONE_CONTROL_DIR}/caddy/config'
+check "creates it at the path the variable names" test -d "$CONTROL/caddy/config"
 # shellcheck disable=SC2016 # literal text for the case, expanded by it
 volume_case "a source under \$FILONE_CONTROL_DIR" '$FILONE_CONTROL_DIR/bao-new'
 check "creates it" test -d "$CONTROL/bao-new"
