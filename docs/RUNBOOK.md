@@ -1230,7 +1230,7 @@ every five minutes:
 systemctl enable --now filone-pool-health.timer
 ```
 
-On every machine that runs Caddy, `prod/us-east-2` and staging's machine A today, enable the
+On every machine that runs Caddy, `prod/us-east-2` and staging's machines a and b today, enable the
 certificate report as well. It reads the certificate Caddy serves for each of its sites and writes
 when it expires for Alloy, every fifteen minutes, so that a certificate Caddy cannot renew is
 noticed weeks before it expires. A machine whose checkout has no Caddy configuration for it writes

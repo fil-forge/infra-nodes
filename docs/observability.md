@@ -446,6 +446,12 @@ is `caddy_site_tls_probe_success 0` and no dates, and the run still succeeds. Al
 
 On staging, the file lists only the sites in `host-caddy.caddy`, so it leaves out Guppy's and
 Curio's, which the same host Caddy serves and which are not FilOne's to page about.
+Staging's machine `b` runs Caddy in the platform project, so it reads the node's `Caddyfile`, the
+same seven sites as machine `a`'s. Its Caddy gets certificates only through the HTTP-01 challenges
+`a` forwards to it. Until the first is issued, the report says `caddy_site_tls_probe_success 0` for
+each site, with no dates, and "Caddy does not serve a certificate for a site" fires after its 30
+minutes. The probe to `127.0.0.1:443` is not affected by the peer firewall, which drops only
+forwarded connections from addresses that are not peers.
 
 Caddy starts renewing a certificate when a third of its lifetime is left, which is about 30 days
 for a 90-day certificate. CertMagic, the library Caddy uses, sets that as
