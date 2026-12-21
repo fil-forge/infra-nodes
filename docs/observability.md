@@ -444,7 +444,7 @@ machine, `platform/config/caddy/Caddyfile`, or `host-caddy.caddy` where `node.co
 is `caddy_site_tls_probe_success 0` and no dates, and the run still succeeds. Alloy adds the
 `filone_machine` label.
 
-On staging, the file lists only the sites in `host-caddy.caddy`, so it leaves out Guppy's and
+On staging's machine `a`, the file lists only the sites in `host-caddy.caddy`, so it leaves out Guppy's and
 Curio's, which the same host Caddy serves and which are not FilOne's to page about.
 
 Staging's machine `b` runs Caddy in the platform project, so it reads the node's `Caddyfile`, the
