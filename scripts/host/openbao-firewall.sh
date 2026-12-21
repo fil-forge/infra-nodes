@@ -18,7 +18,7 @@
 # (openbao_peers in lib.sh), which are public; a node whose other machines are
 # not on the link yet drops every connection.
 #
-# A machine whose machine.env sets CADDY_ADMITS_PEERS_ONLY=true has the same
+# A machine whose machine.env sets FIREWALL_ADMITS_PEERS_ONLY=true has the same
 # rule cover its compose Caddy's ports, 80 and 443: staging's machine b, which
 # clients reach only through machine a's host Caddy. Without the setting those
 # ports stay open, as they must be on a machine clients connect to.
@@ -78,14 +78,14 @@ load_peers() {
   # Ascending, as nft lists a set.
   PORTS="$FILONE_OPENBAO_CLUSTER_PORT, $FILONE_OPENBAO_API_PORT"
   GUARDED="OpenBao's peer ports"
-  CADDY_ADMITS_PEERS_ONLY="$(machine_setting "$node_dir" "$FILONE_MACHINE" CADDY_ADMITS_PEERS_ONLY)"
-  case "${CADDY_ADMITS_PEERS_ONLY:=false}" in
+  FIREWALL_ADMITS_PEERS_ONLY="$(machine_setting "$node_dir" "$FILONE_MACHINE" FIREWALL_ADMITS_PEERS_ONLY)"
+  case "${FIREWALL_ADMITS_PEERS_ONLY:=false}" in
     true)
       PORTS="80, 443, $PORTS"
       GUARDED="$GUARDED and Caddy's ports 80 and 443"
       ;;
     false) ;;
-    *) die "CADDY_ADMITS_PEERS_ONLY in machines/$FILONE_MACHINE/machine.env is '$CADDY_ADMITS_PEERS_ONLY'; it must be true or false" ;;
+    *) die "FIREWALL_ADMITS_PEERS_ONLY in machines/$FILONE_MACHINE/machine.env is '$FIREWALL_ADMITS_PEERS_ONLY'; it must be true or false" ;;
   esac
 }
 

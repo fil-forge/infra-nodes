@@ -22,7 +22,7 @@ store was created with, until its first rejoin empties the store; it becomes `â€
 
 | File                                      | Holds                                                                                                                                                                                                             |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `machines/<letter>/machine.env`           | the machine's control and data paths, its OpenBao node id and address, `CADDY_ADMITS_PEERS_ONLY`, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
+| `machines/<letter>/machine.env`           | the machine's control and data paths, its OpenBao node id and address, `FIREWALL_ADMITS_PEERS_ONLY`, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
 | `machines/<letter>/platform-versions.env` | image pins that override `platform/versions.env` on that machine alone. Empty outside a rolling upgrade.                                                                                                          |
 | `machines/<letter>/openbao.crt`           | the machine's OpenBao certificate, which its peers pin                                                                                                                                                            |
 | `/etc/fil-one/node.conf`                  | `FILONE_MACHINE`, and temporary switches such as `FILONE_POSTGRES=false`                                                                                                                                          |
@@ -60,7 +60,7 @@ them.
   drops both ports for every address except the peers'. The peers are the other machines'
   addresses in git. `filone-openbao-firewall.service` loads it at boot, before Docker, and every
   reconcile pass loads it again. On a machine whose `machine.env` sets
-  `CADDY_ADMITS_PEERS_ONLY=true`, the same rule covers its compose Caddy's ports 80 and 443.
+  `FIREWALL_ADMITS_PEERS_ONLY=true`, the same rule covers its compose Caddy's ports 80 and 443.
   Staging's machine `b` sets it, because clients reach `b` only through machine `a`'s host Caddy.
 - **Certificates.** Each machine generates its own key and a self-signed certificate for its
   address, valid for two years, and commits only the certificate. A peer pins that certificate as
