@@ -3,8 +3,8 @@
 #
 #   openbao-firewall.sh           load the table that admits only the peers
 #   openbao-firewall.sh status    say what the loaded table admits, and fail when it
-#                                 is gone, has lost its drop rule, or admits other
-#                                 addresses than the peers
+#                                 is gone, has lost its drop rule, admits other
+#                                 addresses than the peers, or guards other ports
 #   openbao-firewall.sh loaded    succeed when the table is loaded with its drop rule
 #   openbao-firewall.sh checks    print "<check> 1" or "<check> 0" for each way the
 #                                 loaded table can differ from the one this script
@@ -20,8 +20,8 @@
 # (openbao_peers in lib.sh), which are public; a node whose other machines are
 # not on the link yet drops every connection.
 #
-# The table is replaced whole, in one atomic load, and a run whose peers match
-# the loaded table loads nothing. Docker and UFW never flush it.
+# The table is replaced whole, in one atomic load, and a run whose peers and ports
+# match the loaded table loads nothing. Docker and UFW never flush it.
 #
 # filone-openbao-firewall.service loads it at boot, before docker.service starts
 # OpenBao again, and reconcile.sh on every pass, so a table flushed by hand or a
@@ -127,8 +127,8 @@ peers_match() {
 
 # The ports the rule in a ruleset or a listing guards, one per line, numerically
 # sorted. The rule is the one that ends in the saddr test, so another line with
-# a port in it is not mistaken for it. Takes either because nft lists the rule as it was written, with a
-# range or a lone port as it may print one.
+# a port in it is not mistaken for it. Takes a ruleset or an nft listing; nft
+# may print the ports as a set, a range or a lone port.
 guarded_ports() {
   tr '\n' ' ' | sed -n 's/.*tcp dport \({[^}]*}\|[0-9][0-9-]*\) ip saddr.*/\1/p' |
     tr -d '{}' | tr ',' ' ' |

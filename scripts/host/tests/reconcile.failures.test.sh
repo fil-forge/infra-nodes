@@ -5,7 +5,8 @@
 #   scripts/host/tests/reconcile.failures.test.sh
 #
 # Covers deploy-failure.prom: which phase a failed pass names, that a pass
-# which succeeds removes the file, and that the exit status is the pass's own. The peer link's phase is in reconcile.machines.test.sh.
+# which succeeds removes the file, and that the exit status is the pass's own. The peer link's phase is in
+# reconcile.machines.test.sh.
 #
 # reconcile.testlib.sh holds the stubs and helpers, and says how each case runs.
 
