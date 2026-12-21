@@ -16,8 +16,9 @@
 # A node with a machines/ directory is rendered once per machine, with the env
 # files scripts/host/lib.sh gives that machine: node.env, its machine.env,
 # versions.env and its platform-versions.env. Its platform is rendered with
-# every profile, and once more with without-postgres.yml and the alloy profile
-# when the node has that file, as a machine without Postgres runs it.
+# every profile, and once more with without-postgres.yml and the alloy and
+# caddy profiles when the node has that file, as a machine without Postgres
+# runs it.
 # A node without machines/ is one machine, rendered as machine a.
 # A node's apps/import-replicas.yml, which deploy-import.sh adds when
 # IMPORT_SERVICE_REPLICAS is set, is rendered merged over its compose.yml too.
@@ -78,7 +79,7 @@ render_node() {
       FILONE_MACHINE="$machine" render "$label platform" "${args[@]}" --profile '*'
       if [ -f "${node}platform/without-postgres.yml" ]; then
         FILONE_MACHINE="$machine" render "$label platform without Postgres" \
-          "${args[@]}" -f "${node}platform/without-postgres.yml" --profile alloy
+          "${args[@]}" -f "${node}platform/without-postgres.yml" --profile alloy --profile caddy
       fi
     else
       FILONE_MACHINE="$machine" render "$label apps" "${args[@]}"
