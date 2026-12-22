@@ -6,7 +6,9 @@
 # The claim opens the apps gate only on a disk that shows a primary's Postgres
 # cluster, on a machine whose node.conf sets FILONE_ACTIVE_ROLE=true. The
 # release closes the gate before it stops the apps, Ingot first. resume starts
-# the target only where the claim would succeed.
+# the target only where the claim would succeed, which it does not while the
+# node's other machine leads OpenBao, and once this machine's OpenBao has a
+# leader.
 #
 # Stub docker answers `compose config` with the case's platform definition and
 # `ps` with the case's app containers; stub systemctl reports the target as
@@ -81,8 +83,24 @@ case "$1" in
     echo "$2"
     ;;
   rm) echo "$2" ;;
+  exec)
+    # This machine's own sys/leader: no leader for the first bao-elects-after
+    # questions, then one.
+    asked="$(cat "$STUB_STATE/bao-asked" 2>/dev/null || echo 0)"
+    echo $((asked + 1)) >"$STUB_STATE/bao-asked"
+    [ "$asked" -lt "$(cat "$STUB_STATE/bao-elects-after" 2>/dev/null || echo 0)" ] || echo https://leader
+    ;;
   *) exit 2 ;;
 esac
+STUB
+printf '#!/usr/bin/env bash\n' >"$BIN/sleep"
+# The peer's sys/leader: the text of peer-answer, or no answer without it. Only
+# a call that pins the peer's committed certificate gets one.
+cat >"$BIN/curl" <<'STUB'
+#!/usr/bin/env bash
+echo "curl ${*: -1}" >>"$STUB_STATE/calls"
+[[ " $* " == *" --cacert "*"/machines/b/openbao.crt "* ]] || exit 60
+cat "$STUB_STATE/peer-answer" 2>/dev/null || exit 7
 STUB
 cat >"$BIN/systemctl" <<'STUB'
 #!/usr/bin/env bash
@@ -136,6 +154,20 @@ new_case() { # new_case <description> [switch]
       -e "s#/mnt/fil-one#$ROOT/mnt/fil-one#g" "$file" >"$file.new"
     mv "$file.new" "$file"
   done
+}
+
+# The node gains machines a and b on the OpenBao peer link, and this box is a.
+# Machine b's OpenBao answers <answer>, or nothing without one.
+with_peer() { # with_peer [answer]
+  local letter dir
+  for letter in a b; do
+    dir="$ROOT/opt/fil-one/nodes/$NODE/machines/$letter"
+    mkdir -p "$dir"
+    printf 'OPENBAO_NODE_ID=%s\nOPENBAO_ADDRESS=192.0.2.%s\n' "$letter" "$([ "$letter" = a ] && echo 1 || echo 2)" >"$dir/machine.env"
+    echo certificate >"$dir/openbao.crt"
+  done
+  echo FILONE_MACHINE=a >>"$ROOT/etc/fil-one/node.conf"
+  [ "$#" -eq 0 ] || printf '%s\n' "$1" >"$STUB_STATE/peer-answer"
 }
 
 run_role() {
@@ -240,6 +272,69 @@ run_role resume
 check "fails" failed
 check "says why" said "holds standby.signal"
 check "starts nothing" not_called "systemctl start"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "resume while the peer's OpenBao leads"
+with_peer '{"is_self":true}'
+run_role resume
+check "fails" failed
+check "says why" said "machine b's OpenBao leads the node, so machine b was promoted"
+check "starts nothing" not_called "systemctl start"
+run_role claim
+check "the claim refuses too" failed
+check "and leaves the apps gate closed" gate_closed
+run_role status
+check "status says it may not take the role" said "may not take it: machine b's OpenBao leads"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "resume while the peer's OpenBao follows"
+with_peer '{"is_self":false,"leader_address":"https://192.0.2.1:8210"}'
+run_role resume
+check "succeeds" succeeded
+check "asks the peer on its peer port" called "curl https://192.0.2.2:8210/v1/sys/leader"
+check "starts the target" called "systemctl start filone-active.target"
+show_output_on_failure "$before"
+
+# description | what the peer answers, or - for nothing
+while IFS='|' read -r description answer; do
+  before=$failures
+  new_case "resume while the peer $description"
+  if [ "$answer" = - ]; then with_peer; else with_peer "$answer"; fi
+  run_role resume
+  check "succeeds, since the operator decides" succeeded
+  check "says the peer gave no answer" said "machine b's OpenBao does not say whether it leads"
+  show_output_on_failure "$before"
+done <<'CASES'
+is unreachable|-
+answers something else|{"errors":["sealed"]}
+CASES
+
+before=$failures
+new_case "resume before this machine's OpenBao has a leader"
+echo 3 >"$STUB_STATE/bao-elects-after"
+run_role resume
+check "succeeds" succeeded
+check "starts the target only once it has one" \
+  test "$(grep -c '^docker exec' <(sed '/^systemctl start filone-active.target$/q' "$STUB_STATE/calls"))" -eq 4
+show_output_on_failure "$before"
+
+before=$failures
+new_case "resume with an OpenBao that finds no leader"
+echo 1000 >"$STUB_STATE/bao-elects-after"
+run_role resume
+check "fails" failed
+check "says why" said "has no leader"
+check "starts nothing" not_called "systemctl start"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "resume with OpenBao not running"
+echo filone-openbao >"$STUB_STATE/stopped"
+run_role resume
+check "succeeds, since reconcile starts OpenBao" succeeded
+check "does not wait for it" not_called "docker exec"
 show_output_on_failure "$before"
 
 before=$failures

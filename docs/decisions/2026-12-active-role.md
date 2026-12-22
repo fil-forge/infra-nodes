@@ -21,8 +21,15 @@ every machine boots without it. `active-role.sh resume` starts it. It requires
 stops the claim, and so does a clean shutdown.
 
 - **The claim** refuses unless the switch is on, the machine runs Postgres, and its Postgres cluster
-  exists and holds no `standby.signal`, which a replica has until it is promoted. A check that fails
-  is a refusal. Then it opens the apps gate and starts a reconcile pass, which deploys the apps.
+  exists and holds no `standby.signal`, which a replica has until it is promoted. It also refuses
+  while the OpenBao of the node's other machine answers, on its pinned certificate, that it leads. A
+  machine that comes back after a failover needs that check: its own disk still shows a primary, and
+  a promotion makes the other machine's OpenBao the leader before anything else. A peer that gives no
+  answer is no refusal, because it may be the machine that was lost; the operator is told to check. A
+  check that fails is a refusal. Then it opens the apps gate and starts a reconcile pass, which
+  deploys the apps.
+- **`resume`** first waits up to 90 seconds for this machine's OpenBao to have a leader. A restarted
+  one takes 15 to 30 seconds, and a pass that runs before then fails and is retried a minute later.
 - **The release** closes the apps gate, then stops every container of the apps project, Ingot first,
   and removes each one that does not bind the gate. It needs no control volume, because it also
   runs at shutdown. Reconcile runs it on every pass of a machine without the role, so apps deployed
@@ -55,8 +62,9 @@ Postgres and OpenBao get their gates with replication to the standby: their evid
 
 ## What is not here yet
 
-- Asking the peer at boot, and the stand-down record. A machine with the switch on stays without the
-  role after every reboot until `resume`.
+- Taking the role back without an operator, and the stand-down record. Only `resume` and the claim
+  ask the peer, so a machine with the switch on stays without the role after every reboot until
+  `resume`.
 - The standby's single-writer timers, `provision-apps.sh --standby`, and the cleanup of Ingot's and
   Piri's local state at promotion.
 - Alerts. Reconcile publishes `filone_active_role` (docs/observability.md, "The active role"), but
@@ -71,7 +79,8 @@ scripts/host/active-role.sh resume   # take it, on the machine that was active l
 systemctl stop filone-active.target  # give it up: closes the gate, stops the apps
 ```
 
-Run `resume` only once you know the other machine is not running the apps. Never create a gate file
+`resume` refuses while the other machine's OpenBao leads. When that machine gives no answer, run it
+only once you know the machine is not running the apps. Never create a gate file
 or start an app container by hand.
 
 [appendix-b]: https://github.com/fil-one/RFC/pull/49

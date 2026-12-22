@@ -8,15 +8,16 @@
 #   active-role.sh claim     filone-claim.service's ExecStart; not for operators
 #   active-role.sh release   filone-claim.service's ExecStop; not for operators
 #
-# Run resume only on the machine that was active last, once you know the other
-# machine is not running the apps: nothing here asks it yet.
+# resume and the claim refuse while the OpenBao of the node's other machine
+# leads: that machine was promoted. When it gives no answer they go on, so run
+# resume only once you know the other machine is not running the apps.
 set -euo pipefail
 
 # shellcheck source=lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 usage() {
-  sed -n '2,12s/^# \{0,1\}//p' "$0" >&2
+  sed -n '2,13s/^# \{0,1\}//p' "$0" >&2
   exit 2
 }
 
@@ -43,10 +44,33 @@ for volume in json.load(sys.stdin)["services"].get("postgres", {}).get("volumes"
   dirname "${versions[0]}"
 }
 
+# Whether the OpenBao of the node's other machine leads: true, false, or nothing
+# when it gives no answer that says. sys/leader needs no token, and the
+# connection is trusted on the peer's committed certificate alone. Only is_self
+# counts: a follower goes on naming a leader that has died.
+peer_leads() { # peer_leads <letter> <address>
+  local pin="$FILONE_NODE_DIR/machines/$1/openbao.crt" answer
+  answer="$(curl -sS --connect-timeout 2 --max-time 5 --cacert "$pin" \
+    "https://$2:$FILONE_OPENBAO_API_PORT/v1/sys/leader" 2>/dev/null)" || return 0
+  python3 -c '
+import json, sys
+
+try:
+    leads = json.load(sys.stdin)["is_self"]
+except (ValueError, KeyError, TypeError):
+    leads = None
+if isinstance(leads, bool):
+    print(str(leads).lower())
+' <<<"$answer"
+}
+
 # Why this machine may not take the active role, or nothing when it may. The
 # disk has to show a primary's cluster: one that exists and holds no
-# standby.signal, which a replica has until it is promoted. A check that fails
-# is a refusal too. Call it through require_claimable or capture its status:
+# standby.signal, which a replica has until it is promoted. A machine that comes
+# back after a failover still has such a cluster, so the node's other machine is
+# asked as well: a promotion makes its OpenBao the leader before anything else.
+# A peer that does not answer is no refusal, since it may be the machine that was
+# lost; a note on stderr says so. A check that fails is a refusal too. Call it through require_claimable or capture its status:
 # set -e does not reach into a command substitution, so a die in there would
 # otherwise leave the refusal empty.
 claim_refusal() {
@@ -63,8 +87,25 @@ claim_refusal() {
     echo "${cluster#ERROR: }"
     return
   }
-  [ ! -e "$cluster/standby.signal" ] ||
+  [ ! -e "$cluster/standby.signal" ] || {
     echo "the Postgres cluster in $cluster holds standby.signal, so it is a replica"
+    return
+  }
+  local letter address leads
+  while read -r letter address; do
+    [ -n "$letter" ] || continue
+    leads="$(peer_leads "$letter" "$address")"
+    case "$leads" in
+      true)
+        echo "machine $letter's OpenBao leads the node, so machine $letter was promoted"
+        return
+        ;;
+      false) ;;
+      *)
+        echo "NOTE: machine $letter's OpenBao does not say whether it leads. Make sure machine $letter is not running the apps." >&2
+        ;;
+    esac
+  done <<<"$(openbao_peers "$FILONE_NODE_DIR" "${FILONE_MACHINE:-}")"
 }
 
 # Stop unless this machine may take the active role.
@@ -97,6 +138,14 @@ resume() {
     return
   fi
   require_claimable
+  # A restarted OpenBao takes 15 to 30 seconds to elect its leader, and the pass
+  # that the claim starts fails without one, to be retried only after a minute.
+  # An OpenBao that is not running is that pass's to start.
+  if container_running "$FILONE_BAO_CONTAINER"; then
+    wait_for_bao_active ||
+      die "this machine's OpenBao has no leader, so the apps could not be deployed.
+       'docker logs $FILONE_BAO_CONTAINER' says why."
+  fi
   systemctl start "$FILONE_ACTIVE_TARGET"
   echo "this machine holds the active role"
 }
