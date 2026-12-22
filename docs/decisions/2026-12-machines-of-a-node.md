@@ -95,6 +95,54 @@ A pinned certificate has limits:
 Machine `a` publishes its listener under its existing node id and address, so joining `b` changes
 nothing in `a`'s store.
 
+## Moving the leader
+
+A non-voter never takes over by itself, so an operator moves the leader.
+
+A **promotion** makes a standby's OpenBao the leader and only voter after the leader is lost.
+`promote-openbao.sh` does it with OpenBao's `peers.json` recovery, on the standby:
+
+- **The id and address come from the standby's own Raft configuration.** A standby reads it with no
+  leader, and after its own restart. It is what the lost leader replicated, so it quotes both
+  values exactly, and no second record has to be kept in step with it. The script still refuses an
+  entry that is not at the address `machine.env` gives.
+- **A write decides whether a leader is alive.** A standby goes on naming its leader in
+  `sys/leader` long after that leader has died, so the script renews the host token instead and
+  refuses when that succeeds.
+- **It needs no root token.** The recovery leaves autopilot recording the promoted machine as a
+  non-voter, and one `raft promote` corrects that. The `filone-host` policy allows that call, so a
+  promotion does not wait for 1Password. Root on the machine can already rewrite the Raft
+  configuration, so the line grants nothing more. Demoting a voter and stepping down stay with the
+  root token.
+
+[Promote a standby's OpenBao](../runbook/promote-openbao.md) has the steps.
+
+A **switchover** hands the leadership from a working leader to a standby, which becomes the only
+voter. `switchover-openbao.sh` does it on the leader, under the root token:
+
+- **The standby votes before the leader steps down.** With one voter, a leader that steps down gets
+  its leadership back. So the standby is made a voter, the leader steps down, and the machine that
+  led is made a non-voter.
+- **Two voters are a state to leave quickly.** In between, the node's OpenBao needs both machines
+  for every write. The script makes the standby a voter only when autopilot reports it healthy, and
+  if the leadership does not move, it makes the standby a non-voter again. It stops with two voters
+  only when OpenBao refuses a change or does not apply it, and its message then names the next
+  command. A machine lost in between is a promotion on the one that is left.
+- **It restarts nothing.** Rarely, no machine becomes active after the step-down, and no change
+  goes through until OpenBao restarts on the Raft leader. The script stops and says so. An operator
+  decides on a restart, and the next run goes on from whatever it finds.
+
+[Switch over OpenBao](../runbook/switch-over-openbao.md) has the steps.
+
+A **rejoin** brings the machine that led before back as a non-voter. It still holds its old store,
+in which it is the only voter, and started on it, OpenBao 2.7.3 took leadership back within a
+minute and served stale data. `rejoin-openbao.sh` moves that store aside, untouched, and runs
+`join-openbao.sh` on the empty one; the machine was a healthy non-voter in about five seconds, with
+its old node id or a new one. It refuses unless the machine to join answers as the leader, so a
+store is never emptied with no leader to copy it back from. Emptying the store is also the one
+moment a node id can change, which is why a machine keeps an id that predates the letters until its
+first rejoin. [Rejoin the machine that led before](../runbook/rejoin-openbao.md) has the steps.
+
 ## Tokens
 
 Each machine claims its own unseal token from central and mints its own host token. The host token
