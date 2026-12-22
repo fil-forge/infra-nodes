@@ -53,6 +53,10 @@ votes, and does only the steps still missing.
   OpenBao, so every write fails; reads and transit operations go on. `docker logs filone-openbao`
   on each machine says which one is the Raft leader (`entering leader state`, with no later
   `entering follower state`). Restart OpenBao on that machine with `docker restart filone-openbao`,
-  then run the script again where it was run.
+  then run the script again where it was run. If that machine is lost, the last entry applies.
 - **"this machine is still a voter"**. The other machine leads and the node has two voters. Run the
   script again.
+- **A machine is lost while the node has two voters.** No write goes through on the machine that is
+  left, whether it led or not, and the script cannot finish. [Promote the OpenBao](promote-openbao.md)
+  of the machine that is left: it becomes the leader and only voter. The lost machine needs a
+  rejoin before its OpenBao runs again.
