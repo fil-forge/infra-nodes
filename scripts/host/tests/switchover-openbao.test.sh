@@ -57,7 +57,8 @@ cp "$SCRIPTS/switchover-openbao.sh" "$HOST/"
 #   votes-a/-b    whether each machine votes: true or false; machine b is not
 #                 in the configuration when votes-b is missing
 #   step-downs    who is active after each step-down, one line per call; a call
-#                 past the last line hands over to the target
+#                 past the last line hands over to the target, and "refused"
+#                 is a step-down OpenBao refuses
 #   third-voter   exists when a third member votes
 #
 # A promote or demote applies at once, unless promote-never-applies or
@@ -126,6 +127,7 @@ bao() {
       local next
       next="$(sed -n 1p "$STUB_STATE/step-downs")"
       sed -i.bak 1d "$STUB_STATE/step-downs"
+      [ "$next" != refused ] || { echo "Code: 500. Errors: * step-down failed" >&2; return 2; }
       echo "${next:-target}" >"$STUB_STATE/active" ;;
     *) die "unexpected bao $*" ;;
   esac
@@ -348,6 +350,15 @@ run_switchover b
 check "exits non-zero" failed
 check "says the node has two voters" said "the node has two voters"
 check "names the command that fixes it" said "bao operator raft demote filone-staging-test-b"
+show_output_on_failure "$before"
+
+new_case "a step-down OpenBao refuses"
+echo refused >"$STUB_STATE/step-downs"
+before=$failures
+run_switchover b
+check "exits non-zero" failed
+check "says the node has two voters" said "the node has two voters"
+check "says to run it again" said "Run this again"
 show_output_on_failure "$before"
 
 new_case "no machine active after the step-down"

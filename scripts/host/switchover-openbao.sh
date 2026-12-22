@@ -20,10 +20,12 @@
 #      only voter.
 #
 # Between steps 2 and 4 the node has two voters, and its OpenBao needs both
-# machines: losing either one stops every write. The script therefore never
-# stops there while an active OpenBao still answers. Rarely, no machine becomes
-# active after the step-down; nothing can be changed then, so it stops and
-# says what to restart before the next run.
+# machines: losing either one stops every write. So when the leadership does
+# not move, the script makes the other machine a non-voter again. It stops with
+# two voters only when OpenBao refuses a change or does not apply it, and the
+# message then says so and what to run. Rarely, no machine becomes active after
+# the step-down; nothing can be changed then, so it stops and says what to
+# restart before the next run.
 #
 # Reads and transit operations go on throughout, on both machines. Writes fail
 # for a second or two around the step-down. It touches OpenBao alone, and
@@ -149,7 +151,9 @@ else
   attempt=0
   while :; do
     attempt=$((attempt + 1))
-    bao operator step-down >/dev/null || die "OpenBao refused the step-down"
+    bao operator step-down >/dev/null ||
+      die "OpenBao refused the step-down, and machine $target votes already:
+       the node has two voters. Run this again."
     outcome=nobody
     for _ in $(seq 1 "$SWITCHOVER_TRIES"); do
       # Before the first look as well: this machine gives up at once, and the

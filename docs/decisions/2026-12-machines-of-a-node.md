@@ -125,8 +125,9 @@ voter. `switchover-openbao.sh` does it on the leader, under the root token:
   led is made a non-voter.
 - **Two voters are a state to leave quickly.** In between, the node's OpenBao needs both machines
   for every write. The script makes the standby a voter only when autopilot reports it healthy, and
-  never stops with two voters while an active OpenBao answers: if the leadership does not move, it
-  makes the standby a non-voter again.
+  if the leadership does not move, it makes the standby a non-voter again. It stops with two voters
+  only when OpenBao refuses a change or does not apply it, and its message then names the next
+  command.
 - **It restarts nothing.** Rarely, no machine becomes active after the step-down, and no change
   goes through until OpenBao restarts on the Raft leader. The script stops and says so. An operator
   decides on a restart, and the next run goes on from whatever it finds.

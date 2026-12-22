@@ -42,6 +42,8 @@ votes, and does only the steps still missing.
   Nothing was changed. `bao operator raft autopilot state` on the leader says which.
 - **"is still a non-voter".** Autopilot did not apply the change in a minute. Nothing else was
   changed. Run the script again.
+- **"refused the step-down".** This machine still leads and the node has two voters. Run the script
+  again.
 - **"kept the leadership after 3 step-downs".** The other machine did not take the leadership. The
   script made it a non-voter again, so the node is as it was. If the message says the node has two
   voters instead, run the command it names: with two voters the node's OpenBao needs both machines
