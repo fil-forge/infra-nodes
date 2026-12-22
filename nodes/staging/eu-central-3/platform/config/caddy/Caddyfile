@@ -1,0 +1,94 @@
+# Machine b's Caddy, which runs in the platform project where the host runs
+# none. Machine a's host Caddy is the node's entry point and serves a's apps
+# from host-caddy.caddy, so the site list is in both files: a site added to one
+# goes into the other. Shaped like prod/us-east-2's Caddyfile, which says more
+# about each part.
+#
+# Clients reach this Caddy only through machine a, which connects by address
+# and names the hostname in the TLS handshake. The peer firewall table closes
+# ports 80 and 443 to every other address.
+
+{
+	# On the container's loopback, for the healthcheck.
+	admin 127.0.0.1:2019
+
+	metrics {
+		per_host
+	}
+
+	servers :443 {
+		name public
+	}
+	servers :2020 {
+		name metrics
+	}
+}
+
+# DNS points the hostnames at machine a, so the certificate authority connects
+# there. Machine a forwards the HTTP-01 challenges it did not start itself to
+# this machine's port 80 (filone-acme-peer in host-caddy.caddy). The TLS-ALPN
+# challenge arrives on a's port 443, where a's Caddy answers it for itself, so
+# it can never succeed here.
+(http01-only) {
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+}
+
+# A Piri, named by its compose service, behind the machine's status document.
+(piri) {
+	import http01-only
+	handle /.well-known/filone-node-status.json {
+		root * /srv/filone
+		file_server
+	}
+	handle {
+		reverse_proxy {args[0]}:3000
+	}
+}
+
+https://piri-0.{$PIRI_HOSTNAME_SUFFIX} {
+	import piri piri-0
+}
+
+https://piri-1.{$PIRI_HOSTNAME_SUFFIX} {
+	import piri piri-1
+}
+
+https://piri-2.{$PIRI_HOSTNAME_SUFFIX} {
+	import piri piri-2
+}
+
+https://piri-3.{$PIRI_HOSTNAME_SUFFIX} {
+	import piri piri-3
+}
+
+https://piri-4.{$PIRI_HOSTNAME_SUFFIX} {
+	import piri piri-4
+}
+
+https://piri-5.{$PIRI_HOSTNAME_SUFFIX} {
+	import piri piri-5
+}
+
+# Ingot, and the Bucket Intelligence engine under /_rag/.
+https://{$INGOT_HOSTNAME} {
+	import http01-only
+	handle_path /_rag/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy rag-engine:8080
+	}
+	handle {
+		reverse_proxy ingot:9000
+	}
+}
+
+# Prometheus metrics for Alloy, over the filone network. The port is not
+# published.
+http://:2020 {
+	metrics
+}

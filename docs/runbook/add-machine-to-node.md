@@ -113,7 +113,8 @@ scripts/host/provision-platform.sh --joined
 The first asks for the root token again and mints this machine's own host token. It revokes only
 the token in this machine's `/etc/fil-one/bao-token`, so machine `a`'s keeps working. The second
 asks for the Grafana push token when the node's store lacks it. Staging's machine `b` uses prod's
-appliance token, from 1Password. It then starts OpenBao and Alloy.
+appliance token, from 1Password. It then starts OpenBao, Alloy and, where the host runs no Caddy
+of its own, Caddy.
 
 Do not run `provision-platform.sh` without `--joined` here. On a machine with peers and an empty
 store it refuses anyway, because an init would start a second store.
@@ -143,7 +144,7 @@ unset BAO_TOKEN
 On the new machine:
 
 ```sh
-docker ps --format '{{.Names}}'                   # OpenBao and Alloy, nothing else
+docker ps --format '{{.Names}}'                   # OpenBao, Caddy and Alloy, nothing else
 scripts/host/renew-seal-token.sh
 journalctl -u filone-reconcile.service -n 50      # two passes in a row exit 0
 scripts/host/deploy-apps.sh                       # refuses: this machine runs no apps

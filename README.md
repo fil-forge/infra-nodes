@@ -101,7 +101,8 @@ A node can run on more than one machine, each named by a letter. `FILONE_MACHINE
 `node.conf` says which one the box is, and `machines/<letter>/machine.env` is read after `node.env`.
 A node without `machines/`, prod/us-east-2 today, runs on `node.env` alone.
 [The machines record](docs/decisions/2026-12-machines-of-a-node.md) says how the machines share the
-node's OpenBao.
+node's OpenBao. [The entry point record](docs/decisions/2026-12-staging-entry-point.md) says how
+staging routes clients to one machine or the other.
 
 Each node owns its Compose files and templates rather than sharing a parameterized stack. A change
 is made on one node, watched, and copied to the next; a shared stack would change every node at the

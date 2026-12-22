@@ -218,6 +218,44 @@ check "after which status succeeds" succeeded
 show_output_on_failure "$before"
 
 before=$failures
+new_case "Caddy's ports admit peers only"
+echo FIREWALL_ADMITS_PEERS_ONLY=true >>"$NODE_DIR/machines/a/machine.env"
+run_firewall
+check "succeeds" succeeded
+check "drops the others on Caddy's ports too" loaded_has "ct direction original ct status dnat tcp dport { 80, 443, 8201, 8210 } ip saddr != @peers drop"
+check "says so" said "admitted to OpenBao's peer ports and Caddy's ports 80 and 443: $ADDRESS_B"
+sed -i.bak '/saddr != @peers drop/d' "$STUB_STATE/nft-loaded"
+run_firewall status
+check "status fails without the drop rule" failed
+check "and says Caddy's ports are open too" said "OpenBao's peer ports and Caddy's ports 80 and 443 admit every address"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "a peer whose Caddy admits peers only"
+echo FIREWALL_ADMITS_PEERS_ONLY=true >>"$NODE_DIR/machines/b/machine.env"
+run_firewall
+check "leaves this machine's Caddy open" loaded_has "tcp dport { 8201, 8210 } ip saddr != @peers drop"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "Caddy's ports closed after the table was loaded"
+run_firewall
+echo FIREWALL_ADMITS_PEERS_ONLY=true >>"$NODE_DIR/machines/a/machine.env"
+run_firewall
+check "loads the table again" loads 2
+check "with Caddy's ports" loaded_has "tcp dport { 80, 443, 8201, 8210 }"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "FIREWALL_ADMITS_PEERS_ONLY that is not true or false"
+echo FIREWALL_ADMITS_PEERS_ONLY=yes >>"$NODE_DIR/machines/a/machine.env" # only true or false
+run_firewall
+check "fails" failed
+check "names it" said "FIREWALL_ADMITS_PEERS_ONLY in machines/a/machine.env is 'yes'"
+check "loads nothing" loads 0
+show_output_on_failure "$before"
+
+before=$failures
 new_case "nft refuses the ruleset"
 touch "$STUB_STATE/nft-refuses"
 run_firewall
@@ -300,6 +338,17 @@ run_firewall
 machine c
 run_firewall checks
 check "a peer removed in git since the table was loaded is a mismatch" said "peers 0"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "checks on a machine whose setting adds Caddy's ports"
+printf 'FIREWALL_ADMITS_PEERS_ONLY=true\n' >>"$NODE_DIR/machines/a/machine.env"
+run_firewall
+run_firewall checks
+check "every check holds with the added ports" test "$(grep -c ' 1$' "$CASE/output")" -eq 4
+sed -i.bak 's/dport { 80, 443, 8201, 8210 }/dport { 8201, 8210 }/' "$STUB_STATE/nft-loaded"
+run_firewall checks
+check "a table loaded before the setting is a ports mismatch" said "ports 0"
 show_output_on_failure "$before"
 
 echo

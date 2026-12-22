@@ -1,5 +1,5 @@
 # Added by scripts/host/lib.sh on a machine whose /etc/fil-one/node.conf sets
-# FILONE_POSTGRES=false: machine b, which runs OpenBao and Alloy only. A
+# FILONE_POSTGRES=false: machine b, which runs OpenBao, Caddy and Alloy. A
 # profile that nothing enables takes Postgres and postgres-init out of the
 # project there, and compose.yml keeps their definitions exactly as machine a
 # hashes them.

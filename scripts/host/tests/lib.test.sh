@@ -556,7 +556,8 @@ done
 
 # The arguments compose_platform gives docker, one a line, under a machine b
 # whose node.conf sets FILONE_POSTGRES, and whose machine.env ships telemetry
-# when the second argument is telemetry.
+# when the second argument is telemetry. Its host runs no Caddy unless the
+# caller sets FILONE_HOST_CADDY.
 platform_args() { # platform_args <FILONE_POSTGRES> [telemetry]
   (
     FILONE_NODE_DIR=/n FILONE_SECRETS_DIR=/s FILONE_POSTGRES="$1"
@@ -577,17 +578,19 @@ machine_node "" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
 args="$(platform_args false telemetry)"
 check "adds without-postgres.yml" has_args /n/platform/without-postgres.yml
 check "enables the alloy profile" has_args alloy
+check "enables the caddy profile" has_args caddy
 check "reads b's machine.env" has_args "$NODE_DIR/machines/b/machine.env"
 check "reads b's own pins" has_args "$NODE_DIR/machines/b/platform-versions.env"
 check "reads b's pins after versions.env" \
   test "$(grep -nxF /n/platform/versions.env <<<"$args" | cut -d: -f1)" \
   -lt "$(grep -nxF "$NODE_DIR/machines/b/platform-versions.env" <<<"$args" | cut -d: -f1)"
 
-new_case "platform_project_args, a machine with Postgres whose host ships its telemetry"
+new_case "platform_project_args, a machine with Postgres whose host ships its telemetry and runs Caddy"
 machine_node "" ""
-args="$(platform_args true)"
+args="$(FILONE_HOST_CADDY=true platform_args true)"
 check "keeps Postgres" lacks_args /n/platform/without-postgres.yml
 check "leaves the alloy profile off" lacks_args alloy
+check "leaves the caddy profile off" lacks_args caddy
 check "reads no pins of its own when it has none" \
   lacks_args "$NODE_DIR/machines/b/platform-versions.env"
 
@@ -595,7 +598,8 @@ check "reads no pins of its own when it has none" \
 compose_json='{"services": {
   "openbao": {"restart": "unless-stopped"},
   "postgres": {"restart": "unless-stopped", "profiles": ["never"]},
-  "alloy": {"restart": "unless-stopped", "profiles": ["alloy"]}
+  "alloy": {"restart": "unless-stopped", "profiles": ["alloy"]},
+  "caddy": {"restart": "unless-stopped", "profiles": ["caddy"]}
 }}'
 definition_services() { # definition_services <FILONE_POSTGRES> [telemetry]
   (
@@ -609,22 +613,38 @@ definition_services() { # definition_services <FILONE_POSTGRES> [telemetry]
 }
 new_case "project_definition, a machine shipping its telemetry"
 printf '%s\n' "$compose_json" >"$STUB_STATE/compose.json"
-check "keeps Alloy and leaves out a never-enabled profile" \
-  test "$(definition_services false telemetry)" = alloy,openbao
-new_case "project_definition, a machine whose host ships its telemetry"
+check "keeps Alloy and Caddy and leaves out a never-enabled profile" \
+  test "$(definition_services false telemetry)" = alloy,caddy,openbao
+new_case "project_definition, a machine whose host ships its telemetry and runs Caddy"
 printf '%s\n' "$compose_json" >"$STUB_STATE/compose.json"
-check "leaves out Alloy" test "$(definition_services true)" = openbao
-new_case "stopped_services, a machine whose host ships its telemetry"
+check "leaves out Alloy and Caddy" \
+  test "$(FILONE_HOST_CADDY=true definition_services true)" = openbao
+new_case "stopped_services, a machine whose host ships its telemetry and runs Caddy"
 printf '%s\n' "$compose_json" >"$STUB_STATE/compose.json"
-check "reports OpenBao missing and neither Alloy nor Postgres" \
-  test "$(FILONE_NODE_DIR=nodes/test stopped_services platform)" = "openbao missing"
+check "reports OpenBao missing and none of Alloy, Caddy and Postgres" \
+  test "$(FILONE_HOST_CADDY=true FILONE_NODE_DIR=nodes/test stopped_services platform)" = "openbao missing"
+
+new_case "publish_node_status, on a machine that has deployed nothing"
+(
+  FILONE_NODE=test/zone-1 STAGE=test FILONE_MACHINE=b
+  FILONE_STATE_DIR="$CASE/state-dir" FILONE_REVISIONS_DIR="$CASE/state-dir/revisions"
+  "$REAL_MKDIR" -p "$FILONE_REVISIONS_DIR"
+  piri_containers() { :; }
+  publish_node_status
+)
+check "names the node, the stage and the machine" \
+  test "$(jq -c 'del(.published_at)' "$CASE/state-dir/filone-node-status.json")" \
+  = '{"node":"test/zone-1","stage":"test","machine":"b","projects":{},"images":{"ingot":null}}'
 
 # create_volume_dirs on the control volume, reading the given bind source, in
-# which @CONTROL@ stands for the case's control directory.
+# which @CONTROL@ stands for the case's control directory and @PROJECT@ for the
+# project directory Compose puts in front of a source it takes for relative.
 volume_case() { # volume_case <description> <source>
   new_case "create_volume_dirs, $1"
   echo "$CONTROL" >>"$STUB_STATE/mounts"
-  jq -n --arg source "${2//@CONTROL@/$CONTROL}" \
+  local source="${2//@CONTROL@/$CONTROL}"
+  source="${source//@PROJECT@/$PWD/nodes/test/platform}"
+  jq -n --arg source "$source" \
     '{services: {openbao: {volumes: [{type: "bind", source: $source, target: "/openbao/file"}]}}}' \
     >"$STUB_STATE/compose.json"
   status=0
@@ -637,6 +657,10 @@ volume_case() { # volume_case <description> <source>
 # shellcheck disable=SC2016 # literal text for the case, expanded by it
 volume_case "a source under \${FILONE_CONTROL_DIR}" '${FILONE_CONTROL_DIR}/alloy'
 check "creates it at the path the variable names" test -d "$CONTROL/alloy"
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+volume_case "a source under \${FILONE_CONTROL_DIR} behind the project directory" \
+  '@PROJECT@/${FILONE_CONTROL_DIR}/caddy/config'
+check "creates it at the path the variable names" test -d "$CONTROL/caddy/config"
 # shellcheck disable=SC2016 # literal text for the case, expanded by it
 volume_case "a source under \$FILONE_CONTROL_DIR" '$FILONE_CONTROL_DIR/bao-new'
 check "creates it" test -d "$CONTROL/bao-new"

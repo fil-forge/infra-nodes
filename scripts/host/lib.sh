@@ -162,7 +162,7 @@ $overrides"
 
 # Whether this machine runs Postgres, from FILONE_POSTGRES in
 # /etc/fil-one/node.conf: true when it is left out, false on a machine that
-# runs only OpenBao and Alloy. Such a machine has no apps and no WAL archive,
+# runs OpenBao, Caddy and Alloy. Such a machine has no apps and no WAL archive,
 # and deploy-apps.sh and provision-apps.sh refuse to run there.
 #
 # A temporary switch, set by hand like FILONE_HOST_CADDY, until the machine's
@@ -173,6 +173,13 @@ machine_runs_postgres() {
     false) return 1 ;;
     *) die "FILONE_POSTGRES in /etc/fil-one/node.conf is '$FILONE_POSTGRES'; it must be true or false." ;;
   esac
+}
+
+# Whether this machine runs Caddy in the platform project: every machine but
+# one whose host runs it, which /etc/fil-one/node.conf says with
+# FILONE_HOST_CADDY=true.
+machine_runs_caddy() {
+  [ "${FILONE_HOST_CADDY:-false}" != true ]
 }
 
 # Stop a script that runs or provisions the apps on a machine without Postgres.
@@ -263,11 +270,15 @@ create_volume_dirs() {
   # SC2016: the Python program is quoted whole; nothing in it is for bash.
   # shellcheck disable=SC2016
   dirs="$(project_definition "$project" |
-    FILONE_CONTROL_DIR="$FILONE_CONTROL_DIR" FILONE_DATA_DIR="$FILONE_DATA_DIR" python3 -c '
+    FILONE_CONTROL_DIR="$FILONE_CONTROL_DIR" FILONE_DATA_DIR="$FILONE_DATA_DIR" \
+    PROJECT_DIR="$FILONE_NODE_DIR/$project" python3 -c '
 import json, os, re, sys
 
 roots = sys.argv[1:]
 known = {name: os.environ[name] for name in ("FILONE_CONTROL_DIR", "FILONE_DATA_DIR")}
+# Compose takes a source that starts with an unexpanded variable for a
+# relative path and puts the project directory in front of it.
+project_prefix = os.path.abspath(os.environ["PROJECT_DIR"]) + "/"
 
 def expand(source):
     def substitute(match):
@@ -282,7 +293,10 @@ for service in json.load(sys.stdin)["services"].values():
     for volume in service.get("volumes") or []:
         if volume.get("type") != "bind" or volume.get("target") == "/data/piri":
             continue
-        source = expand(volume["source"])
+        source = volume["source"]
+        if source.startswith(project_prefix + "$"):
+            source = source[len(project_prefix):]
+        source = expand(source)
         if any(source.startswith(root) for root in roots):
             print(source)
 ' "${roots[@]}")" ||
@@ -641,6 +655,9 @@ compose_apps() {
 #                                 enables, so the definitions in compose.yml
 #                                 stay as the machine with Postgres hashes them
 #   --profile alloy               where the machine ships its own telemetry
+#   --profile caddy               where the machine's host runs no Caddy; only
+#                                 a node whose machines differ gives its Caddy
+#                                 the profile
 #   machine.env                   after node.env
 #   platform-versions.env         the machine's own pins, after versions.env,
 #                                 during a rolling upgrade
@@ -650,6 +667,7 @@ platform_project_args() {
   FILONE_PLATFORM_ARGS=(--project-directory "$platform" -p filone-platform -f "$platform/compose.yml")
   machine_runs_postgres || FILONE_PLATFORM_ARGS+=(-f "$platform/without-postgres.yml")
   ! node_ships_telemetry || FILONE_PLATFORM_ARGS+=(--profile alloy)
+  ! machine_runs_caddy || FILONE_PLATFORM_ARGS+=(--profile caddy)
   FILONE_PLATFORM_ARGS+=(--env-file "$FILONE_NODE_DIR/node.env")
   [ -z "$FILONE_MACHINE_DIR" ] ||
     FILONE_PLATFORM_ARGS+=(--env-file "$FILONE_MACHINE_DIR/machine.env")
@@ -665,7 +683,8 @@ platform_project_args() {
 #
 # The profiles are filtered here because `config --no-interpolate` lists every
 # service whatever its profiles: Alloy on a machine whose host ships its
-# telemetry, Postgres on a machine without it. The apps project is read whole,
+# telemetry, Caddy on one whose host runs it, Postgres on a machine without
+# it. The apps project is read whole,
 # as it always was.
 #
 # Usage: project_definition <platform|apps>
@@ -680,6 +699,7 @@ project_definition() {
   definition="$(docker compose "${FILONE_PLATFORM_ARGS[@]}" config --no-interpolate --format json)" ||
     return 1
   ! node_ships_telemetry || profiles=(alloy)
+  ! machine_runs_caddy || profiles+=(caddy)
   python3 -c '
 import json, sys
 
@@ -1982,6 +2002,10 @@ postgres_wal_unreported() {
 # versions.env, which is the point. A pin the node never applied shows up as a
 # mismatch instead of as agreement with itself.
 #
+# `machine` is the letter of the machine that wrote the document. Where a
+# node's entry point can route to either of two machines, it is how
+# route-to.sh tells which one answered.
+#
 # Public and unauthenticated, and it carries nothing else: a commit SHA from a
 # public repository and digests of public images.
 publish_node_status() {
@@ -2029,10 +2053,11 @@ publish_node_status() {
   jq -n \
     --arg node "$FILONE_NODE" \
     --arg stage "$STAGE" \
+    --arg machine "${FILONE_MACHINE:-}" \
     --arg published_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --argjson projects "$projects" \
     --argjson images "$images" \
-    '{node: $node, stage: $stage, published_at: $published_at,
+    '{node: $node, stage: $stage, machine: $machine, published_at: $published_at,
       projects: $projects, images: $images}' >"$tmp"
   chmod 0644 "$tmp"
   mv "$tmp" "$FILONE_STATE_DIR/filone-node-status.json"

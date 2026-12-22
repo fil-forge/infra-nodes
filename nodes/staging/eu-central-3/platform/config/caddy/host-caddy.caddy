@@ -3,10 +3,34 @@
 # Piris on 15100 to 15105, Ingot on 15200, the Bucket Intelligence engine on
 # 15300.
 
+# This Caddy is the node's entry point: DNS points every hostname below at
+# this machine. The entry point routes clients to one of the node's machines,
+# its target. While the flag file /etc/fil-one/entry-point/b exists, every
+# request to a site that imports this goes to machine b's Caddy, by address,
+# under the hostname the client asked for, so b's certificate for that hostname
+# is the one verified. Without the file, the site's other routes serve it from
+# this machine. Caddy looks for the file on each request, so a change needs no
+# reload. scripts/host/route-to.sh writes the file and checks the result.
+(filone-entry-point) {
+  @to_b file {
+    root /etc/fil-one/entry-point
+    try_files /b
+  }
+  handle @to_b {
+    reverse_proxy https://172.255.232.182 {
+      header_up Host {host}
+      transport http {
+        tls_server_name {host}
+      }
+    }
+  }
+}
+
 # A Piri, given its loopback port. Every Piri hostname serves the same status
 # document. Named with the filone- prefix because snippets share one namespace
 # with the rest of the host's Caddy configuration.
 (filone-piri) {
+  import filone-entry-point
   handle /.well-known/filone-node-status.json {
     root * /mnt/data/fil-one/control/state
     rewrite * /filone-node-status.json
@@ -15,6 +39,31 @@
   handle {
     reverse_proxy 127.0.0.1:{args[0]}
   }
+}
+
+# Machine b obtains its own certificates for the hostnames below. The
+# certificate authority validates a hostname by connecting to it over HTTP, and
+# DNS points every one of them here. Caddy answers the challenges it started
+# itself before any route runs, so the ones that reach this route are machine
+# b's, and go to its port 80, whichever machine is the entry point's target.
+# One way only: the authority never connects to machine b first.
+(filone-acme-peer) {
+  handle /.well-known/acme-challenge/* {
+    reverse_proxy 172.255.232.182:80
+  }
+  handle {
+    redir https://{host}{uri} 308
+  }
+}
+
+http://piri-0.eu-central-3.staging.fil-forge.com,
+http://piri-1.eu-central-3.staging.fil-forge.com,
+http://piri-2.eu-central-3.staging.fil-forge.com,
+http://piri-3.eu-central-3.staging.fil-forge.com,
+http://piri-4.eu-central-3.staging.fil-forge.com,
+http://piri-5.eu-central-3.staging.fil-forge.com,
+http://s3.eu-central-3.staging.filonecontent.com {
+  import filone-acme-peer
 }
 
 https://piri-0.eu-central-3.staging.fil-forge.com {
@@ -46,6 +95,7 @@ https://piri-5.eu-central-3.staging.fil-forge.com {
 # handle_path strips it, so the engine serves /v1/... and /healthz unchanged.
 # The engine checks its own bearer token; its requests are small JSON bodies.
 https://s3.eu-central-3.staging.filonecontent.com {
+  import filone-entry-point
   handle_path /_rag/* {
     request_body {
       max_size 1MB

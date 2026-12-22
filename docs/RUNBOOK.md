@@ -1254,6 +1254,16 @@ brings up a machine whose OpenBao joins the node's store, as staging's machine b
 new image on one machine before the other, and
 [Rotate a machine's OpenBao peer certificate](runbook/rotate-openbao-peer-certificate.md) replaces
 the certificate the machines pin, and says what the pin alert means.
+[Switch staging's entry point between its machines](runbook/switch-staging-entry-point.md) routes
+staging's clients to machine b and back.
+
+When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
+the standby's OpenBao the leader.
+[Rejoin the machine that led before](runbook/rejoin-openbao.md) then brings that machine back as a
+non-voter.
+
+[Switch over OpenBao](runbook/switch-over-openbao.md) hands the leadership to the standby while both
+machines are up.
 
 Finish with the node's smoke test:
 
@@ -1977,7 +1987,10 @@ Two steps differ on prod:
 3. Merge a pull request that adds `piri-<n>` to `nodes/<node>/apps/compose.yml`, copied from the
    last Piri's service with every `piri-<n-1>` and `piri_<n-1>` renamed, `depends_on` pointing at
    `piri-<n-1>`, and on staging the next loopback port. Add its site block next to the others in
-   the site block file. On prod, also add `piri-<n>.${PIRI_HOSTNAME_SUFFIX}` to Caddy's aliases in
+   the site block file. On staging, also add its `http://` hostname to the block that imports
+   `filone-acme-peer`, and its site block and alias to machine `b`'s Caddy
+   (`platform/config/caddy/Caddyfile` and the `caddy` service in `platform/compose.yml`), so that
+   machine `b` obtains the new certificate and serves the same sites. On prod, also add `piri-<n>.${PIRI_HOSTNAME_SUFFIX}` to Caddy's aliases in
    `nodes/prod/us-east-2/platform/compose.yml`. If the node's other Piris declare a failure domain
    path (`PIRI_<n>_FAILURE_DOMAIN` in `node.env`), declare the new one's beside them.
 4. On the node, bring the checkout to that commit and create the new Piri's identity, delegation
