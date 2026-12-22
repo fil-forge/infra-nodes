@@ -59,4 +59,4 @@ votes, and does only the steps still missing.
 - **A machine is lost while the node has two voters.** No write goes through on the machine that is
   left, whether it led or not, and the script cannot finish. [Promote the OpenBao](promote-openbao.md)
   of the machine that is left: it becomes the leader and only voter. The lost machine needs a
-  rejoin before its OpenBao runs again.
+  [rejoin](rejoin-openbao.md) before its OpenBao runs again.
