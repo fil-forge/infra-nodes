@@ -8,7 +8,8 @@ says why it works the way it does.
 
 A promotion covers OpenBao alone. Postgres, the apps and the entry point move in steps of their own.
 
-To move the leader away from a machine that still works, switch over instead.
+To move the leader away from a machine that still works, [switch over](switch-over-openbao.md)
+instead.
 
 ## Before a node needs it
 

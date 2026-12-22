@@ -1258,6 +1258,9 @@ staging's clients to machine b and back.
 When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
 the standby's OpenBao the leader.
 
+[Switch over OpenBao](runbook/switch-over-openbao.md) hands the leadership to the standby while both
+machines are up.
+
 Finish with the node's smoke test:
 
 ```sh
