@@ -95,6 +95,28 @@ A pinned certificate has limits:
 Machine `a` publishes its listener under its existing node id and address, so joining `b` changes
 nothing in `a`'s store.
 
+## Moving the leader
+
+A non-voter never takes over by itself, so an operator moves the leader.
+
+A **promotion** makes a standby's OpenBao the leader and only voter after the leader is lost.
+`promote-openbao.sh` does it with OpenBao's `peers.json` recovery, on the standby:
+
+- **The id and address come from the standby's own Raft configuration.** A standby reads it with no
+  leader, and after its own restart. It is what the lost leader replicated, so it quotes both
+  values exactly, and no second record has to be kept in step with it. The script still refuses an
+  entry that is not at the address `machine.env` gives.
+- **A write decides whether a leader is alive.** A standby goes on naming its leader in
+  `sys/leader` long after that leader has died, so the script renews the host token instead and
+  refuses when that succeeds.
+- **It needs no root token.** The recovery leaves autopilot recording the promoted machine as a
+  non-voter, and one `raft promote` corrects that. The `filone-host` policy allows that call, so a
+  promotion does not wait for 1Password. Root on the machine can already rewrite the Raft
+  configuration, so the line grants nothing more. Demoting a voter and stepping down stay with the
+  root token.
+
+[Promote a standby's OpenBao](../runbook/promote-openbao.md) has the steps.
+
 ## Tokens
 
 Each machine claims its own unseal token from central and mints its own host token. The host token
