@@ -3,21 +3,28 @@
 # FILONE_ACTIVE_ROLE=true. docs/decisions/2026-12-active-role.md says what the
 # role is.
 #
-#   active-role.sh resume    start filone-active.target, which runs the claim
-#   active-role.sh status    say whether this machine holds the role, and why not
-#   active-role.sh claim     filone-claim.service's ExecStart; not for operators
-#   active-role.sh release   filone-claim.service's ExecStop; not for operators
+#   active-role.sh status      say whether this machine holds the role, and why not
+#   active-role.sh stand-down  give the role up, and keep it given up
+#   active-role.sh resume      take the role, also after stand-down
 #
-# resume and the claim refuse while the OpenBao of the node's other machine
-# leads: that machine was promoted. When it gives no answer they go on, so run
-# resume only once you know the other machine is not running the apps.
+# The units and reconcile run the others; not for operators:
+#
+#   active-role.sh boot        filone-gates.service: open a non-voter's gate
+#   active-role.sh take-back   reconcile: resume, once the peer says it was not promoted
+#   active-role.sh claim       filone-claim.service's ExecStart
+#   active-role.sh release     filone-claim.service's ExecStop
+#
+# A machine never takes the role while the OpenBao of the node's other machine
+# leads: that machine was promoted. When it gives no answer, only resume goes
+# on, so run resume only once you know the other machine is not running the
+# apps.
 set -euo pipefail
 
 # shellcheck source=lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 usage() {
-  sed -n '2,13s/^# \{0,1\}//p' "$0" >&2
+  sed -n '2,19s/^# \{0,1\}//p' "$0" >&2
   exit 2
 }
 
@@ -44,24 +51,10 @@ for volume in json.load(sys.stdin)["services"].get("postgres", {}).get("volumes"
   dirname "${versions[0]}"
 }
 
-# Whether the OpenBao of the node's other machine leads: true, false, or nothing
-# when it gives no answer that says. sys/leader needs no token, and the
-# connection is trusted on the peer's committed certificate alone. Only is_self
-# counts: a follower goes on naming a leader that has died.
-peer_leads() { # peer_leads <letter> <address>
-  local pin="$FILONE_NODE_DIR/machines/$1/openbao.crt" answer
-  answer="$(curl -sS --connect-timeout 2 --max-time 5 --cacert "$pin" \
-    "https://$2:$FILONE_OPENBAO_API_PORT/v1/sys/leader" 2>/dev/null)" || return 0
-  python3 -c '
-import json, sys
-
-try:
-    leads = json.load(sys.stdin)["is_self"]
-except (ValueError, KeyError, TypeError):
-    leads = None
-if isinstance(leads, bool):
-    print(str(leads).lower())
-' <<<"$answer"
+# Written by stand-down and removed by resume. While it exists the machine does
+# not take the role, whatever its peer says.
+stand_down_record() {
+  printf '%s' "$FILONE_CONTROL_DIR/active-role-stood-down"
 }
 
 # Why this machine may not take the active role, or nothing when it may. The
@@ -82,6 +75,14 @@ claim_refusal() {
     echo "this machine runs without Postgres (FILONE_POSTGRES=false)"
     return
   }
+  [ ! -e "$(stand_down_record)" ] || {
+    echo "an operator stood this machine down; 'active-role.sh resume' takes the role again"
+    return
+  }
+  ! has_openbao_permit || {
+    echo "this machine's OpenBao is a non-voter, so this machine is a standby; promote-openbao.sh is the first step of making it active"
+    return
+  }
   local cluster
   cluster="$(postgres_cluster_dir 2>&1)" || {
     echo "${cluster#ERROR: }"
@@ -91,16 +92,15 @@ claim_refusal() {
     echo "the Postgres cluster in $cluster holds standby.signal, so it is a replica"
     return
   }
-  local letter address leads
+  local letter address
   while read -r letter address; do
     [ -n "$letter" ] || continue
-    leads="$(peer_leads "$letter" "$address")"
-    case "$leads" in
-      true)
+    case "$(peer_state "$letter" "$address")" in
+      promoted)
         echo "machine $letter's OpenBao leads the node, so machine $letter was promoted"
         return
         ;;
-      false) ;;
+      not-promoted) ;;
       *)
         echo "NOTE: machine $letter's OpenBao does not say whether it leads. Make sure machine $letter is not running the apps." >&2
         ;;
@@ -115,19 +115,62 @@ require_claimable() {
   [ -z "$refusal" ] || die "refusing the active role: $refusal"
 }
 
+# A running OpenBao is left alone, unless its container has no gate: that one
+# would start at every boot, so it is recreated with the gate.
+start_gated_openbao() {
+  open_gate "$FILONE_OPENBAO_GATE"
+  if ! container_running "$FILONE_BAO_CONTAINER" ||
+    ! binds_gate "$FILONE_BAO_CONTAINER" "$FILONE_OPENBAO_GATE"; then
+    start_openbao
+  fi
+  # A restarted OpenBao takes 15 to 30 seconds to elect its leader, and the
+  # apps cannot be deployed without one.
+  wait_for_bao_active ||
+    die "this machine's OpenBao has no leader, so the apps could not be deployed.
+       'docker logs $FILONE_BAO_CONTAINER' says why."
+}
+
 claim() {
   filone_init
+  # A switchover makes this machine's OpenBao the leader from the other one, so
+  # its permit may be out of date.
+  sync_openbao_permit
   require_claimable
-  open_apps_gate
+  start_gated_openbao
+  open_gate "$FILONE_APPS_GATE"
   echo "opened the apps gate; reconcile starts the apps"
   # --no-block: reconcile asks machine_is_active, which is true only once this
   # unit has finished starting.
   systemctl start --no-block filone-reconcile.service
 }
 
+# Runs at every clean shutdown too, when the control volume may be gone: the
+# apps need none of it, and OpenBao stops unless the permit can be read.
 release() {
+  echo "closing the apps gate"
   release_apps
-  echo "closed the apps gate"
+  if (filone_init && has_openbao_permit) 2>/dev/null; then
+    echo "OpenBao is a non-voter and goes on running"
+    return
+  fi
+  echo "closing OpenBao's gate"
+  rm -f "$FILONE_OPENBAO_GATE"
+  if container_running "$FILONE_BAO_CONTAINER"; then
+    echo "  stopping $FILONE_BAO_CONTAINER"
+    docker stop "$FILONE_BAO_CONTAINER" >/dev/null || die "could not stop $FILONE_BAO_CONTAINER"
+  fi
+}
+
+# filone-gates.service runs this after it has emptied the gate directory. A
+# non-voter's OpenBao may start with Docker; every other gate stays closed.
+boot() {
+  filone_init
+  if is_active_role_enforced && has_openbao_permit; then
+    open_gate "$FILONE_OPENBAO_GATE"
+    echo "opened OpenBao's gate: this machine's member is a non-voter"
+  else
+    echo "every gate stays closed"
+  fi
 }
 
 resume() {
@@ -137,17 +180,49 @@ resume() {
     echo "this machine already holds the active role"
     return
   fi
+  rm -f "$(stand_down_record)"
+  sync_openbao_permit
   require_claimable
-  # A restarted OpenBao takes 15 to 30 seconds to elect its leader, and the pass
-  # that the claim starts fails without one, to be retried only after a minute.
-  # An OpenBao that is not running is that pass's to start.
-  if container_running "$FILONE_BAO_CONTAINER"; then
-    wait_for_bao_active ||
-      die "this machine's OpenBao has no leader, so the apps could not be deployed.
-       'docker logs $FILONE_BAO_CONTAINER' says why."
-  fi
   systemctl start "$FILONE_ACTIVE_TARGET"
   echo "this machine holds the active role"
+}
+
+# The record first, so that a crash in between leaves a machine that does not
+# take the role back.
+stand_down() {
+  filone_init
+  is_active_role_enforced || die "FILONE_ACTIVE_ROLE is not true in /etc/fil-one/node.conf"
+  date -u +%Y-%m-%dT%H:%M:%SZ >"$(stand_down_record)"
+  sync "$(stand_down_record)" "$FILONE_CONTROL_DIR"
+  # The claim is named too: stopping the target alone returns while the claim's
+  # release is still stopping the apps and OpenBao.
+  systemctl stop "$FILONE_ACTIVE_TARGET" filone-claim.service
+  echo "this machine stood down; 'active-role.sh resume' takes the role again"
+}
+
+# What reconcile does on every pass of a machine without the role: take it back
+# when this machine was active last and every other machine says it does not
+# lead. A machine that gives no answer may be the one that leads, so silence is
+# a reason to wait, not to go on as resume does.
+take_back() {
+  filone_init
+  if ! is_active_role_enforced || machine_is_active; then return 0; fi
+  local refusal letter address
+  refusal="$(claim_refusal 2>/dev/null)" || die "could not check whether this machine may take the active role"
+  if [ -n "$refusal" ]; then
+    echo "  not taking the active role: $refusal"
+    return 0
+  fi
+  while read -r letter address; do
+    [ -n "$letter" ] || continue
+    if [ "$(peer_state "$letter" "$address")" != not-promoted ]; then
+      echo "  not taking the active role back: machine $letter's OpenBao does not say whether it was promoted"
+      return 0
+    fi
+  done <<<"$(openbao_peers "$FILONE_NODE_DIR" "${FILONE_MACHINE:-}")"
+  echo "  no other machine leads, so this machine takes the active role back"
+  systemctl start "$FILONE_ACTIVE_TARGET" ||
+    die "could not take the active role back; 'journalctl -u filone-claim.service' says why"
 }
 
 status() {
@@ -169,12 +244,16 @@ status() {
     fi
   fi
   if [ -e "$FILONE_APPS_GATE" ]; then echo "apps gate: open"; else echo "apps gate: closed"; fi
+  if [ -e "$FILONE_OPENBAO_GATE" ]; then echo "OpenBao gate: open"; else echo "OpenBao gate: closed"; fi
 }
 
 case "${1:-}" in
   claim) claim ;;
   release) release ;;
   resume) resume ;;
+  stand-down) stand_down ;;
+  take-back) take_back ;;
+  boot) boot ;;
   status) status ;;
   *) usage ;;
 esac

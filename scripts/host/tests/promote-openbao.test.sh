@@ -62,7 +62,7 @@ filone_init() {
   FILONE_NODE=staging/test FILONE_MACHINE=b
   FILONE_MACHINE_DIR="$STUB_STATE/node/machines/b"
   FILONE_CONTROL_DIR="$STUB_STATE/control" FILONE_BAO_CONTAINER=filone-openbao
-  FILONE_OPENBAO_CLUSTER_PORT=8201
+  FILONE_OPENBAO_CLUSTER_PORT=8201 FILONE_OPENBAO_GATE=/gate/openbao FILONE_NODE_DIR="$STUB_STATE/node"
   OPENBAO_NODE_ID=filone-staging-test-b
   OPENBAO_ADDRESS=192.0.2.20
   [ ! -e "$STUB_STATE/b-off-link" ] || OPENBAO_ADDRESS=""
@@ -71,6 +71,16 @@ openbao_peer_link() { [ -n "$FILONE_MACHINE_DIR" ] && [ -n "$OPENBAO_ADDRESS" ];
 bao_is_unsealed() { [ ! -e "$STUB_STATE/sealed" ]; }
 bao_is_active() { [ -e "$STUB_STATE/active" ]; }
 take_deploy_lock() { echo "take deploy lock" >>"$STUB_STATE/calls"; }
+remove_openbao_permit() { echo "remove permit" >>"$STUB_STATE/calls"; }
+sync_openbao_permit() { echo "sync permit" >>"$STUB_STATE/calls"; }
+# The machine takes its role at run time and may not run OpenBao while
+# gate-closed exists; peer-state is what machine a says about itself.
+is_active_role_enforced() { [ -e "$STUB_STATE/gate-closed" ]; }
+openbao_may_run() { [ ! -e "$STUB_STATE/gate-closed" ]; }
+openbao_peers() { echo "a 192.0.2.10"; }
+peer_state() { cat "$STUB_STATE/peer-state" 2>/dev/null || true; }
+open_gate() { echo "open gate $1" >>"$STUB_STATE/calls"; }
+start_openbao() { echo "start openbao" >>"$STUB_STATE/calls"; }
 raft_configuration() { cat "$STUB_STATE/configuration"; }
 raft_voters() {
   jq -r '[.data.config.servers[] | select(.voter) | .node_id] | join(" ")' <<<"$1"
@@ -236,6 +246,9 @@ check "gives the file the Raft directory's owner, readable by it alone" \
   called "install -o 100 -g 1000 -m 0600 /dev/stdin $STUB_STATE/control/openbao/raft/peers.json"
 check "holds the deploy lock" called "take deploy lock"
 check "restarts OpenBao" called "docker restart filone-openbao"
+check "takes the permit away before it writes the file, and reads it back at the end" \
+  test "$(grep -oE '^(remove permit|install|docker restart|sync permit)' "$STUB_STATE/calls" | tr '\n' ,)" = "remove permit,install,docker restart,sync permit,"
+check "starts nothing that runs already" not_called "start openbao"
 check "makes this machine a voter in autopilot's record" \
   called "bao operator raft promote filone-staging-test-b"
 check "says this machine leads" said "machine b leads the node's OpenBao as its only voter"
@@ -286,6 +299,26 @@ OPENBAO_RUNS_AS=filone-staging-test-other run_promote
 check "exits non-zero" failed
 check "says this machine does not lead" said "does not lead as the only voter"
 check "leaves autopilot alone" not_called "raft promote"
+show_output_on_failure "$before"
+
+new_case "a promotion cut short by a reboot, OpenBao's gate closed"
+touch "$STUB_STATE/gate-closed"
+before=$failures
+run_promote
+check "succeeds" succeeded
+check "opens the gate, starts OpenBao and goes on" \
+  test "$(grep -oE '^(open gate|start openbao|install)' "$STUB_STATE/calls" | tr '\n' ,)" = "open gate,start openbao,install,"
+show_output_on_failure "$before"
+
+new_case "OpenBao's gate closed on a machine that was replaced"
+touch "$STUB_STATE/gate-closed"
+echo promoted >"$STUB_STATE/peer-state"
+before=$failures
+run_promote
+check "exits non-zero" failed
+check "names the script that brings the machine back" said "rejoin-openbao.sh a"
+check "starts nothing" not_called "start openbao"
+check "changes nothing" wrote_no_peers_file
 show_output_on_failure "$before"
 
 new_case "an OpenBao that leads with another voter still listed"

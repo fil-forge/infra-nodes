@@ -61,7 +61,7 @@ filone_init() {
   FILONE_NODE=staging/test FILONE_NODE_DIR="$STUB_STATE/node" FILONE_MACHINE=b
   FILONE_MACHINE_DIR="$STUB_STATE/node/machines/b"
   FILONE_SEAL_TOKEN_FILE="$STUB_STATE/seal-token" FILONE_BAO_CONTAINER=filone-openbao
-  FILONE_OPENBAO_API_PORT=8210
+  FILONE_OPENBAO_API_PORT=8210 FILONE_OPENBAO_GATE=/gate/openbao
   OPENBAO_NODE_ID=filone-staging-test-b
   OPENBAO_ADDRESS=192.0.2.20
   [ ! -e "$STUB_STATE/b-off-link" ] || OPENBAO_ADDRESS=""
@@ -71,6 +71,13 @@ openbao_peers() { [ -e "$STUB_STATE/a-off-link" ] || echo "a 192.0.2.10"; }
 central_seal_addr() { echo https://central.example.invalid; }
 claim_seal_token() { echo "claim seal token" >>"$STUB_STATE/calls"; touch "$FILONE_SEAL_TOKEN_FILE"; }
 start_openbao() { echo "start openbao" >>"$STUB_STATE/calls"; }
+# The machine takes its role at run time while enforced exists. Its OpenBao may
+# not run while closed exists, and its store holds data while holds-data does.
+is_active_role_enforced() { [ -e "$STUB_STATE/enforced" ]; }
+openbao_may_run() { [ ! -e "$STUB_STATE/closed" ]; }
+bao_store_holds_data() { [ -e "$STUB_STATE/holds-data" ]; }
+open_gate() { echo "open gate $1" >>"$STUB_STATE/calls"; }
+sync_openbao_permit() { echo "sync permit, token ${BAO_TOKEN:+set}" >>"$STUB_STATE/calls"; }
 bao_is_initialised() { [ -e "$STUB_STATE/initialised" ]; }
 bao_is_unsealed() { [ -e "$STUB_STATE/initialised" ] && [ ! -e "$STUB_STATE/never-unseals" ]; }
 bao() {
@@ -195,6 +202,28 @@ check "checks machine a's certificate against its pin" \
 check "joins machine a as a non-voter, trusting the pins alone" \
   joined_with "docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 filone-openbao bao operator raft join -non-voter -leader-ca-cert=@/etc/openbao/tls/peers.crt https://192.0.2.10:8210"
 check "says it joined as a non-voter" said "machine b joined as a non-voter"
+check "records the permit while the root token can read the membership" \
+  called "sync permit, token set"
+check "opens no gate" not_called "open gate"
+show_output_on_failure "$before"
+
+new_case "a gated OpenBao on an empty store"
+touch "$STUB_STATE/enforced" "$STUB_STATE/closed"
+before=$failures
+run_join a
+check "succeeds" succeeded
+check "opens the gate before it starts OpenBao" \
+  test "$(grep -E '^(open gate|start openbao)' "$STUB_STATE/calls" | tr '\n' ,)" = "open gate /gate/openbao,start openbao,"
+show_output_on_failure "$before"
+
+new_case "a gated OpenBao on a store that may be a replaced leader's"
+touch "$STUB_STATE/enforced" "$STUB_STATE/closed" "$STUB_STATE/holds-data"
+before=$failures
+run_join a
+check "exits non-zero" failed
+check "names the script that moves the store aside" said "rejoin-openbao.sh moves it aside"
+check "opens no gate" not_called "open gate"
+check "starts nothing" not_called "start openbao"
 show_output_on_failure "$before"
 
 new_case "a second run"

@@ -28,6 +28,13 @@ take_deploy_lock
 
 echo "=== deploy platform ($FILONE_NODE) ==="
 
+# Every platform secret is in OpenBao, and Docker refuses to start OpenBao while
+# its gate is closed.
+openbao_may_run ||
+  die "this machine is idle: its OpenBao may not start without the active role.
+       'active-role.sh status' says why."
+ensure_openbao_gate
+
 # Before anything is started or stopped. On staging until its move to
 # PostgreSQL 18 is done, and nowhere else; lib.sh says why.
 require_reset_for_postgres_18

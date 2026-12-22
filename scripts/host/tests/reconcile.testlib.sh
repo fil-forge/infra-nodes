@@ -95,10 +95,10 @@ if [ "$1" = inspect ] && [[ " $* " == *"{{.State.Health.Status}}"* ]]; then
 fi
 [ "$1" != restart ] || [ ! -e "$STUB_STATE/docker-restart-fails" ] || exit 1
 # Every container that exists is running, OpenBao's included, so a pass renews
-# its tokens. The projects define no service and `docker ps` lists nothing, so
+# its tokens, unless a file openbao-stopped exists. The projects define no service and `docker ps` lists nothing, so
 # no service counts as stopped.
 if [ "$1" = inspect ] && [[ " $* " == *" -f {{.State.Running}} "* ]]; then
-  echo true
+  if [ "${*: -1}" = filone-openbao ] && [ -e "$STUB_STATE/openbao-stopped" ]; then echo false; else echo true; fi
   exit 0
 fi
 if [ "$1" = compose ] && [[ " $* " == *" config "*"--format json"* ]]; then
@@ -233,6 +233,11 @@ write_deploy_stub() {
     printf 'echo %s >>"$STUB_STATE/deploys"\n' "$name"
     # shellcheck disable=SC2016 # expanded by the stub, not here
     printf '[ ! -e "$STUB_STATE/fail-%s" ] || exit 1\n' "$name"
+    if [ "$name" = active-role.sh ]; then
+      # take-back takes the role while a file takes-role exists.
+      # shellcheck disable=SC2016 # expanded by the stub, not here
+      echo '[ ! -e "$STUB_STATE/takes-role" ] || touch "$STUB_STATE/target-running"'
+    fi
     if [ "$name" = deploy-apps.sh ]; then
       # shellcheck disable=SC2016 # expanded by the stub, not here
       echo '[ -f "$STUB_STATE/bao/ingot/hilt_proof" ] ||
@@ -279,6 +284,7 @@ ENV
   write_deploy_stub import-firewall.sh
   write_deploy_stub openbao-firewall.sh
   write_deploy_stub openbao-peer-cert.sh
+  write_deploy_stub active-role.sh
   touch "$ORIGIN_WORK/systemd/.keep"
   git -C "$ORIGIN_WORK" init --quiet -b main
   git -C "$ORIGIN_WORK" add -A
