@@ -44,13 +44,18 @@ x-piri-base: &piri-base
     # image older than fil-forge/piri#266 ignores it.
     PIRI_SERVER_PPROF_ADDRESS: 127.0.0.1:6060
     # Roots per AddRoots transaction, up from Piri's default of 10 (Shortcut
-    # 2167). Three transactions run at once and each confirms in about a
-    # minute, so 200 adds about 600 roots a minute. An import on 2026-12-17
-    # folded about 280 a minute, and at 50 the backlog grew by about 130 a
-    # minute. Serve reads it and init does not, so a change does not re-run
-    # init. It is an env var because `piri init` ignores `[pdp.aggregation]`
-    # in piri-base-config.toml.
+    # 2167). An import on 2026-12-17 folded about 280 roots a minute, and at
+    # 50 the backlog grew by about 130 a minute. Serve reads it and init does
+    # not, so a change does not re-run init. It is an env var because `piri
+    # init` ignores `[pdp.aggregation]` in piri-base-config.toml.
     PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 200
+    # AddRoots transactions in flight at once, up from Piri's default of 3.
+    # Each holds its slot until it confirms, about 200 seconds on average on
+    # 2026-12-22, when 3 slots confirmed about 50 an hour and the queue grew
+    # by about 11,000 roots an hour. Gas is spent as fast as roots are added,
+    # so a higher value empties the owner wallet sooner. A Piri image older
+    # than fil-forge/piri#316 ignores it.
+    PIRI_PDP_AGGREGATION_MANAGER_MAX_TASKS: 10
     # The Go heap's soft limit, about 90% of mem_limit below; change both
     # together. With GOGC at its default of 100 and no limit, the heap grows
     # to twice the live data before each collection: during an import on

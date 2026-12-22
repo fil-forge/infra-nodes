@@ -3506,10 +3506,12 @@ gives up on a batch, and its blobs wait until it is freed.
      failed on something that has passed.
 4. Each AddRoots transaction adds up to `pdp.aggregation.manager.batch_size` aggregates. The node's
    apps `compose.yml` sets it with `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE`: 200 on staging and
-   prod. Piri's default is 10. Three transactions run at once and each confirms in about a minute,
-   so a Piri adds about 3 × batch size aggregates a minute, 600 at 200. 98% of prod aggregates hold
-   one blob, so that is also about the number of blobs a minute, and larger aggregates would barely
-   raise it. Count the queued AddRoots tasks in the Piri's database:
+   prod. Piri's default is 10. `PIRI_PDP_AGGREGATION_MANAGER_MAX_TASKS` sets how many transactions
+   run at once: 10 on prod, and Piri's default of 3 on staging. Each holds its slot until it
+   confirms, which took about 200 seconds on average on prod on 2026-12-22, so a Piri adds up to
+   transactions at once × batch size aggregates in that time. 98% of prod aggregates hold one blob,
+   so that is also about the number of blobs, and larger aggregates would barely raise it. Count the
+   queued AddRoots tasks in the Piri's database:
 
    ```sh
    docker exec filone-platform-postgres-1 psql -U admin -d "piri_${n:?}" -Atc \
@@ -3529,7 +3531,9 @@ gives up on a batch, and its blobs wait until it is freed.
    `scripts/dev/addroots-load-test.sh` loads its Piris so that batches fill, and says how to read
    the result. It is an env var because `piri init` ignores
    `[pdp.aggregation]` in the base config. A new batch size applies only to aggregates folded after
-   the deploy; queued tasks keep theirs, so the current backlog still drains at the old rate. Post
+   the deploy; queued tasks keep theirs, so to drain the current backlog faster raise
+   `PIRI_PDP_AGGREGATION_MANAGER_MAX_TASKS` instead. That spends the owner wallet's FIL faster by
+   the same factor, so check its balance first. Post
    the alert, the queued task count and the logs' rate of confirmed transactions in `#filone-eng`.
 5. [Free stranded batches](#free-stranded-batches). Then, after 5 minutes, read the logs as in step
    2 again: `AddRoots transaction confirmed successfully` should appear. If AddRoots fails again,
@@ -3540,7 +3544,8 @@ gives up on a batch, and its blobs wait until it is freed.
 **Act the same or the next working day**, sooner if the balance is close to zero. The wallet holds
 under 20 FIL. It pays for every PDP transaction Piri sends, so when it runs out AddRoots, proving
 period scheduling and proving all stop. In December 2026 prod spent 0.27 to 0.49 FIL an hour, which
-makes 20 FIL two to three days.
+makes 20 FIL two to three days. That was with 3 AddRoots transactions at once. Prod now runs 10, so
+while roots are queued it can spend about three times as much, and 20 FIL may last under a day.
 
 1. Print the wallet's address on the host, as in step 3 of [Piri's proving period has not
    advanced](#piris-proving-period-has-not-advanced), and check that it matches the address in the
