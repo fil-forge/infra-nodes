@@ -5,6 +5,8 @@
 # - the openbao.damaged-* directories the damaged store was moved to before a
 #   restore;
 # - the openbao-drill-* directories simulate-openbao-loss.sh created;
+# - the openbao-before-rejoin-* directories rejoin-openbao.sh moved a machine's
+#   old store to;
 # - the seal-token.expired-* and bao-token.rejected-* files moved aside during a
 #   restore.
 #
@@ -47,7 +49,7 @@ while IFS= read -r path; do
   leftovers+=("$path")
 done < <(
   find "$FILONE_CONTROL_DIR" -mindepth 1 -maxdepth 1 -type d \
-    \( -name 'openbao.damaged-*' -o -name 'openbao-drill-*' \)
+    \( -name 'openbao.damaged-*' -o -name 'openbao-drill-*' -o -name 'openbao-before-rejoin-*' \)
   find "$(dirname "$FILONE_SEAL_TOKEN_FILE")" -mindepth 1 -maxdepth 1 \
     -name "$(basename "$FILONE_SEAL_TOKEN_FILE").expired-*"
   find "$(dirname "$FILONE_BAO_TOKEN_FILE")" -mindepth 1 -maxdepth 1 \

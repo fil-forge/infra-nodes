@@ -270,11 +270,15 @@ create_volume_dirs() {
   # SC2016: the Python program is quoted whole; nothing in it is for bash.
   # shellcheck disable=SC2016
   dirs="$(project_definition "$project" |
-    FILONE_CONTROL_DIR="$FILONE_CONTROL_DIR" FILONE_DATA_DIR="$FILONE_DATA_DIR" python3 -c '
+    FILONE_CONTROL_DIR="$FILONE_CONTROL_DIR" FILONE_DATA_DIR="$FILONE_DATA_DIR" \
+    PROJECT_DIR="$FILONE_NODE_DIR/$project" python3 -c '
 import json, os, re, sys
 
 roots = sys.argv[1:]
 known = {name: os.environ[name] for name in ("FILONE_CONTROL_DIR", "FILONE_DATA_DIR")}
+# Compose takes a source that starts with an unexpanded variable for a
+# relative path and puts the project directory in front of it.
+project_prefix = os.path.abspath(os.environ["PROJECT_DIR"]) + "/"
 
 def expand(source):
     def substitute(match):
@@ -289,7 +293,10 @@ for service in json.load(sys.stdin)["services"].values():
     for volume in service.get("volumes") or []:
         if volume.get("type") != "bind" or volume.get("target") == "/data/piri":
             continue
-        source = expand(volume["source"])
+        source = volume["source"]
+        if source.startswith(project_prefix + "$"):
+            source = source[len(project_prefix):]
+        source = expand(source)
         if any(source.startswith(root) for root in roots):
             print(source)
 ' "${roots[@]}")" ||
@@ -1969,6 +1976,10 @@ postgres_wal_unreported() {
 # versions.env, which is the point. A pin the node never applied shows up as a
 # mismatch instead of as agreement with itself.
 #
+# `machine` is the letter of the machine that wrote the document. Where a
+# node's entry point can route to either of two machines, it is how
+# route-to.sh tells which one answered.
+#
 # Public and unauthenticated, and it carries nothing else: a commit SHA from a
 # public repository and digests of public images.
 publish_node_status() {
@@ -2016,10 +2027,11 @@ publish_node_status() {
   jq -n \
     --arg node "$FILONE_NODE" \
     --arg stage "$STAGE" \
+    --arg machine "${FILONE_MACHINE:-}" \
     --arg published_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --argjson projects "$projects" \
     --argjson images "$images" \
-    '{node: $node, stage: $stage, published_at: $published_at,
+    '{node: $node, stage: $stage, machine: $machine, published_at: $published_at,
       projects: $projects, images: $images}' >"$tmp"
   chmod 0644 "$tmp"
   mv "$tmp" "$FILONE_STATE_DIR/filone-node-status.json"

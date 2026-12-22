@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The host firewall in front of OpenBao's ports on the node's peer link.
+# The host firewall in front of the ports only the node's other machines may
+# reach: OpenBao's on every machine, and Caddy's where machine.env says so.
 #
 #   openbao-firewall.sh           load the table that admits only the peers
 #   openbao-firewall.sh status    say what the loaded table admits, and fail when it
@@ -17,7 +18,7 @@
 # (openbao_peers in lib.sh), which are public; a node whose other machines are
 # not on the link yet drops every connection.
 #
-# A machine whose machine.env sets CADDY_ADMITS_PEERS_ONLY=true has the same
+# A machine whose machine.env sets FIREWALL_ADMITS_PEERS_ONLY=true has the same
 # rule cover its compose Caddy's ports, 80 and 443: staging's machine b, which
 # clients reach only through machine a's host Caddy. Without the setting those
 # ports stay open, as they must be on a machine clients connect to.
@@ -51,9 +52,10 @@ main() {
   esac
 }
 
-# The peers' addresses into PEERS, space-separated, and the ports only they may
-# reach into PORTS. Dies when this machine is not on the peer link, or a peer's
-# address is not a plain IPv4 address.
+# The peers' addresses into PEERS, space-separated, the ports only they may
+# reach into PORTS, and those ports' name for a message into GUARDED. Dies when
+# this machine is not on the peer link, or a peer's address is not a plain IPv4
+# address.
 load_peers() {
   local node_dir letter address
   [ -r "$NODE_CONF" ] || die "$NODE_CONF is missing"
@@ -75,11 +77,15 @@ load_peers() {
 
   # Ascending, as nft lists a set.
   PORTS="$FILONE_OPENBAO_CLUSTER_PORT, $FILONE_OPENBAO_API_PORT"
-  CADDY_ADMITS_PEERS_ONLY="$(machine_setting "$node_dir" "$FILONE_MACHINE" CADDY_ADMITS_PEERS_ONLY)"
-  case "${CADDY_ADMITS_PEERS_ONLY:=false}" in
-    true) PORTS="80, 443, $PORTS" ;;
+  GUARDED="OpenBao's peer ports"
+  FIREWALL_ADMITS_PEERS_ONLY="$(machine_setting "$node_dir" "$FILONE_MACHINE" FIREWALL_ADMITS_PEERS_ONLY)"
+  case "${FIREWALL_ADMITS_PEERS_ONLY:=false}" in
+    true)
+      PORTS="80, 443, $PORTS"
+      GUARDED="$GUARDED and Caddy's ports 80 and 443"
+      ;;
     false) ;;
-    *) die "CADDY_ADMITS_PEERS_ONLY in machines/$FILONE_MACHINE/machine.env is '$CADDY_ADMITS_PEERS_ONLY'; it must be true or false" ;;
+    *) die "FIREWALL_ADMITS_PEERS_ONLY in machines/$FILONE_MACHINE/machine.env is '$FIREWALL_ADMITS_PEERS_ONLY'; it must be true or false" ;;
   esac
 }
 
@@ -138,11 +144,10 @@ peers_match() {
 
 describe_peers() {
   if [ -z "$PEERS" ]; then
-    echo "no peer on the link yet: OpenBao's peer ports are closed to every address"
+    echo "no peer on the link yet: $GUARDED are closed to every address"
   else
-    echo "admitted to OpenBao's peer ports: $PEERS"
+    echo "admitted to $GUARDED: $PEERS"
   fi
-  [ "$CADDY_ADMITS_PEERS_ONLY" = false ] || echo "Caddy's ports 80 and 443 admit the same addresses"
 }
 
 apply() {
@@ -170,7 +175,7 @@ apply() {
 
 status() {
   if ! table_loaded; then
-    echo "nftables table $NFT_TABLE is missing or has lost its drop rule: OpenBao's peer ports admit every address."
+    echo "nftables table $NFT_TABLE is missing or has lost its drop rule: $GUARDED admit every address."
     echo "Run $(basename "$0") as root to load it."
     return 1
   fi
