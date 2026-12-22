@@ -183,10 +183,13 @@ elif ! machine_is_active; then
   release_apps
 fi
 # The unit that closes every gate at boot, before Docker can start a container
-# of the active role.
+# of the active role. Started here too: Docker wants it, so its first run would
+# otherwise come with the next restart of Docker and close an open gate then.
+# That first run closes the gate here instead, and ensure_apps_gate reopens it.
 if is_active_role_enforced; then
-  systemctl enable --quiet filone-gates.service
+  systemctl enable --quiet --now filone-gates.service
 fi
+ensure_apps_gate
 stamp_active_role
 
 deploy_platform=0

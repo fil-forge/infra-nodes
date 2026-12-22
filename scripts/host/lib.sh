@@ -232,6 +232,26 @@ machine_is_active() {
   systemctl is-active --quiet "$FILONE_ACTIVE_TARGET"
 }
 
+open_apps_gate() {
+  install -d -m 0700 -o root -g root "$FILONE_GATE_DIR"
+  : >"$FILONE_APPS_GATE"
+}
+
+# Reopen the apps gate on a machine that holds the active role and lost it. A
+# reconcile pass that read "no role" just before a claim finished closes the
+# gate that claim opened. The role is read again after the gate is open: the
+# target goes inactive before the release starts, so a release this read does
+# not see still has to close the gate.
+ensure_apps_gate() {
+  is_active_role_enforced && machine_is_active && [ ! -e "$FILONE_APPS_GATE" ] || return 0
+  open_apps_gate
+  if machine_is_active; then
+    echo "  reopened the apps gate, which was missing on the machine that holds the active role"
+  else
+    rm -f "$FILONE_APPS_GATE"
+  fi
+}
+
 # Take the apps down on a machine without the active role. The gate first, so
 # nothing can start an app again while they are stopped; then every container
 # of the apps project, Ingot first, since it writes through to the Piris.

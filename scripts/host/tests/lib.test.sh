@@ -607,6 +607,32 @@ status=0
 check "refuses, saying the machine does not hold the active role" \
   eval '[ "$status" -ne 0 ] && said "does not hold the active role"'
 
+# description | FILONE_ACTIVE_ROLE | what the target answers, one word a call | whether the gate is open after
+while IFS='|' read -r description role answers expected; do
+  new_case "ensure_apps_gate, $description"
+  # shellcheck disable=SC2030,SC2031 # each case sets them for its own subshell
+  (
+    FILONE_ACTIVE_ROLE="$role" FILONE_POSTGRES=true
+    FILONE_GATE_DIR="$CASE/gate" FILONE_APPS_GATE="$CASE/gate/apps"
+    systemctl() {
+      local answer="${answers%% *}"
+      answers="${answers#* }"
+      [ "$answer" = active ]
+    }
+    ensure_apps_gate >/dev/null
+  )
+  if [ "$expected" = open ]; then
+    check "leaves the gate open" test -e "$CASE/gate/apps"
+  else
+    check "leaves the gate closed" test ! -e "$CASE/gate/apps"
+  fi
+done <<'CASES'
+the target running|true|active active|open
+the target stopped|true|inactive inactive|closed
+the target stopped while the gate opens|true|active inactive|closed
+the role off|false|active active|closed
+CASES
+
 new_case "write_apps_gate_override"
 printf '%s\n' '{"services": {"ingot": {"restart": "unless-stopped"}, "piri-0": {"restart": "no"}}}' \
   >"$STUB_STATE/compose.json"

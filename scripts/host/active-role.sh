@@ -77,8 +77,7 @@ require_claimable() {
 claim() {
   filone_init
   require_claimable
-  install -d -m 0700 -o root -g root "$FILONE_GATE_DIR"
-  : >"$FILONE_APPS_GATE"
+  open_apps_gate
   echo "opened the apps gate; reconcile starts the apps"
   # --no-block: reconcile asks machine_is_active, which is true only once this
   # unit has finished starting.

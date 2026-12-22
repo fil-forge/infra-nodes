@@ -44,8 +44,11 @@ refuses to start it while the file is missing, at its own start and on `docker s
 - `compose_apps` adds the bind through an override it writes to `/run/fil-one/apps-gate.yml` from
   the apps project's `compose.yml`, so every service is gated, a new Piri from its first deploy.
 - `filone-gates.service` deletes the gate directory at boot, before Docker. `/run` is a tmpfs, but a
-  soft reboot keeps it. Reconcile enables the unit on a machine with the switch on.
-- Only the claim opens the gate. Nothing else creates the file.
+  soft reboot keeps it. Reconcile enables and starts the unit on a machine with the switch on, so
+  that its first run does not come with a later restart of Docker, which would close an open gate.
+- The claim opens the gate. Reconcile reopens it when it is missing on the machine that holds the
+  role, after that first run or after a pass that closed it just as a claim opened it, and closes it
+  again if the role went meanwhile. Nothing else creates the file.
 
 Postgres and OpenBao get their gates with replication to the standby: their evidence on the disk, a
 `standby.signal` and a permit written by the non-voter join, does not exist before then.
