@@ -65,7 +65,8 @@ cp "$SCRIPTS/deploy-compat.sh" "$HOST/"
 # render writes a change. STUB_ROUTERS=1 configures the routers;
 # STUB_BAD_ADDRESSES=1 has their addresses refused. STUB_ROUTERS_LEFT=1 has
 # router containers in the project. STUB_SERVER_UNHEALTHY=1 fails the server's
-# health wait.
+# health wait. STUB_NO_ROUTER_ROLE=1 leaves the routers' role's password out of
+# OpenBao.
 cat >"$HOST/lib.sh" <<'STUB'
 die() { echo "DIE: $*" >&2; exit 1; }
 listed() { [[ " $1 " == *" $2 "* ]]; }
@@ -87,12 +88,14 @@ take_deploy_lock() { :; }
 bao_is_unsealed() { :; }
 is_mount_root() { [ "${STUB_DATA_UNMOUNTED:-0}" != 1 ]; }
 ESTATE_BUCKETS_BAO_FIELD=buckets
-bao_has() { return 1; }
+bao_has() { [ "$2" = db_password_router ] && [ "${STUB_NO_ROUTER_ROLE:-0}" != 1 ]; }
 bao_get() {
   log "bao $1#$2"
   case "$2" in
     ledger_dsn) echo 'host=ledger.example dbname=pandora user=pandora_storage_server sslmode=verify-full' ;;
     accounts_dsn) echo 'host=accounts.example dbname=pandora' ;;
+    db_password_storage_server) echo storage-password ;;
+    db_password_router) echo router-password ;;
     *) echo value ;;
   esac
 }
@@ -246,6 +249,7 @@ before() { # before <pattern> <pattern>: both called, the first earlier
   [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
 }
 said() { grep -qF -- "$1" "$STUB_STATE/output"; }
+lacks() { ! grep -qF -- "$1" "$2"; } # lacks <text> <file>
 ALL=(compat-compat-pgbouncer compat-compat-ledger-pgbouncer compat-compat-server)
 ROUTERS=(compat-compat-router-storage compat-compat-router-fetch)
 
@@ -325,6 +329,10 @@ check "succeeds" test "$status" -eq 0
 check "renders the routers' certificate" called '^write router/cert.pem$'
 check "renders its key" called '^write router/key.pem$'
 check "renders the database password their lookups use" called '^write router/db-password$'
+check "gives them their read-only role's password" \
+  grep -qx router-password "$STUB_STATE/secrets/compat/router/db-password"
+check "has PgBouncer let their role in" \
+  grep -qx '"ist1_router_reader" "router-password"' "$STUB_STATE/secrets/compat/pgbouncer/userlist.txt"
 check "gives the routers' files to their user" called '^chown 10001:10001 .*/router/cert.pem'
 check "logs in once for both private images" test "$(grep -c '^login ' "$STUB_STATE/calls")" -eq 1
 check "pulls the routers' image" called '^pull registry.example/ist1-router:v1@'
@@ -344,6 +352,23 @@ check "says why" said "the routers' addresses in nodes/test/node.env: both are 1
 check "reads no secret" not_called '^bao '
 check "starts nothing" not_called ' up '
 check "keeps the retry" test -e "$STUB_STATE/state/compat-retry"
+
+export STUB_ROUTERS=1 STUB_NO_ROUTER_ROLE=1
+deploy "the routers configured, their role's password not in OpenBao" true
+unset STUB_ROUTERS STUB_NO_ROUTER_ROLE
+check "fails" test "$status" -ne 0
+check "says which field is missing" said "compat#db_password_router"
+check "starts nothing" not_called ' up '
+check "renders no router secret" not_called '^write router/'
+
+export STUB_NO_ROUTER_ROLE=1
+deploy "no routers, their role's password not in OpenBao" true
+unset STUB_NO_ROUTER_ROLE
+check "succeeds" test "$status" -eq 0
+check "leaves their role out of PgBouncer" \
+  lacks ist1_router_reader "$STUB_STATE/secrets/compat/pgbouncer/userlist.txt"
+check "keeps the server's roles in PgBouncer" \
+  grep -qx '"pandora_storage_server" "storage-password"' "$STUB_STATE/secrets/compat/pgbouncer/userlist.txt"
 
 export STUB_RUNNING=1 STUB_NETWORK_SUBNET=10.8.0.0/24
 deploy "the network left on another subnet" true "${ALL[@]}"

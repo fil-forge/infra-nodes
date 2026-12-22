@@ -48,6 +48,9 @@ SERVER_UID=10001
 # The routers' user in their image, which reads the certificate, its key and
 # the database password.
 ROUTER_UID=10001
+# The account database's read-only role the routers look shards up as, the
+# user in their ROUTER_DB (compat/compose.yml).
+ROUTER_DB_ROLE=ist1_router_reader
 COMPAT_SECRETS="$FILONE_SECRETS_DIR/compat"
 SERVER_SECRETS="$COMPAT_SECRETS/server"
 ACCOUNTS_PGBOUNCER_SECRETS="$COMPAT_SECRETS/pgbouncer"
@@ -334,12 +337,27 @@ COMPAT_DB_PASSWORD_STORAGE_SERVER="$(bao_get "$BAO_PATH" db_password_storage_ser
 COMPAT_DB_PASSWORD_LOCKER="$(bao_get "$BAO_PATH" db_password_locker)"
 plain_value "$BAO_PATH#db_password_storage_server" "$COMPAT_DB_PASSWORD_STORAGE_SERVER"
 plain_value "$BAO_PATH#db_password_locker" "$COMPAT_DB_PASSWORD_LOCKER"
-render_accounts write_secret_file "$ACCOUNTS_PGBOUNCER_SECRETS/userlist.txt" \
-  "$(import_pgbouncer_auth_line pandora_storage_server "$COMPAT_DB_PASSWORD_STORAGE_SERVER")
+# The routers' read-only role joins the auth file once its password is in
+# OpenBao, whether or not the routers are configured, so turning them on or off
+# leaves PgBouncer as it is.
+router_db_password=
+if bao_has "$BAO_PATH" db_password_router; then
+  router_db_password="$(bao_get "$BAO_PATH" db_password_router)"
+  plain_value "$BAO_PATH#db_password_router" "$router_db_password"
+fi
+[ "$routers" -eq 0 ] || [ -n "$router_db_password" ] ||
+  die "the routers are configured but OpenBao has no $FILONE_BAO_MOUNT/$BAO_PATH#db_password_router," \
+    "the password of their read-only role $ROUTER_DB_ROLE (docs/runbook/set-up-compat-server.md)"
+userlist="$(import_pgbouncer_auth_line pandora_storage_server "$COMPAT_DB_PASSWORD_STORAGE_SERVER")
 $(import_pgbouncer_auth_line locker "$COMPAT_DB_PASSWORD_LOCKER")"
+[ -z "$router_db_password" ] ||
+  userlist="$userlist
+$(import_pgbouncer_auth_line "$ROUTER_DB_ROLE" "$router_db_password")"
+render_accounts write_secret_file "$ACCOUNTS_PGBOUNCER_SECRETS/userlist.txt" "$userlist"
+unset userlist
 
 # The routers' client-facing certificate and its key, and the password of the
-# role their lookups use, pandora_storage_server, the daemons' own. Each PEM
+# read-only role their lookups use. Each PEM
 # gets a trailing newline, as deploy-apps.sh's do. Without the routers the
 # directory goes once they are removed, below.
 if [ "$routers" -eq 1 ]; then
@@ -352,7 +370,7 @@ if [ "$routers" -eq 1 ]; then
   render_routers write_secret_file "$ROUTER_SECRETS/key.pem" "$router_key
 "
   unset router_key
-  render_routers write_secret_file "$ROUTER_SECRETS/db-password" "$COMPAT_DB_PASSWORD_STORAGE_SERVER"
+  render_routers write_secret_file "$ROUTER_SECRETS/db-password" "$router_db_password"
   chown "$ROUTER_UID:$ROUTER_UID" "$ROUTER_SECRETS"/* ||
     die "could not give $ROUTER_SECRETS to the routers' user"
 fi
@@ -364,7 +382,7 @@ export COMPAT_LEDGER_DSN COMPAT_DB_PASSWORD_STORAGE_SERVER COMPAT_DB_PASSWORD_LO
 render_server render_template \
   "$FILONE_NODE_DIR/compat/templates/compat.env.tpl" "$FILONE_SECRETS_DIR/compat.env"
 unset COMPAT_LEDGER_DSN COMPAT_DB_PASSWORD_STORAGE_SERVER COMPAT_DB_PASSWORD_LOCKER \
-  COMPAT_S3_ACCESS_KEY_ID COMPAT_BUCKETS_FILE_LINE
+  COMPAT_S3_ACCESS_KEY_ID COMPAT_BUCKETS_FILE_LINE router_db_password
 
 # Each container reads its files as its own user; compose reads the env file as
 # root.
