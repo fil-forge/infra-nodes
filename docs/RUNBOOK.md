@@ -1126,7 +1126,8 @@ done
 Keep each owner wallet funded after registration. Piri sends every PDP transaction from it:
 creating the proof set, which carries a 0.1 FIL fee, adding pieces, scheduling proving periods,
 proving and draining piece deletions. The wallet pays the gas of each, and the proof fee of each
-proof. Nothing pages when a wallet runs low, so check the balances on a block explorer regularly.
+proof. [Piri's owner wallet is low on FIL](#piris-owner-wallet-is-low-on-fil) fires when one holds
+under 20 FIL, so a wallet funded only for registration sets it off.
 Storage itself is paid from the Filecoin Pay deposit of `PAYER_ADDRESS`, the payer that central's
 signing service signs for.
 
@@ -3336,7 +3337,7 @@ costs that day's proving period, and nothing more: once scheduling runs again, C
 2. In the Piri's shell, run `piri status`. If it fails, read the error as in [Before you
    start](#before-you-start), step 4. If it answers, go on: the task engine can still be stalled
    behind a node that answers, which the logs show.
-3. Check the owner wallet. An empty one stops scheduling and AddRoots without paging. Each Piri has
+3. Check the owner wallet. An empty one stops scheduling and AddRoots. Each Piri has
    its own; print its address on the host:
 
    ```sh
@@ -3533,6 +3534,28 @@ gives up on a batch, and its blobs wait until it is freed.
 5. [Free stranded batches](#free-stranded-batches). Then, after 5 minutes, read the logs as in step
    2 again: `AddRoots transaction confirmed successfully` should appear. If AddRoots fails again,
    go back to step 3. The alert clears when the oldest waiting blob is under 10 minutes old again.
+
+#### Piri's owner wallet is low on FIL
+
+**Act the same or the next working day**, sooner if the balance is close to zero. The wallet holds
+under 20 FIL. It pays for every PDP transaction Piri sends, so when it runs out AddRoots, proving
+period scheduling and proving all stop. In December 2026 prod spent 0.27 to 0.49 FIL an hour, which
+makes 20 FIL two to three days.
+
+1. Print the wallet's address on the host, as in step 3 of [Piri's proving period has not
+   advanced](#piris-proving-period-has-not-advanced), and check that it matches the address in the
+   alert. If they differ, stop and ask in `#filone-eng` before sending anything.
+2. Read the balance and how fast it is falling in Grafana Explore, with the node's name, such as
+   `prod/us-east-2`:
+
+   ```promql
+   piri_pdp_worker_balance_fil_FIL{node="<node>"}
+   ```
+
+3. Send FIL to that address, tFIL from a faucet on Calibration. Send enough for at least two weeks
+   at the current rate. The alert clears once the balance is 20 FIL or more.
+4. If the wallet had run out, check for batches Piri gave up on: [Free stranded
+   batches](#free-stranded-batches).
 
 ### Piri Postgres pool is saturated
 
