@@ -399,6 +399,45 @@ prometheus.relabel "caddy" {
 	}
 }
 
+// The IST-1 compatibility server's two routers, compat-router-storage and
+// compat-router-fetch, serve their counters on 9090. Each joins the filone
+// network for this scrape alone. Found through Docker, so a node that does not
+// run them scrapes nothing. Each router keeps its own service_name, as its
+// logs do, and the two are told apart by instance, <node>/<service>.
+discovery.relabel "compat_routers" {
+	targets = discovery.docker.containers.targets
+
+	rule {
+		source_labels = [
+			"__meta_docker_container_label_com_docker_compose_service",
+			"__meta_docker_network_name",
+			"__meta_docker_port_private",
+		]
+		separator = ";"
+		regex     = "compat-router-(?:storage|fetch);filone;9090"
+		action    = "keep"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		replacement   = sys.env("SERVICE_NAME_PREFIX") + "-$1"
+		target_label  = "service_name"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		replacement   = sys.env("FILONE_NODE") + "/$1"
+		target_label  = "instance"
+	}
+}
+
+prometheus.scrape "compat_routers" {
+	targets         = discovery.relabel.compat_routers.output
+	job_name        = "compat-router"
+	forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+	scrape_interval = "60s"
+}
+
 // Piri's and Ingot's metrics and traces, pushed over OTLP/HTTP to this receiver
 // on the filone network. compose.yml publishes no port for it, so nothing
 // outside that network reaches it. Piri pushes metrics every 30 seconds and

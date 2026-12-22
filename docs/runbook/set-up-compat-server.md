@@ -11,8 +11,11 @@ It stays off until `COMPAT_ENABLED=true` in `node.env`, and even then starts not
 setting is a placeholder. Clearing the flag drains the server, stops it, removes the project's
 containers and network, and forgets its deploy.
 
-No route reaches it from clients yet: the routers and their public addresses come in a later
-change.
+Clients reach it through two TLS routers, `compat-router-storage` and `compat-router-fetch`, each on
+443 of a public address of its own, since clients send no SNI. A router reads the login's account,
+looks up its shard through compat-pgbouncer, and relays the session to that shard. The routers start
+only once their image, both addresses and Caddy's bind address are set; until then the server runs
+without them, and a deploy removes any router left from before.
 
 ## Before switching it on
 
@@ -26,6 +29,11 @@ change.
   so the server does not start until the dataset is mounted. `deploy-compat.sh` stops while it
   is not a mount point, and gives its root to the shards' user, uid 10001, the first time.
 - **The lab check.** A commit killed halfway, and an Ingot upload that fails, both still land.
+- **For the routers, their read-only role.** The account database has `ist1_router_reader`, a login
+  role with `default_transaction_read_only` on, `USAGE` on the `public` schema, and `SELECT` on only
+  the columns the lookup reads: `avatar (username, storage_node_id)` and
+  `service_workers (storage_node_id, ip_addr, port, service_name, enabled)`. Its password goes in
+  OpenBao below.
 
 ## Settings
 
@@ -36,12 +44,19 @@ In `nodes/prod/us-east-2/node.env`:
 | `COMPAT_ENABLED` | `true` to run the project |
 | `COMPAT_DATA_CENTER_NAME` | the shards' data center name in the account database's topology rows; each shard is the cluster `<name>-NN` |
 | `COMPAT_PACK_S3_BUCKET` | the bucket new packs go to when there is no bucket list |
+| `COMPAT_STORAGE_PUBLIC_ADDRESS`, `COMPAT_FETCH_PUBLIC_ADDRESS` | the IPv4 addresses on the host that the storage and fetch routers publish 443 on, one per client name: each public address itself, or, behind the provider's NAT, the local address it forwards 443 to. Empty until the host has them |
+| `CADDY_BIND_ADDRESS` | the host's address for the primary public address, which Caddy then publishes 80 and 443 on alone. The routers need it set, and different from both of theirs, since Caddy otherwise holds 443 on every address |
 | `COMPAT_SUBNET` | the compat network's subnet, a private IPv4 range free on the host and apart from the VPC's and the tunnel's. The server takes its last usable address and compat-pgbouncer the one below, so neither moves on a recreate: the account database's routing rows name the server's address, and the tunnel's rules match compat-pgbouncer's. `deploy-compat.sh` prints both. Changing it means switching the project off for one pass first, since Compose does not change a network's subnet in place |
 
 The recovery public key and the serving lease name are the import service's,
 `IMPORT_SERVICE_RECOVERY_PUBLIC_KEY` and `IMPORT_SERVICE_LEASE_HOLDER`: one appliance is one site.
 With two lease names, a login is refused for up to 90 seconds after the import service touches the
-account. The server's image is pinned in `compat/versions.env`.
+account. The server's and the routers' images are pinned in `compat/versions.env`.
+
+Set `CADDY_BIND_ADDRESS` in a commit of its own, before the routers' addresses: the platform deploy
+recreates Caddy for it, which drops the node's public HTTPS for the few seconds Caddy takes to start.
+To take the routers off, clear their addresses first and `CADDY_BIND_ADDRESS` in a later commit, so
+the routers are gone before Caddy takes 443 on every address again.
 
 In the node's OpenBao, path `compat`:
 
@@ -52,7 +67,9 @@ In the node's OpenBao, path `compat`:
 | `ledger_dsn` | the pack ledger's DSN in keyword form, without a password, with `sslmode=verify-full` |
 | `ledger_password` | the ledger role's password |
 | `s3_access_key_id`, `s3_secret_key` | the server's own Ingot service key on the estate tenant, with the estate key's permissions. The capture boxes hold the estate key, which is revoked when capture ends, so the server does not share it |
-| `registry_username`, `registry_token` | a read-only pull credential for the server's private image |
+| `registry_username`, `registry_token` | a read-only pull credential for the server's and the routers' private images |
+| `router_certificate`, `router_key` | the routers' client-facing certificate chain and its private key, in PEM. Both routers serve the same pair. Needed only once the routers are configured |
+| `db_password_router` | the password of the routers' role `ist1_router_reader`. Once it is set, compat-pgbouncer's auth file has the role whether or not the routers are configured, so turning them on or off leaves PgBouncer running; adding it recreates compat-pgbouncer once. The routers need it |
 
 The site secret and the bucket list are the import service's, `import-service#site_secret` and
 `import-service#buckets`, so the server opens the packs the import service recorded and writes new
@@ -64,9 +81,13 @@ OpenBao yet; they are copied in by hand.
 ## Deploys
 
 `deploy-compat.sh` renders the secrets into `/run/fil-one/secrets/compat/` and `compat.env`, pulls
-the server's image with a registry login that lives on the secrets tmpfs only for the pull, then
-deploys compat-pgbouncer, compat-ledger-pgbouncer and the server, each healthy before the next. It
-recreates a service only when its image, its definition or a file it reads changed.
+the server's and the routers' images with a registry login that lives on the secrets tmpfs only for
+the pull, then deploys compat-pgbouncer, compat-ledger-pgbouncer, the server and the two routers,
+each healthy before the next. It recreates a service only when its image, its definition or a file
+it reads changed. A new certificate recreates both routers, and a router recreate drops only its
+own clients' sessions. A server recreate leaves the routers running: a client that logs in while its
+shard is down is held unread for a minute (`ROUTER_HOLD`) and then closed, so clients do not
+reconnect in a tight loop while the shards start.
 
 Before it recreates a running server it drains it: the drain stops the daemons, so clients
 disconnect and no new commit is queued, and waits until every queued commit has run. A drain that

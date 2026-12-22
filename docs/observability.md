@@ -553,6 +553,25 @@ off removes the stamp. Nothing yet alerts on a shard that runs and fails its com
 data volume filling. [Set up the compatibility server](runbook/set-up-compat-server.md) covers its
 settings and deploys.
 
+The two routers, `compat-router-storage` and `compat-router-fetch`, run once their image and public
+addresses are set, and log one JSON line per session under `service_name="...-compat-router-storage"`
+and `...-compat-router-fetch`. A session's line names the account by a 12-character hash of its
+username (`user`) and the shard by its compat address (`shard`), with the stage it ended at and why.
+Alloy scrapes each router's counters from port 9090 on the filone network every minute, under
+`job="compat-router"`, one `instance` per router (`<node>/compat-router-storage`):
+
+| Metric | What it counts |
+|---|---|
+| `router_connections_open`, `router_connections_held` | sessions open now, and clients held because their shard could not be reached |
+| `router_connections_accepted_total`, `router_connections_refused_total` | connections taken, and those closed at the cap (`ROUTER_MAX_CONNECTIONS`) |
+| `router_logins_total`, `router_logins_refused_total` | logins read, and openings the router refused as malformed or unsupported |
+| `router_lookups_total`, `router_lookup_unknown_total`, `router_lookup_errors_total`, `router_lookup_timeouts_total` | shard lookups in the account database, and those that found no account, failed or timed out |
+| `router_dial_failures_total` | shards that did not answer |
+| `router_db_up` | 1 while the router's database check every 15 seconds succeeds |
+
+The "Appliance container is not running" alert covers both routers while they run. Nothing yet
+alerts on `router_db_up` at 0, on held clients or on refusals at the cap.
+
 ### The import service
 
 On prod/us-east-2, `import-service` ships its container logs and cAdvisor metrics like the other

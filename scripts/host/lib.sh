@@ -1041,6 +1041,60 @@ compat_placeholders() {
   done
 }
 
+# The compat project's two routers, which take client connections on 443 of
+# two public addresses of their own.
+COMPAT_ROUTERS=(compat-router-storage compat-router-fetch)
+
+# The routers' settings still empty or PLACEHOLDER, one name per line, or
+# nothing once every one is set: their image pin, their two public addresses,
+# and Caddy's bind address, without which Caddy holds 443 on every address.
+# deploy-compat.sh runs the server without the routers while this prints
+# anything.
+compat_router_placeholders() {
+  local name
+  case "$(compat_pin COMPAT_ROUTER_IMAGE)" in "" | PLACEHOLDER) echo COMPAT_ROUTER_IMAGE ;; esac
+  for name in COMPAT_STORAGE_PUBLIC_ADDRESS COMPAT_FETCH_PUBLIC_ADDRESS CADDY_BIND_ADDRESS; do
+    case "${!name:-}" in "" | PLACEHOLDER) echo "$name" ;; esac
+  done
+}
+
+# Fails, saying why, unless the routers' two public addresses and Caddy's bind
+# address are three different IPv4 host addresses, since each takes 443 on its
+# own.
+compat_public_addresses_valid() { # compat_public_addresses_valid <storage> <fetch> <caddy>
+  python3 -c '
+import ipaddress, sys
+names = ["COMPAT_STORAGE_PUBLIC_ADDRESS", "COMPAT_FETCH_PUBLIC_ADDRESS", "CADDY_BIND_ADDRESS"]
+seen = {}
+for name, value in zip(names, sys.argv[1:]):
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        sys.exit("%s is not an IP address: %s" % (name, value))
+    if address.version != 4 or address.is_unspecified or address.is_loopback or address.is_multicast:
+        sys.exit("%s is not an IPv4 host address: %s" % (name, value))
+    if address in seen:
+        sys.exit("%s and %s are both %s; each needs 443 to itself" % (seen[address], name, value))
+    seen[address] = name
+' "$@"
+}
+
+# The compat services that should be running, one per line: every service the
+# project defines, less the routers while compat_router_placeholders prints
+# anything, since deploy-compat.sh does not start them then.
+compat_expected_services() {
+  local definition skip=0
+  definition="$(project_definition compat)" || return 1
+  [ -z "$(compat_router_placeholders)" ] || skip=1
+  python3 -c '
+import json, sys
+skip = set(sys.argv[2:]) if sys.argv[1] == "1" else set()
+for name in sorted(json.load(sys.stdin)["services"]):
+    if name not in skip:
+        print(name)
+' "$skip" "${COMPAT_ROUTERS[@]}" <<<"$definition"
+}
+
 # The compat network's fixed addresses, derived from COMPAT_SUBNET as
 # import_service_address derives the import service's: the server's, the last
 # usable one, then compat-pgbouncer's, the one below it. Docker's allocator

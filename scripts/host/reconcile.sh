@@ -260,7 +260,12 @@ if [ "$runs_apps" -eq 1 ]; then
       echo "  the compatibility server has a deploy to retry"
       deploy_compat=1
     else
-      stopped="$(stopped_services compat)"
+      # Less the routers while they are unconfigured: the server runs without
+      # them, and counting them stopped would redeploy every pass.
+      expected="$(compat_expected_services)" ||
+        die "could not read nodes/$FILONE_NODE/compat/compose.yml"
+      # shellcheck disable=SC2086 # one service name per word
+      stopped="$(stopped_services compat $expected)"
       if [ -n "$stopped" ]; then
         log_stopped compat "$stopped"
         deploy_compat=1

@@ -2,8 +2,9 @@
 # and apps, as the compatibility server's decision record
 # (fil-forge/infra-nodes#142) lays out. It runs only with COMPAT_ENABLED=true in
 # node.env, and deploy-compat.sh leaves it stopped while any of its settings is
-# a placeholder. Nothing here publishes a port: the routers that take client
-# connections, and their public addresses, come later.
+# a placeholder. The two routers take client connections on 443 of two public
+# addresses of their own and start only once their image and addresses are
+# set; until then the server runs without them.
 #
 # The server reads two databases, both through PgBouncer: the legacy account
 # database, the only writable copy of the account tables until the final
@@ -179,6 +180,75 @@ services:
       compat:
         ipv4_address: ${COMPAT_SERVER_ADDRESS:-}
       filone: {}
+
+  # The TLS routers, one per client name: clients send no SNI, so each name has
+  # a public address of its own and a router listening on its 443. A router
+  # reads the login's account, looks up its shard through compat-pgbouncer's
+  # transaction pool, and relays the session to that shard on the server's
+  # compat address. Same image and settings but for ROUTER_SERVICE. Each
+  # publishes on its own address from node.env; the default, loopback, renders
+  # in CI and is never started, since deploy-compat.sh starts them only once
+  # the addresses are set. The image runs as 10001 and binds 443 with no
+  # capability; its health check asks the router's own /healthz.
+  compat-router-storage: &router
+    image: ${COMPAT_ROUTER_IMAGE}
+    container_name: filone-compat-router-storage
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A held or relayed session holds two descriptors, and the router caps
+    # sessions at 16384 (ROUTER_MAX_CONNECTIONS).
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    depends_on:
+      compat-pgbouncer:
+        condition: service_healthy
+    environment:
+      ROUTER_SERVICE: storagedaemon
+      ROUTER_CERT_FILE: /run/router/cert.pem
+      ROUTER_KEY_FILE: /run/router/key.pem
+      # ist1_router_reader, a read-only role that can read only the columns
+      # the lookup uses, on the transaction pool. The hop stays on the compat
+      # network, so without TLS; the password is in ROUTER_DB_PASSWORD_FILE.
+      ROUTER_DB: postgres://ist1_router_reader@compat-pgbouncer:6432/pandora?sslmode=disable&connect_timeout=5
+      ROUTER_DB_PASSWORD_FILE: /run/router/db-password
+    ports:
+      - "${COMPAT_STORAGE_PUBLIC_ADDRESS:-127.0.0.1}:443:443"
+    # The certificate, its key and the database password, rendered by
+    # deploy-compat.sh into the secrets tmpfs and owned by the router's user.
+    volumes:
+      - type: bind
+        source: /run/fil-one/secrets/compat/router
+        target: /run/router
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/ist1-router", "-healthcheck"]
+      start_interval: 2s
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    # compat reaches compat-pgbouncer and the shards; filone is only for
+    # Alloy, which scrapes /metrics on 9090 there.
+    networks: [compat, filone]
+
+  compat-router-fetch:
+    <<: *router
+    container_name: filone-compat-router-fetch
+    environment:
+      ROUTER_SERVICE: fetchdaemon
+      ROUTER_CERT_FILE: /run/router/cert.pem
+      ROUTER_KEY_FILE: /run/router/key.pem
+      ROUTER_DB: postgres://ist1_router_reader@compat-pgbouncer:6432/pandora?sslmode=disable&connect_timeout=5
+      ROUTER_DB_PASSWORD_FILE: /run/router/db-password
+    ports:
+      - "${COMPAT_FETCH_PUBLIC_ADDRESS:-127.0.0.1}:443:443"
 
 networks:
   compat:
