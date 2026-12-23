@@ -1734,8 +1734,9 @@ piri_wallets_report() {
     1. Open https://faucet.reiers.io and solve the captcha at the top.
     2. Paste one address into the tFIL box and click Send tFIL. No
        account or wallet is needed.
-    3. Wait for "Drip complete" before the next address. The faucet
-       allows only a few claims a day from one IP address.
+    3. Wait for "Drip complete", close it, and solve the captcha again
+       for the next address. The faucet allows a claim or two a day
+       from one IP address.
 
   When the claims are done, check the balances again with
   scripts/host/check-piri-wallets.sh.

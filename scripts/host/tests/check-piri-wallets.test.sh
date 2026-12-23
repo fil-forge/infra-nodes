@@ -2,7 +2,7 @@
 # Tests for scripts/host/check-piri-wallets.sh and the wallet report
 # onboarding-request.sh prints, run from any machine:
 #
-#   scripts/host/tests/piri-wallets.test.sh
+#   scripts/host/tests/check-piri-wallets.test.sh
 #
 # A stub docker answers the apps project's service list and OpenBao's reads from
 # files in the case's state directory, and a stub cast answers the registry and
@@ -20,7 +20,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
 REAL_INSTALL="$(command -v install)"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/piri-wallets-test.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-piri-wallets-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 NODE=testnode

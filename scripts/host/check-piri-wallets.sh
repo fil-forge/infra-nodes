@@ -3,13 +3,12 @@
 # is registered in the provider registry, its balance, and how much to send it.
 #
 # Read-only. It reads each address from OpenBao, never a wallet's key, asks the
-# chain, and sends nothing. The addresses that need funds are listed last, one
-# per line, and on Calibration it says how to claim tFIL for each from the
-# faucet.
+# chain, and sends nothing. Each wallet's line says whether it needs funds and
+# how much, and on Calibration it says how to claim tFIL from the faucet.
 #
 # Run it before onboarding, which onboarding-request.sh does, and whenever a
 # Piri stops adding pieces or proving: every PDP transaction a Piri sends is
-# paid from its owner wallet, and nothing pages when one runs low.
+# paid from its owner wallet. An alert fires when one holds under 20 FIL.
 #
 # Env (lib.sh's piri_wallets_report says what each is for). sudo drops the
 # caller's environment, so pass them after it:

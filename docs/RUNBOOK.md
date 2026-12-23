@@ -1128,12 +1128,14 @@ faucet:
    then reads **Send tFIL**. No account or wallet is needed: the faucet sends to whatever address it
    is given.
 2. Paste one address into the tFIL box and click **Send tFIL**.
-3. Wait for **Drip complete**, about 30 seconds, before the next address.
+3. Wait for **Drip complete**, about 30 seconds, and close it. The captcha locks the page again
+   after each claim, so solve it again for the next address.
 
-Then run `check-piri-wallets.sh` again. An address still marked ⚠️ or 🆕 needs more, so claim again
-for it. The page states how much one claim sends. It refuses more than a few claims a day from one
-address or one IP address, and says when the next is allowed, so funding many new Piris can take
-more than a day.
+Then run `check-piri-wallets.sh` again. One claim sends far more than a Piri needs, so an address
+still marked ⚠️ or 🆕 did not get its claim: read what the page said, and claim again once it
+allows. It limits each IP address and each wallet address to a claim or two a day, and says when
+the next is allowed, so funding several new Piris from one machine takes days. For more, its
+"Need more?" note says whom to ask.
 
 It asks the chain through Glif's public endpoint. `PIRI_WALLET_RPC_URL`, `PIRI_WALLET_REGISTER`,
 `PIRI_WALLET_LOW` and `PIRI_WALLET_TOP_UP` change the endpoint and the amounts. sudo drops the
