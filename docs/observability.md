@@ -1093,6 +1093,7 @@ says why.
 | `postgres_replication_slot_retained_bytes` | The WAL the standby's slot holds back on the primary. Absent once the slot is lost |
 | `postgres_replication_slot_limit_bytes` | `max_slot_wal_keep_size`: a slot that retains more is lost, and its standby is seeded again |
 | `postgres_replication_last_switch_timestamp_seconds` | When this machine last switched mode, since its last boot |
+| `postgres_replication_hold_until_timestamp_seconds` | When a hold set with `postgres-sync.sh hold` ends. Present only while one lasts |
 
 The file is rewritten on every run, so its age says whether the watcher runs. While Postgres is
 stopped or does not answer, the file keeps its last values and goes stale; a machine that

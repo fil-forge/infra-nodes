@@ -500,6 +500,8 @@ a machine that publishes no Postgres to its peers|STUB_LINK=0
 a machine whose node.conf turns Postgres off|STUB_POSTGRES=0
 CASES
 
+held_until() { cat "$STUB_STATE/run/hold-until" 2>/dev/null; }
+
 before=$failures
 setup "a clock set back while the standby is silent"
 watch
@@ -546,11 +548,92 @@ check "waits for the first of them that is connected" \
 show_output_on_failure "$before"
 
 before=$failures
-setup "an argument"
-watch now
-check "fails" failed
-check "says what it takes" said "unknown argument: now"
+setup "a hold, on a primary in sync with a healthy standby"
+watch
+forget_calls
+watch_at 10 report-2
+watch hold 20
+check "succeeds" succeeded
+check "switches to asynchronous at once, so the standby can be stopped" cleared
+check "says until when" said "on hold for 20 minutes"
+check "records when the hold ends" test "$(held_until)" = "$((T0 + 10 + 1200))"
+check "reports asynchronous mode" reports "postgres_replication_synchronous 0"
+check "and the hold's end" reports "postgres_replication_hold_until_timestamp_seconds $((T0 + 10 + 1200))"
+forget_calls
+standby "" streaming report-3
+at 20
+watch
+watch_at 60 report-4
+watch_at 600 report-5
+check "the watcher leaves it asynchronous while the hold lasts, though the standby is healthy" changed_nothing
+watch_at 1211 report-6
+check "and restores synchronous mode once the hold has run out" restored
+check "forgetting the hold" test -z "$(held_until)"
+check "and no longer reporting it" not grep -q '^postgres_replication_hold_until' "$STUB_STATE/$prom"
 show_output_on_failure "$before"
+
+before=$failures
+setup "a hold that is released early"
+watch hold 60
+forget_calls
+standby "" streaming report-2
+at 10
+watch
+watch_at 45 report-3
+check "the watcher changes nothing while it holds" changed_nothing
+at 50
+watch release
+check "the release succeeds" succeeded
+check "says the watcher takes over" said "The hold is released"
+check "and restores at once, the standby having stayed healthy for the set time" restored
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold on a primary that is asynchronous already"
+standby "" streaming report-1
+watch hold 5
+check "succeeds" succeeded
+check "changes no setting" changed_nothing
+check "holds all the same" test "$(held_until)" = "$((T0 + 300))"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a setting someone turned on during a hold"
+watch hold 30
+forget_calls
+standby machine_b streaming report-2
+at 10
+watch
+check "is cleared again by the watcher's next run" cleared
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold on a standby"
+answer t machine_b "" "" f "" "" "$CAP"
+watch hold 20
+check "fails" failed
+check "says where to run it" said "Run it on the machine whose Postgres is the primary"
+check "holds nothing" test -z "$(held_until)"
+show_output_on_failure "$before"
+
+# description | the arguments | what the refusal says
+while IFS='|' read -r description arguments refusal; do
+  before=$failures
+  setup "$description"
+  # shellcheck disable=SC2086 # the arguments, one a word
+  watch $arguments
+  check "fails" failed
+  check "says why" said "$refusal"
+  check "asks Postgres nothing" not called "docker"
+  show_output_on_failure "$before"
+done <<'CASES'
+a hold with no length|hold|pass how many minutes to hold for
+a hold whose length is not a number|hold soon|pass how many minutes to hold for
+a hold of no minutes|hold 0|pass how many minutes to hold for
+a hold longer than a day|hold 1441|a hold lasts a day at most
+a release with an argument|release now|release takes no argument
+an argument that is no command|now|unknown argument: now
+CASES
 
 before=$failures
 setup "--help"

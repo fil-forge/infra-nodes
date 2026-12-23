@@ -31,6 +31,12 @@
 # On a standby it changes nothing: after a promotion the new primary's own
 # copy takes over. It never promotes, stops or restarts anything.
 #
+# Before a standby is stopped on purpose, `hold <minutes>` on the primary
+# switches it to asynchronous replication at once and keeps it there until the
+# time is up, so that the stop stalls no write. `release` ends a hold early.
+# After either, the primary waits for the standby again once it has been
+# healthy for the usual time. A hold is forgotten at a reboot.
+#
 # It reports to Alloy's textfile collector, as postgres_replication.prom:
 #
 #   postgres_replication_primary                 1 on a primary, 0 on a standby
@@ -47,6 +53,9 @@
 #   postgres_replication_last_switch_timestamp_seconds
 #                                                when this machine last
 #                                                switched, since its last boot
+#   postgres_replication_hold_until_timestamp_seconds
+#                                                when a hold ends, while one
+#                                                lasts
 #
 # A standby reports the first alone. A machine that publishes no Postgres to
 # its peers, or whose node.conf turns Postgres off, gets no file, and a
@@ -59,18 +68,30 @@
 # hand, as root, to act now.
 #
 # Usage:
-#   scripts/host/postgres-sync.sh
+#   scripts/host/postgres-sync.sh                   one run of the watcher
+#   scripts/host/postgres-sync.sh hold <minutes>    asynchronous for that long
+#   scripts/host/postgres-sync.sh release           end a hold
 set -euo pipefail
 
 # shellcheck source=lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
-case "${1:-}" in
-  "") ;;
+command="${1:-watch}" hold_minutes=""
+case "$command" in
+  watch) [ "$#" -le 1 ] || die "unknown argument: $2" ;;
   -h | --help)
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
     exit 0
     ;;
+  hold)
+    [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] && [ "$#" -eq 2 ] ||
+      die "pass how many minutes to hold for, such as: $(basename "$0") hold 30"
+    # A hold that outlives the work it was for leaves the node asynchronous
+    # with nobody watching.
+    [ "$2" -le 1440 ] || die "a hold lasts a day at most; $2 minutes is longer"
+    hold_minutes="$2"
+    ;;
+  release) [ "$#" -eq 1 ] || die "release takes no argument" ;;
   *) die "unknown argument: $1" ;;
 esac
 [ "$(id -u)" -eq 0 ] || die "must run as root"
@@ -88,10 +109,15 @@ filone_init
 PROM="$FILONE_METRICS_DIR/postgres_replication.prom"
 watching=1
 { postgres_peer_link && machine_runs_postgres; } || watching=0
+if [ "$watching" -eq 0 ] && [ "$command" != watch ]; then
+  rm -f "$PROM"
+  die "this machine publishes no Postgres to the node's other machines"
+fi
 
 container="$(postgres_container)" || die "could not ask Docker for the Postgres container"
 if [ -z "$container" ]; then
   [ "$watching" -eq 1 ] || rm -f "$PROM"
+  [ "$command" = watch ] || die "Postgres is not running on this machine"
   exit 0
 fi
 
@@ -173,6 +199,8 @@ if [ "$in_recovery" = t ]; then
   else
     rm -f "$PROM"
   fi
+  [ "$command" = watch ] ||
+    die "this machine's Postgres is a standby, which waits for no one. Run it on the machine whose Postgres is the primary."
   exit 0
 fi
 [ "$in_recovery" = f ] || die "Postgres did not say whether it is in recovery: '$in_recovery'"
@@ -257,6 +285,23 @@ else
   fi
 fi
 
+# A hold: until when the primary stays asynchronous whatever the standby does.
+case "$command" in
+  hold)
+    write_count hold-until $((now + hold_minutes * 60))
+    echo "Synchronous replication is on hold for $hold_minutes minutes: the primary commits alone, so its standby can be stopped. '$(basename "$0") release' ends the hold sooner."
+    ;;
+  release)
+    forget_count hold-until
+    echo "The hold is released: the primary waits for its standby again once it has been healthy for $FILONE_POSTGRES_SYNC_SETTLE seconds."
+    ;;
+esac
+hold_until="$(read_count hold-until)"
+if [ -n "$hold_until" ] && [ "$now" -ge "$hold_until" ]; then
+  forget_count hold-until
+  hold_until=""
+fi
+
 # --- The switch --------------------------------------------------------------
 
 # set_names <value, or "" to clear> <what stays true if it fails>
@@ -273,7 +318,7 @@ set_names() {
 synchronous=1
 if [ -z "$names" ]; then
   synchronous=0
-  if [ -n "$wanted" ] && [ "$healthy" -eq 1 ] &&
+  if [ -z "$hold_until" ] && [ -n "$wanted" ] && [ "$healthy" -eq 1 ] &&
     [ $((now - healthy_since)) -ge "$FILONE_POSTGRES_SYNC_SETTLE" ]; then
     set_names "$wanted" "the primary still commits alone"
     synchronous=1
@@ -283,6 +328,11 @@ elif [ "$names" != "$wanted" ]; then
   set_names "" "commits still wait for a standby that '$names' does not name"
   synchronous=0
   echo "synchronous_standby_names was '$names', which names no standby of this node: cleared, and the primary now commits alone (asynchronous replication)"
+elif [ -n "$hold_until" ]; then
+  set_names "" "commits still wait for the standby"
+  synchronous=0
+  [ "$command" = hold ] ||
+    echo "synchronous replication is on hold: cleared synchronous_standby_names again, and the primary commits alone (asynchronous replication)"
 elif [ "$available" -eq 0 ]; then
   silent=$((now - unavailable_since))
   if [ "$silent" -ge "$FILONE_POSTGRES_SYNC_SILENCE" ]; then
@@ -308,6 +358,8 @@ report=(
 switched="$(read_count last-switch)"
 [ -z "$switched" ] || report+=("$(gauge postgres_replication_last_switch_timestamp_seconds "$switched" \
   "When this machine last switched between synchronous and asynchronous replication, Unix time.")")
+[ -z "$hold_until" ] || report+=("$(gauge postgres_replication_hold_until_timestamp_seconds "$hold_until" \
+  "When the hold that keeps the primary asynchronous ends, Unix time.")")
 if [ "$watching" -eq 1 ]; then
   write_report "${report[@]}"
 else

@@ -159,6 +159,10 @@ machine's address on Servers.com's private network, which routes between the two
     off, would keep every commit waiting once its standby went away. Reconcile gives the watcher
     one last run before it disables the timer. Removing the watcher from the repository is the one
     case no run can cover: clear `synchronous_standby_names` on the primary before that merges.
+  - **A hold makes a planned stop free.** `postgres-sync.sh hold <minutes>` on the primary switches
+    it to asynchronous replication at once and keeps it there, so stopping the standby stalls no
+    write. The hold ends by itself, so a forgotten one does not leave the node asynchronous for
+    good ([sc-1546](https://app.shortcut.com/filone/story/1546)).
 
 A primary that has fallen back commits alone, and what it writes then is not on the standby. The
 metric and its alert report it, and so does the switch's line in the journal
