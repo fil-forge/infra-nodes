@@ -1311,7 +1311,7 @@ import_ledger_fields_export() { # import_ledger_fields_export <label> <dsn>
 }
 
 # Server connections each import service replica may hold, so none of its
-# threads ever waits for one: 16 import threads (IST1_IMPORT_THREADS in the
+# threads ever waits for one: up to 16 import threads (IST1_IMPORT_THREADS in the
 # apps compose.yml), a serving lease keeper for each, the 10 threads of its
 # request pool, its import lease heartbeat, and 2 spare. A heartbeat kept
 # waiting would let running imports' leases lapse.
