@@ -163,7 +163,9 @@ loaded_peers() {
 # loaded before a port was added, such as Postgres's, still has its drop rule
 # and its peers, and leaves that port open.
 ports_match() {
-  nft list table ip "$NFT_TABLE" 2>/dev/null | grep -qF "tcp dport { $PORTS } "
+  local listing
+  listing="$(nft list table ip "$NFT_TABLE" 2>/dev/null)" || return 1
+  grep -qF "tcp dport { $PORTS } " <<<"$listing"
 }
 
 peers_match() {
