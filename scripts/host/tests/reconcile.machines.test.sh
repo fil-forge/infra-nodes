@@ -50,6 +50,57 @@ check "says it runs no apps" said "this machine runs without Postgres, so it run
 check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"
 
+new_case "machine a with Postgres, the active role on, without the role"
+as_machine a true
+echo FILONE_ACTIVE_ROLE=true >>"$ROOT/etc/fil-one/node.conf"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys the platform" deployed deploy-platform.sh
+check "deploys no apps" not_deployed deploy-apps.sh
+check "says it does not hold the active role" said "this machine does not hold the active role, so it runs no apps"
+check "enables and starts the unit that closes the gates at boot" \
+  grep -qxF "systemctl enable --quiet --now filone-gates.service" "$STUB_STATE/calls"
+check "releases the apps" \
+  grep -qxF "docker ps -a --filter label=com.docker.compose.project=filone-apps --format {{.Names}}" "$STUB_STATE/calls"
+check "publishes that it does not hold the role" \
+  grep -qxF "filone_active_role 0" "$ROOT/mnt/fil-one/control/state/metrics/role.prom"
+show_output_on_failure "$before"
+
+new_case "machine a holding the active role, its gates unit never run"
+as_machine a true
+echo FILONE_ACTIVE_ROLE=true >>"$ROOT/etc/fil-one/node.conf"
+touch "$STUB_STATE/target-running"
+mkdir -p "$ROOT/run/fil-one/gate"
+touch "$ROOT/run/fil-one/gate/apps"
+before=$failures
+run_reconcile
+check "leaves the apps gate open" test -e "$ROOT/run/fil-one/gate/apps"
+check "has run the gates unit, so a Docker restart does not" test -e "$STUB_STATE/gates-unit-ran"
+check "deploys the apps" deployed deploy-apps.sh
+check "publishes that it holds the role" \
+  grep -qxF "filone_active_role 1" "$ROOT/mnt/fil-one/control/state/metrics/role.prom"
+show_output_on_failure "$before"
+
+new_case "machine a holding the active role, its gate missing"
+as_machine a true
+echo FILONE_ACTIVE_ROLE=true >>"$ROOT/etc/fil-one/node.conf"
+touch "$STUB_STATE/target-running" "$STUB_STATE/gates-unit-ran"
+before=$failures
+run_reconcile
+check "reopens the apps gate" test -e "$ROOT/run/fil-one/gate/apps"
+check "says so" said "reopened the apps gate"
+show_output_on_failure "$before"
+
+new_case "machine a with Postgres, the active role off"
+as_machine a true
+before=$failures
+run_reconcile
+check "deploys the apps" deployed deploy-apps.sh
+check "enables no gates unit" test -z "$(grep -F filone-gates.service "$STUB_STATE/calls")"
+check "publishes no role" test ! -e "$ROOT/mnt/fil-one/control/state/metrics/role.prom"
+show_output_on_failure "$before"
+
 new_case "machine b without Postgres, deployed, with retries left from before"
 as_machine b false
 deployed_at_head

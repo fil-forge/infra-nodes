@@ -1,0 +1,16 @@
+[Unit]
+# Closes every gate at boot, before Docker starts the containers that have a
+# restart policy. /run is a tmpfs, but a soft reboot keeps it, so the gates are
+# removed here rather than left to the reboot. Enabled by reconcile on a machine
+# whose node.conf sets FILONE_ACTIVE_ROLE=true.
+Description=FilOne gates closed at boot
+DefaultDependencies=no
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/rm -rf /run/fil-one/gate
+
+[Install]
+WantedBy=docker.service

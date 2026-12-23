@@ -158,11 +158,21 @@ STUB
 [ "${*: -1}" = / ] && echo 1 || echo 2
 STUB
 
-  # Nothing is enabled, so no snapshot is ever requested.
+  # Nothing is enabled, so no snapshot is ever requested, and no target runs
+  # unless a file target-running exists. Enabling a unit succeeds, and the first
+  # start of filone-gates.service, which --now or a Docker restart brings on,
+  # deletes the gates as the unit does.
   cat >"$bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "systemctl $*" >>"$STUB_STATE/calls"
-exit 1
+case "$*" in
+  "is-active --quiet filone-active.target") [ -e "$STUB_STATE/target-running" ] ;;
+  "enable --quiet --now filone-gates.service")
+    [ -e "$STUB_STATE/gates-unit-ran" ] || rm -rf "$GATE_DIR"
+    touch "$STUB_STATE/gates-unit-ran" ;;
+  enable*) ;;
+  *) exit 1 ;;
+esac
 STUB
 
   # The real install, without the root ownership a test run cannot set.
@@ -313,7 +323,7 @@ run_reconcile() {
   rm -rf "$COPY"
   cp -R "$SRC" "$COPY"
   : >"$STUB_STATE/deploys"
-  PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" FILONE_RECONCILE_COPY="$COPY" \
+  PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" GATE_DIR="$ROOT/run/fil-one/gate" FILONE_RECONCILE_COPY="$COPY" \
     bash "$COPY/reconcile.sh" >"$CASE/output" 2>&1 || status=$?
 }
 

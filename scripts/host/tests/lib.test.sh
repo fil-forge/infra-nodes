@@ -552,7 +552,99 @@ for script in deploy-apps.sh provision-apps.sh; do
   check "refuses a machine without Postgres before anything else" \
     test "$(grep -nx 'require_postgres_machine' "$SCRIPTS/$script" | cut -d: -f1)" \
     -eq "$(($(grep -nx 'filone_init' "$SCRIPTS/$script" | cut -d: -f1) + 1))"
+  check "then a machine without the active role" \
+    test "$(grep -nx 'require_active_machine' "$SCRIPTS/$script" | cut -d: -f1)" \
+    -eq "$(($(grep -nx 'require_postgres_machine' "$SCRIPTS/$script" | cut -d: -f1) + 1))"
 done
+
+# description | FILONE_ACTIVE_ROLE, or - for unset | the status, or die
+while IFS='|' read -r description setting expected; do
+  new_case "is_active_role_enforced, $description"
+  status=0
+  (
+    if [ "$setting" = - ]; then unset FILONE_ACTIVE_ROLE; else FILONE_ACTIVE_ROLE="$setting"; fi
+    is_active_role_enforced
+  ) 2>"$CASE/stderr" || status=$?
+  if [ "$expected" = die ]; then
+    # shellcheck disable=SC2016 # expanded by eval
+    check "refuses, saying it must be true or false" \
+      eval '[ "$status" -ne 0 ] && said "must be true or false"'
+  else
+    check "returns $expected" test "$status" -eq "$expected"
+  fi
+done <<'CASES'
+left out|-|1
+true|true|0
+false|false|1
+anything else|yes|die
+CASES
+
+# description | FILONE_ACTIVE_ROLE | FILONE_POSTGRES | whether filone-active.target runs | the status
+while IFS='|' read -r description role postgres running expected; do
+  new_case "machine_is_active, $description"
+  status=0
+  (
+    FILONE_ACTIVE_ROLE="$role" FILONE_POSTGRES="$postgres"
+    systemctl() { [ "$*" = "is-active --quiet filone-active.target" ] && [ "$running" = yes ]; }
+    machine_is_active
+  ) || status=$?
+  check "returns $expected" test "$status" -eq "$expected"
+done <<'CASES'
+the role off, with Postgres|false|true|no|0
+the role off, without Postgres|false|false|yes|1
+the role on, the target running|true|true|yes|0
+the role on, the target stopped|true|true|no|1
+CASES
+
+new_case "require_active_machine, the target stopped"
+status=0
+(
+  FILONE_ACTIVE_ROLE=true
+  systemctl() { return 3; }
+  require_active_machine
+) 2>"$CASE/stderr" || status=$?
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+check "refuses, saying the machine does not hold the active role" \
+  eval '[ "$status" -ne 0 ] && said "does not hold the active role"'
+
+# description | FILONE_ACTIVE_ROLE | what the target answers, one word a call | whether the gate is open after
+while IFS='|' read -r description role answers expected; do
+  new_case "ensure_apps_gate, $description"
+  # shellcheck disable=SC2030,SC2031 # each case sets them for its own subshell
+  (
+    FILONE_ACTIVE_ROLE="$role" FILONE_POSTGRES=true
+    FILONE_GATE_DIR="$CASE/gate" FILONE_APPS_GATE="$CASE/gate/apps"
+    systemctl() {
+      local answer="${answers%% *}"
+      answers="${answers#* }"
+      [ "$answer" = active ]
+    }
+    ensure_apps_gate >/dev/null
+  )
+  if [ "$expected" = open ]; then
+    check "leaves the gate open" test -e "$CASE/gate/apps"
+  else
+    check "leaves the gate closed" test ! -e "$CASE/gate/apps"
+  fi
+done <<'CASES'
+the target running|true|active active|open
+the target stopped|true|inactive inactive|closed
+the target stopped while the gate opens|true|active inactive|closed
+the role off|false|active active|closed
+CASES
+
+new_case "write_apps_gate_override"
+printf '%s\n' '{"services": {"ingot": {"restart": "unless-stopped"}, "piri-0": {"restart": "no"}}}' \
+  >"$STUB_STATE/compose.json"
+(
+  FILONE_NODE_DIR=nodes/test FILONE_APPS_GATE_OVERRIDE="$CASE/run/apps-gate.yml"
+  FILONE_APPS_GATE=/run/fil-one/gate/apps
+  write_apps_gate_override
+)
+gate_binds="$(jq -c '[.services | to_entries[] | {(.key): .value.volumes[0].source,
+  create: .value.volumes[0].bind.create_host_path}]' "$CASE/run/apps-gate.yml")"
+check "binds the apps gate into every service, one-shot ones too, refusing a missing file" \
+  test "$gate_binds" = '[{"ingot":"/run/fil-one/gate/apps","create":false},{"piri-0":"/run/fil-one/gate/apps","create":false}]'
 
 # The arguments compose_platform gives docker, one a line, under a machine b
 # whose node.conf sets FILONE_POSTGRES, and whose machine.env ships telemetry

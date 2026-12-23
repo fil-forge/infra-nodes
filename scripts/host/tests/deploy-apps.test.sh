@@ -64,6 +64,9 @@ filone_init() {
 require_postgres_machine() {
   [ "${STUB_NO_POSTGRES:-0}" -eq 0 ] || die "this machine runs without Postgres"
 }
+require_active_machine() {
+  [ "${STUB_STANDBY:-0}" -eq 0 ] || die "this machine does not hold the active role"
+}
 take_deploy_lock() { :; }
 bao_is_unsealed() { :; }
 require_apps_inputs() { :; }
@@ -194,6 +197,14 @@ check "fails" test "$status" -ne 0
 check "says why" said "this machine runs without Postgres"
 check "starts nothing" not_called "up .*"
 check "takes no gate" not_called "gate .*"
+check "stamps no success" not_called "stamp apps"
+
+echo "==> a machine without the active role"
+
+STUB_STANDBY=1 deploy "FILONE_ACTIVE_ROLE=true, the target stopped" "" "" "" ""
+check "fails" test "$status" -ne 0
+check "says why" said "does not hold the active role"
+check "starts nothing" not_called "up .*"
 check "stamps no success" not_called "stamp apps"
 
 echo
