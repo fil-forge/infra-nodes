@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Tests for scripts/host/switchover-openbao.sh, run from any machine with bash
-# 4.4 or later and jq:
+# Tests for scripts/host/openbao-role.sh switchover, run from any machine
+# with bash 4.4 or later and jq:
 #
-#   scripts/host/tests/switchover-openbao.test.sh
+#   scripts/host/tests/openbao-role.switchover.test.sh
 #
 # Covers the arguments and states it refuses, the order of a switchover
 # (promote, step down, demote), a run that picks up where an earlier one
 # stopped, a leadership this machine takes back, and a step-down after which no
 # machine is active.
 #
-# switchover-openbao.sh runs from a copy in a temporary directory, next to a
+# openbao-role.sh runs from a copy in a temporary directory, next to a
 # stub lib.sh that answers for the node's configuration and its OpenBao, with a
 # stub sleep first on PATH. Every bao call is appended to $STUB_STATE/calls.
 set -euo pipefail
@@ -26,7 +26,7 @@ done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/switchover-openbao-test.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/openbao-role-switchover-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 failures=0
@@ -48,7 +48,7 @@ check() { # check <description> <command...>
 HOST="$WORK/host"
 BIN="$WORK/bin"
 mkdir -p "$HOST" "$BIN"
-cp "$SCRIPTS/switchover-openbao.sh" "$HOST/"
+cp "$SCRIPTS/openbao-role.sh" "$HOST/"
 
 # This box is machine a, and machine b is the one to hand over to, both at
 # documentation addresses (RFC 5737). The files in $STUB_STATE are the node:
@@ -156,7 +156,7 @@ new_case() {
 run_switchover() {
   status=0
   PATH="$BIN:$PATH" SWITCHOVER_TRIES=3 SWITCHOVER_RETRY_SECONDS=0 \
-    bash "$HOST/switchover-openbao.sh" "$@" <<<"${ROOT_TOKEN-root-token}" >"$CASE/output" 2>&1 || status=$?
+    bash "$HOST/openbao-role.sh" switchover "$@" <<<"${ROOT_TOKEN-root-token}" >"$CASE/output" 2>&1 || status=$?
 }
 
 succeeded() { [ "$status" -eq 0 ]; }
@@ -180,7 +180,7 @@ STEP_DOWN="bao operator step-down"
 DEMOTE_SELF="bao operator raft demote filone-staging-test-a"
 DEMOTE_TARGET="bao operator raft demote filone-staging-test-b"
 
-echo "switchover-openbao.sh"
+echo "openbao-role.sh switchover"
 
 # --- What it refuses -----------------------------------------------------------
 

@@ -80,7 +80,7 @@ echo "[2/4] Starting OpenBao"
 if is_active_role_enforced; then
   if ! openbao_may_run && bao_store_holds_data; then
     die "this machine's OpenBao store holds data and nothing says it is a non-voter's, so it may
-       be the store of a leader that was replaced. rejoin-openbao.sh moves it aside and joins."
+       be the store of a leader that was replaced. 'openbao-role.sh rejoin' moves it aside and joins."
   fi
   open_gate "$FILONE_OPENBAO_GATE"
 fi

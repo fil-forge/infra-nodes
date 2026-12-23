@@ -76,8 +76,8 @@ opens only for a store that cannot lead.
 - **A running OpenBao is never stopped for want of a permit.** Between a promotion and the claim, the
   promoted machine leads without the role.
 - `join-openbao.sh` refuses a store that holds data and has no permit, since it may be a replaced
-  leader's; `rejoin-openbao.sh` moves it aside. `promote-openbao.sh` starts a gated OpenBao to finish
-  a promotion that a crash cut short, unless another machine was promoted.
+  leader's; `openbao-role.sh rejoin` moves it aside. `openbao-role.sh promote` starts a gated
+  OpenBao to finish a promotion that a crash cut short, unless another machine was promoted.
 
 ## Taking the role back
 

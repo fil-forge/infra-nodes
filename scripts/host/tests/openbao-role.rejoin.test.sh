@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for scripts/host/rejoin-openbao.sh, run from any machine with bash 4.4
-# or later and jq:
+# Tests for scripts/host/openbao-role.sh rejoin, run from any machine with
+# bash 4.4 or later and jq:
 #
-#   scripts/host/tests/rejoin-openbao.test.sh
+#   scripts/host/tests/openbao-role.rejoin.test.sh
 #
 # Covers what it refuses (a bad argument, this machine, a machine off the peer
 # link, a node id without the letter, an OpenBao that leads here, a machine to
@@ -10,7 +10,7 @@
 # an empty store, a re-run on a machine that follows the leader already, and a
 # join that fails.
 #
-# rejoin-openbao.sh runs from a copy in a temporary directory, next to a stub
+# openbao-role.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for the node's configuration and its OpenBao, and a stub
 # join-openbao.sh. Stub docker, curl and date commands come first on PATH. Every
 # pause, stop, move, leader check and join is appended to $STUB_STATE/calls.
@@ -28,7 +28,7 @@ done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/rejoin-openbao-test.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/openbao-role-rejoin-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 failures=0
@@ -50,7 +50,7 @@ check() { # check <description> <command...>
 HOST="$WORK/host"
 BIN="$WORK/bin"
 mkdir -p "$HOST" "$BIN"
-cp "$SCRIPTS/rejoin-openbao.sh" "$HOST/"
+cp "$SCRIPTS/openbao-role.sh" "$HOST/"
 
 # This box is machine a at a documentation address (RFC 5737), off the peer
 # link while a-off-link exists, and machine b is on it unless b-off-link
@@ -132,7 +132,7 @@ new_case() {
 
 run_rejoin() {
   status=0
-  PATH="$BIN:$PATH" bash "$HOST/rejoin-openbao.sh" "$@" >"$CASE/output" 2>&1 || status=$?
+  PATH="$BIN:$PATH" bash "$HOST/openbao-role.sh" rejoin "$@" >"$CASE/output" 2>&1 || status=$?
 }
 
 ASIDE=openbao-before-rejoin-20261218T120000Z
@@ -164,7 +164,7 @@ show_output_on_failure() {
   sed 's/^/       | /' "$CASE/output"
 }
 
-echo "rejoin-openbao.sh"
+echo "openbao-role.sh rejoin"
 
 # --- What it refuses -----------------------------------------------------------
 

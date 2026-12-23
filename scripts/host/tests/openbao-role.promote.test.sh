@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Tests for scripts/host/promote-openbao.sh, run from any machine with bash 4.4
-# or later and jq:
+# Tests for scripts/host/openbao-role.sh promote, run from any machine with
+# bash 4.4 or later and jq:
 #
-#   scripts/host/tests/promote-openbao.test.sh
+#   scripts/host/tests/openbao-role.promote.test.sh
 #
 # Covers what it refuses (a machine off the peer link, a sealed OpenBao, an
 # entry that is missing or at another address, a leader that answers), the
 # peers.json it writes, the restart, the wait for this machine to lead as the
-# only voter, and the correction of autopilot's record.
+# only voter, and the correction of autopilot's record. Also what the script does
+# before any subcommand runs: a missing or unknown subcommand, and --help.
 #
-# promote-openbao.sh runs from a copy in a temporary directory, next to a stub
+# openbao-role.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for the node's configuration and its OpenBao. Stub
 # docker, stat, install and sleep commands come first on PATH. Every bao call,
 # install and restart is appended to $STUB_STATE/calls.
@@ -27,7 +28,7 @@ done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/promote-openbao-test.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/openbao-role-promote-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 failures=0
@@ -49,7 +50,7 @@ check() { # check <description> <command...>
 HOST="$WORK/host"
 BIN="$WORK/bin"
 mkdir -p "$HOST" "$BIN"
-cp "$SCRIPTS/promote-openbao.sh" "$HOST/"
+cp "$SCRIPTS/openbao-role.sh" "$HOST/"
 
 # This box is machine b at a documentation address (RFC 5737). Its OpenBao is
 # unsealed unless sealed exists and active once active exists. configuration is
@@ -157,11 +158,12 @@ new_case() {
   configuration true false
 }
 
-run_promote() {
+run_promote() { run_role promote "$@"; }
+run_role() { # run_role [argument...]: the script with these arguments alone
   status=0
   PATH="$BIN:$PATH" PROMOTE_TRIES=3 PROMOTE_RETRY_SECONDS=0 \
     OPENBAO_RUNS_AS="${OPENBAO_RUNS_AS-filone-staging-test-b}" \
-    bash "$HOST/promote-openbao.sh" "$@" >"$CASE/output" 2>&1 || status=$?
+    bash "$HOST/openbao-role.sh" "$@" >"$CASE/output" 2>&1 || status=$?
 }
 
 succeeded() { [ "$status" -eq 0 ]; }
@@ -169,6 +171,9 @@ failed() { [ "$status" -ne 0 ]; }
 said() { grep -qF -- "$1" "$CASE/output"; }
 called() { grep -qF -- "$1" "$STUB_STATE/calls"; }
 not_called() { ! called "$1"; }
+not_said() { ! said "$1"; }
+called_nothing() { [ ! -s "$STUB_STATE/calls" ]; }
+exited() { [ "$status" -eq "$1" ]; }
 wrote_no_peers_file() { not_called "install " && not_called "docker restart"; }
 peers_taken() { # peers_taken <expected JSON>
   [ "$(jq -c . "$STUB_STATE/peers-taken" 2>/dev/null)" = "$1" ]
@@ -178,7 +183,36 @@ show_output_on_failure() {
   sed 's/^/       | /' "$CASE/output"
 }
 
-echo "promote-openbao.sh"
+echo "openbao-role.sh promote"
+
+# --- The subcommand ------------------------------------------------------------
+
+# "promotes" is close to a real subcommand, and is not one.
+for arguments in "" "promotes" "demote b"; do
+  new_case "the subcommand '$arguments'"
+  before=$failures
+  # shellcheck disable=SC2086 # split into its words on purpose
+  run_role $arguments
+  check "exits 2" exited 2
+  check "prints the usage" said "scripts/host/openbao-role.sh switchover <letter"
+  check "leaves out the rest of the header" not_said "What it does, in order"
+  check "calls nothing" called_nothing
+  show_output_on_failure "$before"
+done
+
+for arguments in "--help" "-h" "promote --help" "switchover --help" "rejoin -h"; do
+  new_case "$arguments"
+  before=$failures
+  # shellcheck disable=SC2086 # split into its words on purpose
+  run_role $arguments
+  check "succeeds" succeeded
+  check "describes promote" said "Makes this machine's OpenBao the leader and only voter"
+  check "describes switchover" said "Hands the leadership from this machine's OpenBao"
+  check "describes rejoin" said "Rejoins this machine's OpenBao to the node's store"
+  check "ends before the code" not_said "set -euo pipefail"
+  check "calls nothing" called_nothing
+  show_output_on_failure "$before"
+done
 
 # --- What it refuses -----------------------------------------------------------
 
@@ -229,7 +263,7 @@ touch "$STUB_STATE/leader-answers"
 before=$failures
 run_promote
 check "exits non-zero" failed
-check "points at the switchover" said "run switchover-openbao.sh there"
+check "points at the switchover" said "run 'openbao-role.sh switchover' there"
 check "asks once, for 40 seconds, without retries" called "bao token renew timeout=40s retries=0"
 check "changes nothing" wrote_no_peers_file
 show_output_on_failure "$before"
@@ -316,7 +350,7 @@ echo promoted >"$STUB_STATE/peer-state"
 before=$failures
 run_promote
 check "exits non-zero" failed
-check "names the script that brings the machine back" said "rejoin-openbao.sh a"
+check "names the script that brings the machine back" said "openbao-role.sh rejoin a"
 check "starts nothing" not_called "start openbao"
 check "changes nothing" wrote_no_peers_file
 show_output_on_failure "$before"

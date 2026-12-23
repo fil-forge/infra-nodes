@@ -34,7 +34,7 @@ scripts/host/provision-host-token.sh
 2. On the standby, as root:
 
    ```sh
-   scripts/host/promote-openbao.sh
+   scripts/host/openbao-role.sh promote
    ```
 
    It needs no root token and asks nothing. It refuses when a write still finds a leader. It takes

@@ -100,7 +100,7 @@ nothing in `a`'s store.
 A non-voter never takes over by itself, so an operator moves the leader.
 
 A **promotion** makes a standby's OpenBao the leader and only voter after the leader is lost.
-`promote-openbao.sh` does it with OpenBao's `peers.json` recovery, on the standby:
+`openbao-role.sh promote` does it with OpenBao's `peers.json` recovery, on the standby:
 
 - **The id and address come from the standby's own Raft configuration.** A standby reads it with no
   leader, and after its own restart. It is what the lost leader replicated, so it quotes both
@@ -118,7 +118,7 @@ A **promotion** makes a standby's OpenBao the leader and only voter after the le
 [Promote a standby's OpenBao](../runbook/promote-openbao.md) has the steps.
 
 A **switchover** hands the leadership from a working leader to a standby, which becomes the only
-voter. `switchover-openbao.sh` does it on the leader, under the root token:
+voter. `openbao-role.sh switchover` does it on the leader, under the root token:
 
 - **The standby votes before the leader steps down.** With one voter, a leader that steps down gets
   its leadership back. So the standby is made a voter, the leader steps down, and the machine that
@@ -136,7 +136,7 @@ voter. `switchover-openbao.sh` does it on the leader, under the root token:
 
 A **rejoin** brings the machine that led before back as a non-voter. It still holds its old store,
 in which it is the only voter, and started on it, OpenBao 2.7.3 took leadership back within a
-minute and served stale data. `rejoin-openbao.sh` moves that store aside, untouched, and runs
+minute and served stale data. `openbao-role.sh rejoin` moves that store aside, untouched, and runs
 `join-openbao.sh` on the empty one; the machine was a healthy non-voter in about five seconds, with
 its old node id or a new one. It refuses unless the machine to join answers as the leader, so a
 store is never emptied with no leader to copy it back from. Emptying the store is also the one

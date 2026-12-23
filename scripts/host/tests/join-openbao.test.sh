@@ -221,7 +221,7 @@ touch "$STUB_STATE/enforced" "$STUB_STATE/closed" "$STUB_STATE/holds-data"
 before=$failures
 run_join a
 check "exits non-zero" failed
-check "names the script that moves the store aside" said "rejoin-openbao.sh moves it aside"
+check "names the script that moves the store aside" said "'openbao-role.sh rejoin' moves it aside"
 check "opens no gate" not_called "open gate"
 check "starts nothing" not_called "start openbao"
 show_output_on_failure "$before"

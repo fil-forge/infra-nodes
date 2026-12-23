@@ -239,14 +239,14 @@ bao_is_initialised() {
 # holds every peer's committed pin, for a join run inside the container.
 #
 # A promotion makes a standby's OpenBao the leader and only voter after the
-# leader is lost. promote-openbao.sh does it, by rewriting the standby's own
-# Raft configuration.
+# leader is lost. 'openbao-role.sh promote' does it, by rewriting the standby's
+# own Raft configuration.
 #
 # A switchover hands leadership from a working leader to a non-voter, which
-# becomes the only voter. switchover-openbao.sh does it, on the leader.
+# becomes the only voter. 'openbao-role.sh switchover' does it, on the leader.
 #
 # A rejoin brings the machine that led before back as a non-voter, on an empty
-# store, and rejoin-openbao.sh does it.
+# store, and 'openbao-role.sh rejoin' does it.
 FILONE_OPENBAO_API_PORT=8210
 FILONE_OPENBAO_CLUSTER_PORT=8201
 # The openbao group of the pinned image, which has to read the key. The
@@ -337,7 +337,7 @@ raft_voters() { # raft_voters <configuration JSON>
 # which can follow a leader and never become one.
 #
 # The permit records what the Raft configuration said when it was last read, by
-# sync_openbao_permit: join-openbao.sh, switchover-openbao.sh, promote-openbao.sh
+# sync_openbao_permit: join-openbao.sh, openbao-role.sh's switchover and promote,
 # and every reconcile pass call it. It is written whether or not the switch is
 # on, so a machine that joined before has one when the switch is set.
 #
@@ -504,8 +504,8 @@ renew_ingot_regionkey_token() {
 # The Raft configuration is readable so report-openbao-peer.sh can count its
 # voters. It names the machines and their cluster addresses, nothing secret.
 #
-# A non-voter can be made a voter so promote-openbao.sh needs no root token: a
-# promotion ends by correcting autopilot's record of the promoted machine.
+# A non-voter can be made a voter so 'openbao-role.sh promote' needs no root
+# token: a promotion ends by correcting autopilot's record of the promoted machine.
 # Root on the machine can rewrite the Raft configuration anyway, which is what
 # a promotion does. Demoting a voter and stepping down stay with the root
 # token.

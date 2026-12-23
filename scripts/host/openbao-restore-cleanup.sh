@@ -5,8 +5,8 @@
 # - the openbao.damaged-* directories the damaged store was moved to before a
 #   restore;
 # - the openbao-drill-* directories simulate-openbao-loss.sh created;
-# - the openbao-before-rejoin-* directories rejoin-openbao.sh moved a machine's
-#   old store to;
+# - the openbao-before-rejoin-* directories 'openbao-role.sh rejoin' moved a
+#   machine's old store to;
 # - the seal-token.expired-* and bao-token.rejected-* files moved aside during a
 #   restore.
 #

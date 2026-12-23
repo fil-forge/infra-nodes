@@ -80,7 +80,7 @@ claim_refusal() {
     return
   }
   ! has_openbao_permit || {
-    echo "this machine's OpenBao is a non-voter, so this machine is a standby; promote-openbao.sh is the first step of making it active"
+    echo "this machine's OpenBao is a non-voter, so this machine is a standby; 'openbao-role.sh promote' is the first step of making it active"
     return
   }
   local cluster

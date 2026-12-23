@@ -16,7 +16,7 @@ When the leader is lost, [promote the standby's OpenBao](promote-openbao.md) ins
 2. On the machine whose OpenBao leads, as root, with the letter of the machine to hand over to:
 
    ```sh
-   scripts/host/switchover-openbao.sh b
+   scripts/host/openbao-role.sh switchover b
    ```
 
    It asks for the root token, and takes about half a minute. Reads and transit operations go on

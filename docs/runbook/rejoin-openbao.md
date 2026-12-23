@@ -50,7 +50,7 @@ alone.
 On the machine that led before, as root, naming the leader's letter:
 
 ```sh
-scripts/host/rejoin-openbao.sh <letter of the leader>
+scripts/host/openbao-role.sh rejoin <letter of the leader>
 ```
 
 It refuses, changing nothing, when this machine's own OpenBao is active, or any of the above is
