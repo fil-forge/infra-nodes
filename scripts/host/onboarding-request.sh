@@ -127,10 +127,10 @@ cat <<INFO
 
 Keep each owner wallet funded after registration. Piri sends every PDP
 transaction from it, from creating the proof set (a 0.1 FIL fee) to the proofs,
-and pays their gas and proof fees from its balance. Nothing pages when a wallet
-runs low; scripts/host/check-piri-wallets.sh prints the balances again. Storage itself
-is paid from the Filecoin Pay deposit of PAYER_ADDRESS, the payer that central's
-signing service signs for.
+and pays their gas and proof fees from its balance. An alert fires when one
+holds under 20 FIL, and scripts/host/check-piri-wallets.sh prints the balances
+again. Storage itself is paid from the Filecoin Pay deposit of PAYER_ADDRESS,
+the payer that central's signing service signs for.
 
 Every run above writes the same ingot-proof.txt, and that is intended. The file
 holds hilt's delegation to this region's Ingot, addressed to the DID above, and
