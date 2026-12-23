@@ -189,6 +189,140 @@ require_postgres_machine() {
        so it runs no apps. $(basename "$0") is for the node's machine that runs them."
 }
 
+# --- The active role -------------------------------------------------------
+
+# The active role is runtime state: filone-active.target is running on the one
+# machine that runs the apps, and git never says which machine that is. The
+# target has no [Install] section, so every machine boots without the role.
+# docs/decisions/2026-12-active-role.md says how a machine takes and gives it
+# up.
+#
+# A machine runs this way only while FILONE_ACTIVE_ROLE=true is in its
+# /etc/fil-one/node.conf, a switch like FILONE_POSTGRES. Without it a machine
+# that runs Postgres runs the apps, as it always has.
+FILONE_ACTIVE_TARGET=filone-active.target
+
+# The gates. Each container of the active role bind-mounts its gate file with
+# create_host_path: false, so Docker refuses to start it, also at its own start
+# after a reboot, while the file is missing. filone-gates.service empties the
+# directory at every boot, before Docker starts. The apps have one gate and
+# OpenBao another; lib/openbao.sh says when OpenBao's opens. Postgres gets its
+# own with replication to the standby.
+FILONE_GATE_DIR=/run/fil-one/gate
+FILONE_APPS_GATE="$FILONE_GATE_DIR/apps"
+FILONE_OPENBAO_GATE="$FILONE_GATE_DIR/openbao"
+# The overrides that add the gates: the apps project's, written by compose_apps,
+# and the platform's, written by platform_project_args.
+FILONE_APPS_GATE_OVERRIDE=/run/fil-one/apps-gate.yml
+FILONE_OPENBAO_GATE_OVERRIDE=/run/fil-one/openbao-gate.yml
+
+# Whether this machine takes the active role at run time, from
+# FILONE_ACTIVE_ROLE in /etc/fil-one/node.conf; false when it is left out.
+is_active_role_enforced() {
+  case "${FILONE_ACTIVE_ROLE:-false}" in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) die "FILONE_ACTIVE_ROLE in /etc/fil-one/node.conf is '$FILONE_ACTIVE_ROLE'; it must be true or false." ;;
+  esac
+}
+
+# Whether this machine runs the apps now. Reconcile and the deploy scripts ask
+# this and nothing else.
+machine_is_active() {
+  if ! is_active_role_enforced; then
+    machine_runs_postgres
+    return
+  fi
+  systemctl is-active --quiet "$FILONE_ACTIVE_TARGET"
+}
+
+open_gate() { # open_gate <gate file>
+  install -d -m 0700 -o root -g root "$FILONE_GATE_DIR"
+  : >"$1"
+}
+
+# Whether a container bind-mounts a gate file. One that does not was created
+# before the switch was set, and Docker starts it gate or no gate.
+binds_gate() { # binds_gate <container> <gate file>
+  local mounts
+  mounts="$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$1")" ||
+    die "could not inspect $1"
+  grep -qxF "$2" <<<"$mounts"
+}
+
+# Reopen the apps gate on a machine that holds the active role and lost it. A
+# reconcile pass that read "no role" just before a claim finished closes the
+# gate that claim opened. The role is read again after the gate is open: the
+# target goes inactive before the release starts, so a release this read does
+# not see still has to close the gate.
+ensure_apps_gate() {
+  is_active_role_enforced && machine_is_active && [ ! -e "$FILONE_APPS_GATE" ] || return 0
+  open_gate "$FILONE_APPS_GATE"
+  if machine_is_active; then
+    echo "  reopened the apps gate, which was missing on the machine that holds the active role"
+  else
+    rm -f "$FILONE_APPS_GATE"
+  fi
+}
+
+# Take the apps down on a machine without the active role. The gate first, so
+# nothing can start an app again while they are stopped; then every container
+# of the apps project, Ingot first, since it writes through to the Piris.
+#
+# A container without the gate bind, one deployed before the switch was set,
+# is removed as well: Docker would start it again at its next start, gate or
+# no gate. The next deploy on the active machine recreates it with the bind;
+# its data is on bind mounts. Runs at every clean shutdown too, so it needs no
+# control volume.
+release_apps() {
+  rm -f "$FILONE_APPS_GATE"
+  local containers container running
+  containers="$(docker ps -a --filter label=com.docker.compose.project=filone-apps \
+    --format '{{.Names}}')" || die "could not list the filone-apps containers"
+  for container in $(grep -x filone-ingot <<<"$containers" || true) \
+    $(grep -vx filone-ingot <<<"$containers" || true); do
+    running="$(docker inspect -f '{{.State.Running}}' "$container")" ||
+      die "could not inspect $container"
+    if [ "$running" = true ]; then
+      echo "  stopping $container"
+      docker stop "$container" >/dev/null || die "could not stop $container"
+    fi
+    if ! binds_gate "$container" "$FILONE_APPS_GATE"; then
+      echo "  removing $container, which has no apps gate"
+      docker rm "$container" >/dev/null || die "could not remove $container"
+    fi
+  done
+}
+
+# Publish whether this machine holds the active role, for Alloy's textfile
+# collector: filone_active_role 1 or 0, in role.prom. A machine without the
+# switch publishes nothing, and its old file is removed.
+stamp_active_role() {
+  local value=0 tmp
+  if ! is_active_role_enforced; then
+    rm -f "$FILONE_METRICS_DIR/role.prom"
+    return 0
+  fi
+  ! machine_is_active || value=1
+  mkdir -p "$FILONE_METRICS_DIR"
+  tmp="$(mktemp "$FILONE_METRICS_DIR/.role.XXXXXX")"
+  {
+    echo "# HELP filone_active_role Whether this machine holds the node's active role and runs the apps."
+    echo "# TYPE filone_active_role gauge"
+    echo "filone_active_role $value"
+  } >"$tmp"
+  chmod 0644 "$tmp"
+  mv "$tmp" "$FILONE_METRICS_DIR/role.prom"
+}
+
+# Stop a script that runs or provisions the apps on a machine without the
+# active role, after require_postgres_machine.
+require_active_machine() {
+  machine_is_active ||
+    die "this machine does not hold the active role ($FILONE_ACTIVE_TARGET is not running),
+       so it runs no apps. 'active-role.sh status' says why."
+}
+
 # A setting in a machine's machine.env, read without sourcing the file, so a
 # script on one machine can read another's without taking on its settings.
 # Prints the value of the file's last line for the setting, or nothing when the
@@ -446,7 +580,8 @@ sync_systemd_units() {
   self_unit="$(current_service_unit)"
 
   shopt -s nullglob
-  for unit in "$FILONE_CHECKOUT"/systemd/filone-*.service "$FILONE_CHECKOUT"/systemd/filone-*.timer; do
+  for unit in "$FILONE_CHECKOUT"/systemd/filone-*.service "$FILONE_CHECKOUT"/systemd/filone-*.timer \
+    "$FILONE_CHECKOUT"/systemd/filone-*.target; do
     name="$(basename "$unit")"
     wanted+="$name"$'\n'
     cmp -s "$unit" "/etc/systemd/system/$name" && continue
@@ -460,7 +595,8 @@ sync_systemd_units() {
   #
   # Timers before services, because a service stopped while its timer is still
   # enabled gets started again on the timer's next tick.
-  for unit in /etc/systemd/system/filone-*.timer /etc/systemd/system/filone-*.service; do
+  for unit in /etc/systemd/system/filone-*.timer /etc/systemd/system/filone-*.service \
+    /etc/systemd/system/filone-*.target; do
     name="$(basename "$unit")"
     grep -qxF "$name" <<<"$wanted" && continue
     echo "  removing $name, which the checkout no longer has"
@@ -635,16 +771,55 @@ compose_platform() {
 }
 
 compose_apps() {
-  local machine_env=()
+  local machine_env=() gate=()
   [ -z "$FILONE_MACHINE_DIR" ] || machine_env=(--env-file "$FILONE_MACHINE_DIR/machine.env")
+  if is_active_role_enforced; then
+    write_apps_gate_override
+    gate=(-f "$FILONE_NODE_DIR/apps/compose.yml" -f "$FILONE_APPS_GATE_OVERRIDE")
+  fi
   docker compose \
     --project-directory "$FILONE_NODE_DIR/apps" \
     -p filone-apps \
+    ${gate[@]+"${gate[@]}"} \
     --env-file "$FILONE_NODE_DIR/node.env" \
     ${machine_env[@]+"${machine_env[@]}"} \
     --env-file "$FILONE_NODE_DIR/apps/versions.env" \
     --env-file "$FILONE_SECRETS_DIR/apps.env" \
     "$@"
+}
+
+# Write the override that gives OpenBao its gate. JSON, which is YAML too.
+write_openbao_gate_override() {
+  install -d -m 0700 -o root -g root "$(dirname "$FILONE_OPENBAO_GATE_OVERRIDE")"
+  printf '{"services": {"openbao": {"volumes": [{"type": "bind", "source": "%s", "target": "/run/filone-gate", "read_only": true, "bind": {"create_host_path": false}}]}}}\n' \
+    "$FILONE_OPENBAO_GATE" >"$FILONE_OPENBAO_GATE_OVERRIDE.tmp"
+  mv "$FILONE_OPENBAO_GATE_OVERRIDE.tmp" "$FILONE_OPENBAO_GATE_OVERRIDE"
+}
+
+# Write the override that gives every service of the apps project the apps
+# gate. Read from the project's own compose.yml each time, so a Piri added there
+# is gated from its first deploy.
+write_apps_gate_override() {
+  local definition
+  definition="$(docker compose --project-directory "$FILONE_NODE_DIR/apps" -p filone-apps \
+    -f "$FILONE_NODE_DIR/apps/compose.yml" config --no-interpolate --format json)" ||
+    die "could not read nodes/$FILONE_NODE/apps/compose.yml"
+  install -d -m 0700 -o root -g root "$(dirname "$FILONE_APPS_GATE_OVERRIDE")"
+  python3 -c '
+import json, sys
+
+gate = {
+    "type": "bind",
+    "source": sys.argv[1],
+    "target": "/run/filone-gate",
+    "read_only": True,
+    "bind": {"create_host_path": False},
+}
+services = json.load(sys.stdin).get("services", {})
+json.dump({"services": {name: {"volumes": [gate]} for name in sorted(services)}}, sys.stdout, indent=2)
+print()
+' "$FILONE_APPS_GATE" <<<"$definition" >"$FILONE_APPS_GATE_OVERRIDE.tmp"
+  mv "$FILONE_APPS_GATE_OVERRIDE.tmp" "$FILONE_APPS_GATE_OVERRIDE"
 }
 
 # The platform project as this machine runs it, into FILONE_PLATFORM_ARGS: its
@@ -654,6 +829,8 @@ compose_apps() {
 #                                 Postgres out by giving it a profile nothing
 #                                 enables, so the definitions in compose.yml
 #                                 stay as the machine with Postgres hashes them
+#   openbao-gate.yml              on a machine that takes the active role at run
+#                                 time: OpenBao's gate
 #   --profile alloy               where the machine ships its own telemetry
 #   --profile caddy               where the machine's host runs no Caddy; only
 #                                 a node whose machines differ gives its Caddy
@@ -666,6 +843,10 @@ platform_project_args() {
   local platform="$FILONE_NODE_DIR/platform"
   FILONE_PLATFORM_ARGS=(--project-directory "$platform" -p filone-platform -f "$platform/compose.yml")
   machine_runs_postgres || FILONE_PLATFORM_ARGS+=(-f "$platform/without-postgres.yml")
+  if is_active_role_enforced; then
+    write_openbao_gate_override
+    FILONE_PLATFORM_ARGS+=(-f "$FILONE_OPENBAO_GATE_OVERRIDE")
+  fi
   ! node_ships_telemetry || FILONE_PLATFORM_ARGS+=(--profile alloy)
   ! machine_runs_caddy || FILONE_PLATFORM_ARGS+=(--profile caddy)
   FILONE_PLATFORM_ARGS+=(--env-file "$FILONE_NODE_DIR/node.env")
@@ -1311,7 +1492,7 @@ import_ledger_fields_export() { # import_ledger_fields_export <label> <dsn>
 }
 
 # Server connections each import service replica may hold, so none of its
-# threads ever waits for one: 16 import threads (IST1_IMPORT_THREADS in the
+# threads ever waits for one: up to 16 import threads (IST1_IMPORT_THREADS in the
 # apps compose.yml), a serving lease keeper for each, the 10 threads of its
 # request pool, its import lease heartbeat, and 2 spare. A heartbeat kept
 # waiting would let running imports' leases lapse.

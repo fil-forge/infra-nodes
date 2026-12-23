@@ -1126,7 +1126,8 @@ done
 Keep each owner wallet funded after registration. Piri sends every PDP transaction from it:
 creating the proof set, which carries a 0.1 FIL fee, adding pieces, scheduling proving periods,
 proving and draining piece deletions. The wallet pays the gas of each, and the proof fee of each
-proof. Nothing pages when a wallet runs low, so check the balances on a block explorer regularly.
+proof. [Piri's owner wallet is low on FIL](#piris-owner-wallet-is-low-on-fil) fires when one holds
+under 20 FIL, so a wallet funded only for registration sets it off.
 Storage itself is paid from the Filecoin Pay deposit of `PAYER_ADDRESS`, the payer that central's
 signing service signs for.
 
@@ -3351,7 +3352,7 @@ costs that day's proving period, and nothing more: once scheduling runs again, C
 2. In the Piri's shell, run `piri status`. If it fails, read the error as in [Before you
    start](#before-you-start), step 4. If it answers, go on: the task engine can still be stalled
    behind a node that answers, which the logs show.
-3. Check the owner wallet. An empty one stops scheduling and AddRoots without paging. Each Piri has
+3. Check the owner wallet. An empty one stops scheduling and AddRoots. Each Piri has
    its own; print its address on the host:
 
    ```sh
@@ -3520,10 +3521,12 @@ gives up on a batch, and its blobs wait until it is freed.
      failed on something that has passed.
 4. Each AddRoots transaction adds up to `pdp.aggregation.manager.batch_size` aggregates. The node's
    apps `compose.yml` sets it with `PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE`: 200 on staging and
-   prod. Piri's default is 10. Three transactions run at once and each confirms in about a minute,
-   so a Piri adds about 3 × batch size aggregates a minute, 600 at 200. 98% of prod aggregates hold
-   one blob, so that is also about the number of blobs a minute, and larger aggregates would barely
-   raise it. Count the queued AddRoots tasks in the Piri's database:
+   prod. Piri's default is 10. `PIRI_PDP_AGGREGATION_MANAGER_MAX_TASKS` sets how many transactions
+   run at once: 10 on prod, and Piri's default of 3 on staging. Each holds its slot until it
+   confirms, which took about 200 seconds on average on prod on 2026-12-22, so a Piri adds up to
+   transactions at once × batch size aggregates in that time. 98% of prod aggregates hold one blob,
+   so that is also about the number of blobs, and larger aggregates would barely raise it. Count the
+   queued AddRoots tasks in the Piri's database:
 
    ```sh
    docker exec filone-platform-postgres-1 psql -U admin -d "piri_${n:?}" -Atc \
@@ -3543,11 +3546,36 @@ gives up on a batch, and its blobs wait until it is freed.
    `scripts/dev/addroots-load-test.sh` loads its Piris so that batches fill, and says how to read
    the result. It is an env var because `piri init` ignores
    `[pdp.aggregation]` in the base config. A new batch size applies only to aggregates folded after
-   the deploy; queued tasks keep theirs, so the current backlog still drains at the old rate. Post
+   the deploy; queued tasks keep theirs, so to drain the current backlog faster raise
+   `PIRI_PDP_AGGREGATION_MANAGER_MAX_TASKS` instead. That spends the owner wallet's FIL faster by
+   the same factor, so check its balance first. Post
    the alert, the queued task count and the logs' rate of confirmed transactions in `#filone-eng`.
 5. [Free stranded batches](#free-stranded-batches). Then, after 5 minutes, read the logs as in step
    2 again: `AddRoots transaction confirmed successfully` should appear. If AddRoots fails again,
    go back to step 3. The alert clears when the oldest waiting blob is under 10 minutes old again.
+
+#### Piri's owner wallet is low on FIL
+
+**Act the same or the next working day**, sooner if the balance is close to zero. The wallet holds
+under 20 FIL. It pays for every PDP transaction Piri sends, so when it runs out AddRoots, proving
+period scheduling and proving all stop. In December 2026 prod spent 0.27 to 0.49 FIL an hour, which
+makes 20 FIL two to three days. That was with 3 AddRoots transactions at once. Prod now runs 10, so
+while roots are queued it can spend about three times as much, and 20 FIL may last under a day.
+
+1. Print the wallet's address on the host, as in step 3 of [Piri's proving period has not
+   advanced](#piris-proving-period-has-not-advanced), and check that it matches the address in the
+   alert. If they differ, stop and ask in `#filone-eng` before sending anything.
+2. Read the balance and how fast it is falling in Grafana Explore, with the node's name, such as
+   `prod/us-east-2`:
+
+   ```promql
+   piri_pdp_worker_balance_fil_FIL{node="<node>"}
+   ```
+
+3. Send FIL to that address, tFIL from a faucet on Calibration. Send enough for at least two weeks
+   at the current rate. The alert clears once the balance is 20 FIL or more.
+4. If the wallet had run out, check for batches Piri gave up on: [Free stranded
+   batches](#free-stranded-batches).
 
 ### Piri Postgres pool is saturated
 
@@ -3640,6 +3668,224 @@ set in the node's apps `compose.yml`. Go collects garbage harder as the heap nea
 when the live heap approaches it, Piri spends its CPU on garbage collection before the kernel kills
 it. A Piri near its CPU limit while its memory sits just under `GOMEMLIMIT` holds more live data
 than the limit leaves room for; the heap profile shows what.
+
+### Ingot local disk over budget
+
+**Act within the working day; no upload fails.** The alert fires when Ingot's cache has held more
+than its budget, `local_blob_max_bytes`, for 15 minutes. `INGOT_LOCAL_BLOB_MAX_BYTES` in the node's
+`node.env` sets the budget; on prod/us-east-2 it is 80% of the cache pool's size. Every 30 seconds
+Ingot's sweeper evicts cached bodies, the least recently cached or read first, down to 90% of the
+budget, within a 30-second time limit. A full cache fails no upload: Ingot drops a local copy it
+cannot write, the upload to Piri goes on with the body uncached, and a later read of that body goes
+to the provider. A burst of writes can hold the cache over budget for minutes without anything being
+wrong, which is why the rule waits 15 minutes.
+
+1. Read Ingot's logs from when usage first passed the budget; the graph the alert links to shows
+   when. Ingot logs the first two lines below once per episode, so a search that starts later misses
+   them. In Loki, with the alert's `node`:
+
+   ```logql
+   {service_name="appliance-<stage>-<region>-ingot", node="<node>"} |= "local blob"
+   ```
+
+   - **`local blob budget pass reached its time limit while still over budget`:** ingest outruns
+     eviction, and bodies that can be evicted remain. Each pass stops at its time limit and the next
+     sweep continues, so usage falls once the writes ease. If it is still over the budget after they
+     have, record the line and the usage graph on the incident and escalate to Ingot's maintainers.
+   - **`local blob storage is over budget with nothing left to evict`:** the sweeper has nothing it
+     may evict. The line's `in_flight` field is the part that is bodies being written, which end by
+     themselves. The rest is files Ingot could not remove, or unfinished writes (`.tmp-*` files)
+     younger than `local_blob_orphan_age`, 24 hours by default, which the sweeper deletes hourly once
+     they are older. A pass that could not remove files logs `local blob <pass> pass: could not
+     remove some files; skipped them`, with the number of files, the first one and its error; the
+     error says what to fix.
+2. On prod/us-east-2 the hard limit is the ZFS quota on `data/fil-one/ingot/blobs`. Read how close
+   the dataset is to it, on the host:
+
+   ```sh
+   zfs list -o name,used,avail,quota data/fil-one/ingot/blobs
+   ```
+
+### Ingot uploads are stalling
+
+**Act within the working day.** Ingot keeps an upload's intent as `uploading` from before a blob's
+first network call until a row records the outcome. The alert fires when the bytes of intents still
+`uploading` an hour after their last change are more than they were an hour ago, so uploads are
+still failing: the upload failed, or it reached the provider and recording that failed. The intents
+hold no local disk, and the provider expires an allocation that is never concluded, but nothing
+clears the intent, so the figure rarely falls. After one failure the alert shows growth for about an
+hour and then resolves.
+
+1. Read why the uploads failed, over the hour before the alert. A failed add logs `blob add failed`,
+   with the space and the error, and the task runner's `task will be retried` and `task failed`
+   lines, which carry the error too:
+
+   ```logql
+   {service_name="appliance-<stage>-<region>-ingot", node="<node>"} |~ "blob add failed|task will be retried|task failed"
+   ```
+
+   The error says what refused the add. Fix that first: the intents that have already stalled do not
+   clear by themselves.
+2. Release the uploads that have already stalled. `ingot release-stalled` queues a release for each
+   upload stalled for over an hour (`--older-than`), waits up to 10 minutes (`--wait`) for the
+   releases, and prints one line for each: `released`, `failed` with the reason, or `still pending`.
+   It exits non-zero while any failed or is pending. The releases run in the serving daemon, which
+   must be up, and the command reads the daemon's config, so run it in the container:
+
+   ```sh
+   docker exec filone-ingot ingot release-stalled --config /etc/ingot/config.yaml
+   ```
+
+   A release carries the authority the failed add captured, or else the space's authority from its
+   latest write within the hour. A release that finds neither keeps retrying until a write to the
+   space brings some, and is reported as `still pending`.
+
+### Ingot multipart acceptance is stuck
+
+**Act within the working day; uploads that finish while it lasts fail.** Ingot accepts a multipart
+upload's parts in the background while the client is still uploading them: the upload's
+`queue-multipart-upload.accept` task queues a `queue-space-shard.accept` for each blob of a parked
+part, or a `queue-space-stripe.accept` for each stripe, and each of those concludes the blob with the
+upload service. A part is normally accepted within seconds. The alert fires when the oldest part
+still waiting has waited over 10 minutes, for 5 minutes. A failing accept retries with no attempt
+limit, from 5 seconds up to every 5 minutes, so a part waits this long only while its accepts keep
+failing or are not running. Meanwhile `CompleteMultipartUpload` waits 30 seconds for the parts'
+accepts and then answers `OperationAborted`, which the AWS CLI treats as a failed upload. Ingot logs
+`multipart completion deferred: the parts' accepts did not finish in time` for each one, and
+`ingot.multipart.complete_deferred` counts them.
+
+1. On the panel the alert links to, compare the failed passes (`ingot.multipart.accept_passes` with
+   `outcome="failed"`) with the age of the oldest part.
+   - **Passes are failing:** read their errors in Ingot's logs over the time the age has grown:
+
+     ```logql
+     {service_name="appliance-<stage>-<region>-ingot", node="<node>"} |~ "task will be retried|task failed"
+     ```
+
+     Failing accepts point at the upload service or the storage provider. Fix that; the retries then
+     succeed by themselves and the age falls.
+   - **No passes are failing while the age grows:** nothing is being tried. Record the age graph on
+     the incident and escalate to Ingot's maintainers. Don't restart Ingot first: a restart costs
+     every bucket the ship authority Ingot holds in memory, as [Ingot catalog shipping has
+     stalled](#ingot-catalog-shipping-has-stalled) explains.
+2. A part whose allocation the provider no longer holds (`AllocationExpired` or `AllocationNotFound`)
+   is not retried: its accept fails for good. `CompleteMultipartUpload` answers `InvalidPart` for
+   that part, and the client uploads it again. For a part stored as stripes, Ingot logs `parked
+   stripe lost: the upload service did not accept it; its parts must be uploaded again`.
+
+### Piri CommP claims have stalled
+
+**Act within the working day; nothing is lost while blobs wait.** Piri holds each accepted blob for
+`pdp.aggregation.commp.delay` before a CommP task may claim it: 1 hour by default, 10 minutes on
+staging. Once a blob is due, the task engine claims it on its next poll, seconds later, while one of
+the node's `pdp.aggregation.commp.max_tasks` CommP slots is free. The alert fires when the oldest due
+blob has gone unclaimed for over 10 minutes, for 10 minutes. The blob stays retrievable, but it is
+not entering aggregation or being proven. The alert carries the Piri's `instance` label; its last
+digit is the `n` of [Before you start](#before-you-start).
+
+1. On the CommP tasks panel the alert links to, compare `piri_pdp_commp_claimed_blobs` with
+   `piri_pdp_commp_max_tasks`.
+   - **CommP is at its cap during an upload burst:** this is a backlog, not a fault.
+     `piri_pdp_commp_claimed_blobs_oldest_seconds` should fall after the burst ends. If it keeps
+     growing, raise `PIRI_PDP_AGGREGATION_COMMP_MAX_TASKS` or the container's `cpus` in the node's
+     apps `compose.yml`. The first is 18 on prod/us-east-2 and unset elsewhere, where Piri sizes it at
+     each start from its CPU quota: three quarters of it, at three cores per calculation, and at
+     least one task. A higher cap finishes a burst sooner but takes CPU from uploads and retrievals
+     while it runs, so read Piri's CPU against its limit first, as in step 1 of [Piri Postgres pool
+     is saturated](#piri-postgres-pool-is-saturated). "Piri CommP is not keeping up" is the alert for
+     a cap too low to drain.
+   - **CommP is below its cap:** the task engine is down, or every poll finds other work first. Go
+     to step 2.
+2. Open a shell in the Piri and run `piri status`, as in [Before you start](#before-you-start). If
+   it fails, read the error as in step 4 there. On the host, read the CommP task's logs:
+
+   ```sh
+   docker logs "filone-piri-${n:?}" 2>&1 | grep -e PDPCommP -e 'No such container'
+   ```
+
+   Setting the delay to 0 does not help either way: the claims themselves have stopped.
+
+### Ingot catalog shipping has stalled
+
+**Act within the working day; nothing is lost.** Ingot journals every catalog block in Postgres and
+ships its log's sealed segments to Forge. The alert fires when the oldest journaled block has waited
+longer than the stage's limit for its segment to ship: 30 minutes, or 72 hours on staging, where
+fil-one's daily e2e runs leave a segment waiting for the next run. Ingot retries a failed ship on
+its own, backing off to every five minutes, except in case 2 below. **Don't restart Ingot to
+retry:** a restart drops the ship authority Ingot holds in memory, and idle buckets then wait for
+their next write.
+
+1. List each bucket with unshipped segments, on the box:
+
+   ```sh
+   docker exec -it filone-platform-postgres-1 psql -U admin -d ingot -c 'SELECT bucket, min(seq) AS oldest_seq, now() - min(created_at) AS age, array_agg(DISTINCT seq ORDER BY seq) AS seqs FROM ingot.catalog_journal GROUP BY 1 ORDER BY age DESC'
+   ```
+
+2. Work through every bucket whose `age` is over the limit; one bucket in case 2 can hide another's
+   problem. Read its lines in Loki over a time range that goes back as far as the bucket's age, since
+   a failure can be logged once, when the oldest block was written:
+
+   ```logql
+   {service_name="appliance-<stage>-<region>-ingot", node="<node>"} |= "logstore:" |= "<bucket>"
+   ```
+
+   A ship's failures are the task runner's `task will be retried` and `task failed` lines, which
+   name the bucket only in their error text. `uploader: index publication failed` lines, and
+   `blob add failed` lines with `publishShardIndex` in their stack trace, come after a ship that
+   succeeded and are unrelated to a stall.
+3. Take the first case that fits:
+   1. **A segment file is gone.** `docker exec filone-ingot ls /data/segments/<bucket>/catalog`
+      doesn't list a file for every seq in the bucket's `seqs` (`printf 'seg-%020d.car' <seq>` gives
+      the name), or a `task will be retried` or `logstore: tick seal` line says `no such file or
+      directory` for a `.car` file. Its blocks are safe in the journal. Run
+      `docker restart filone-ingot`, but not while another bucket's `oldest_seq` is moving, for the
+      reason in case 6. At startup Ingot rebuilds the segment from the journal. The bucket then ships
+      as in case 2, at its next write, and the alert stays until then, so don't restart again.
+   2. **`no ship authority` or `no /blob/add authority`.** The bucket's authority lapsed, an hour
+      after its last write or at a restart, or was revoked. Ingot gives that ship up, logging one
+      `task failed` line, and the bucket's next write queues it again. It ships within a minute of
+      that write, however long that takes. There is nothing to do for a bucket still in use. A bucket
+      nobody will write to again, such as a test's leftover, holds the alert for good: have its owner
+      empty it and delete it with an S3 `DeleteBucket`, which drops its journal rows.
+   3. **`task will be retried` with an outage** (connection refused, timeout, 5xx) at the upload
+      service or a storage provider. Fix that. Buckets written in the last hour then start shipping
+      within five minutes, oldest segment first; the longer the outage, the longer the drain, and
+      case 6 tells you whether it is moving. The rest move to case 2.
+   4. **`mark catalog segment <seq> shipped` or `mark sealed`.** Postgres isn't taking the ship's or
+      the seal's stamp; Ingot retries both. Check Postgres, and escalate if it repeats while Postgres
+      is healthy.
+   5. **Any other error repeating for that bucket.** Escalate to Ingot's maintainers.
+   6. **No line for the bucket, or `task will be retried` lines that stopped over ten minutes ago with
+      no `task failed` after them, and the bucket's `oldest_seq` unchanged when you re-run the query
+      ten minutes later.** A ship has hung. Run `docker restart filone-ingot`; the bucket then ships
+      as in case 2. If this comes back for the same bucket after a restart, escalate rather than
+      restarting again. A bucket whose backlog is shipping logs the same, but its `oldest_seq` moves
+      on: don't restart while any bucket's `oldest_seq` is moving, since the restart costs every
+      bucket its authority and the hung bucket's blocks are safe in Postgres.
+
+### Piri proof cache builds have stalled
+
+**Act within the working day; nothing is lost until the piece is challenged.** Curio, inside Piri,
+proves a piece above 32 MiB padded only from a cached Merkle layer, one hash per 4 MiB, which its
+`PDPv0_SaveCache` task builds by reading the piece once after Piri parks it. Every Piri aggregate is
+at least 128 MiB, so a piece without its layer fails every proof once it is in a proof set and
+challenged. The alert fires when the oldest parked piece above 32 MiB has waited over 30 minutes for
+its layer, for 10 minutes. A layer is normally built within minutes of parking. The wait includes a
+piece a `PDPv0_SaveCache` task has claimed: a task that hangs or keeps failing holds its claim, and
+the piece still cannot be proven. [Piri proving is
+failing](#piri-proving-is-failing) pages once proofs fail. A Piri release that first adds the proof
+cache fires this alert until every piece parked before it has its layer. The alert carries the
+Piri's `instance` label; its last digit is the `n` of [Before you start](#before-you-start).
+
+1. Open a shell in the Piri and run `piri status`, as in [Before you start](#before-you-start). If
+   it fails, read the error as in step 4 there: the task engine may be down.
+2. On the host, read the task's logs, including its reads from the blobstore:
+
+   ```sh
+   docker logs "filone-piri-${n:?}" 2>&1 | grep -e PDPv0_SaveCache -e 'No such container'
+   ```
+
+   Failing blobstore reads or a task that never finishes keep the layer from being built.
 
 ### The node rebooted
 

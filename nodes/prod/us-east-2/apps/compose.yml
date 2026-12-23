@@ -44,13 +44,23 @@ x-piri-base: &piri-base
     # image older than fil-forge/piri#266 ignores it.
     PIRI_SERVER_PPROF_ADDRESS: 127.0.0.1:6060
     # Roots per AddRoots transaction, up from Piri's default of 10 (Shortcut
-    # 2167). Three transactions run at once and each confirms in about a
-    # minute, so 200 adds about 600 roots a minute. An import on 2026-12-17
-    # folded about 280 a minute, and at 50 the backlog grew by about 130 a
-    # minute. Serve reads it and init does not, so a change does not re-run
-    # init. It is an env var because `piri init` ignores `[pdp.aggregation]`
-    # in piri-base-config.toml.
+    # 2167). An import on 2026-12-17 folded about 280 roots a minute, and at
+    # 50 the backlog grew by about 130 a minute. Serve reads it and init does
+    # not, so a change does not re-run init. It is an env var because `piri
+    # init` ignores `[pdp.aggregation]` in piri-base-config.toml.
     PIRI_PDP_AGGREGATION_MANAGER_BATCH_SIZE: 200
+    # AddRoots transactions in flight at once, up from Piri's default of 3.
+    # Each holds its slot until it confirms, about 200 seconds on average on
+    # 2026-12-22, when 3 slots confirmed about 50 an hour and the queue grew
+    # by about 11,000 roots an hour. Gas is spent as fast as roots are added,
+    # so a higher value empties the owner wallet sooner. A Piri image older
+    # than fil-forge/piri#316 ignores it.
+    PIRI_PDP_AGGREGATION_MANAGER_MAX_TASKS: 10
+    # CommP calculations at once, up from the 12 Piri picks for 48 CPUs. On
+    # 2026-12-23 at 1.8 GB/s of uploads they hashed about 1 GB/s, their backlog
+    # grew by about 11,000 blobs an hour, and most of them were waiting for a
+    # read from the object store while the host had about 35% of its CPU idle.
+    PIRI_PDP_AGGREGATION_COMMP_MAX_TASKS: 18
     # The Go heap's soft limit, about 90% of mem_limit below; change both
     # together. With GOGC at its default of 100 and no limit, the heap grows
     # to twice the live data before each collection: during an import on
@@ -82,9 +92,11 @@ x-piri-base: &piri-base
   # with the uploads in flight, 130 to 200 MiB each, so it gets 64 GiB; the
   # ZFS ARC cap came down to make room (docs/decisions/2026-11-prod-us-east-2.md).
   # GOMEMLIMIT in the environment above is about 90% of this limit; change
-  # both together.
+  # both together. On 2026-12-23 at 1.5 GB/s of ingest it averaged 28 of its
+  # 32 CPUs, was throttled in about 10% of scheduler periods, and hashed 1.36
+  # GB/s with every commP slot busy, so it gets 48.
   mem_limit: 64g
-  cpus: 32
+  cpus: 48
   restart: unless-stopped
   networks: [filone]
 
@@ -205,7 +217,7 @@ services:
     # it, so it gets 16 GiB of the 128-core, 499 GB host. An import on
     # 2026-12-16 held it above 80% of 16 cores for nearly 8 hours in 24, and
     # at 16 at its peak, while 51 or more of the host's cores were idle, so it
-    # gets 32 cores, as the Piri does.
+    # gets 32 cores.
     mem_limit: 16g
     cpus: 32
     restart: unless-stopped
@@ -258,10 +270,12 @@ services:
       # Imports that run at once (the image's default is 4). The capture boxes'
       # workers queued for those four slots, and each import reads its packs
       # back from Ingot, so four imports held the whole pass to about 0.5 GB/s.
+      # This is per replica; node.env says why there are more replicas with
+      # fewer threads each. For more imports at once, add replicas first.
       # Raising it means raising IMPORT_PGBOUNCER_POOL_PER_REPLICA in
       # scripts/host/lib.sh with it, which sizes import-pgbouncer's pool by
       # these threads.
-      IST1_IMPORT_THREADS: "16"
+      IST1_IMPORT_THREADS: "8"
       PGPASSFILE: /run/import/pgpass
       # The ledger's DSN asks for verify-full, and libpq checks the database's
       # certificate against the RDS roots for this region, which no system

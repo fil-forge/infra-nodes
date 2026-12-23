@@ -74,6 +74,16 @@ fi
 # --- 2. OpenBao -------------------------------------------------------------
 
 echo "[2/4] Starting OpenBao"
+# On a machine whose OpenBao has a gate, the gate is closed until the permit
+# exists, so this script opens it. Not onto a store that holds data and has no
+# permit: that may be the store of a leader that was replaced.
+if is_active_role_enforced; then
+  if ! openbao_may_run && bao_store_holds_data; then
+    die "this machine's OpenBao store holds data and nothing says it is a non-voter's, so it may
+       be the store of a leader that was replaced. rejoin-openbao.sh moves it aside and joins."
+  fi
+  open_gate "$FILONE_OPENBAO_GATE"
+fi
 start_openbao
 
 # --- 3. The join ------------------------------------------------------------
@@ -136,6 +146,7 @@ for _ in $(seq 1 "$JOIN_MEMBERSHIP_TRIES"); do
   fi
   sleep "$JOIN_RETRY_SECONDS"
 done
+[ "$voter" != false ] || sync_openbao_permit
 unset BAO_TOKEN
 
 case "$voter" in

@@ -9,6 +9,13 @@ data_dir: /data
 # Byte budget for the cache under data_dir, which is the cache pool's
 # blobcache/blobs dataset; node.env says how it is sized.
 local_blob_max_bytes: ${INGOT_LOCAL_BLOB_MAX_BYTES}
+# Bytes a second Ingot may copy into that cache. A PUT writes its local copy as
+# it streams the body to Piri, so without a limit every PUT slows to the cache
+# drives' rate. A blob over the limit keeps no copy, and its reads go to Piri.
+# The drives took about 1.4 GB/s of copies through 2026-12-22 and 1.05 GB/s
+# while slowed on 2026-12-23. The burst is Ingot's default, 1 GiB, under the 40%
+# of zfs_dirty_data_max it must stay below.
+cache_write_rate: 1000000000
 log_level: info
 # Idle connections Ingot keeps to the Piri for its blob PUTs and retrieval
 # GETs (HTTP/1.1, one connection per transfer in flight), so a transfer reuses
@@ -16,6 +23,14 @@ log_level: info
 # for the IST-1 capture load, about 100 concurrent PUTs, all to this node's
 # one Piri.
 blob_max_idle_conns_per_host: 128
+# Blob PUTs and retrieval GETs for this node's Piri go straight to its container
+# over the filone network, where they otherwise go out to Piri's public name and
+# back through Caddy. Caddy forwards to the same port in plain HTTP already. On
+# 2026-12-23 at 1.85 GB/s of uploads, that detour was over half of Caddy's
+# traffic, on a host with about 15% of its CPU idle.
+blob_routes:
+  - origin: "https://piri-0.${PIRI_HOSTNAME_SUFFIX}"
+    target: "http://piri-0:3000"
 # Browser origins the S3 listener answers CORS for.
 cors_allowed_origins:
   - "https://app.filone.com"

@@ -214,7 +214,8 @@ built on them works on one node only.
 Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` family on staging
 and prod,
 Caddy's `caddy_http_*` family, `caddy_site_tls_*` ([Caddy's certificates](#caddys-certificates)),
-`deploy_last_success_timestamp`,
+`deploy_last_success_timestamp`, `filone_active_role` on a machine with the active role switched on
+([The active role](#the-active-role)),
 `openbao_snapshot_last_success_timestamp`, `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
 WAL archive](#the-postgres-wal-archive)), and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
@@ -825,6 +826,29 @@ cluster keeps serving meanwhile. The line goes with the guard, a week after the 
 ```logql
 {node="staging/eu-central-3", unit="filone-reconcile.service"} |= "Postgres moves to the PostgreSQL 18 cluster"
 ```
+
+### The active role
+
+`filone_active_role` is 1 on the machine that holds the node's active role and runs the apps, and 0
+on a machine that does not. Every reconcile pass writes it, but only on a machine whose
+`/etc/fil-one/node.conf` sets `FILONE_ACTIVE_ROLE=true`; other machines publish nothing
+([docs/decisions/2026-12-active-role.md](decisions/2026-12-active-role.md)). A node with the switch
+on should have exactly one machine at 1. None means nothing serves S3; two means both may run the
+apps:
+
+```promql
+sum by (node) (filone_active_role) != 1
+```
+
+Which machine holds it:
+
+```promql
+filone_active_role == 1
+```
+
+A machine at 0 has its apps stopped on purpose, so "Appliance container is not running" has to
+leave out the apps containers of a machine at 0. That rule change, and an alert on the query above,
+are in fil-forge/infra-central.
 
 ### The OpenBao snapshot stamp
 

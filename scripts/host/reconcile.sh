@@ -168,17 +168,54 @@ if [ -n "$FILONE_MACHINE_DIR" ]; then
   apps_paths+="|^nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine\.env$"
 fi
 
-# A machine without Postgres runs no apps, so nothing below deploys, retries or
-# waits on them there: not a commit, not a reboot, not a stopped container.
+# On a machine that takes the active role at run time. The unit closes every gate
+# at boot, before Docker can start a container that has one. Started here too:
+# Docker wants it, so its first run would otherwise come with the next restart
+# of Docker and close an open gate then. That first run closes the gates here
+# instead, and ensure_openbao_gate and ensure_apps_gate reopen them.
+#
+# Then the machine takes the role back if it was active last and no other
+# machine was promoted. That starts OpenBao, so it comes before everything
+# below, and after the peer link it needs.
+idle=0
+reclaim_failed=0
+if is_active_role_enforced; then
+  systemctl enable --quiet --now filone-gates.service
+  sync_openbao_permit
+  ensure_openbao_gate
+  if ! "$FILONE_CHECKOUT/scripts/host/active-role.sh" reclaim; then
+    echo "WARNING: this machine could not take the active role back. See above." >&2
+    reclaim_failed=1
+  fi
+  # An idle machine was active, and waits for its peer's answer or an operator.
+  # Its OpenBao is stopped, and every platform secret is in it, so there is no
+  # platform to deploy either.
+  if ! openbao_may_run; then
+    idle=1
+    echo "  this machine is idle: its OpenBao may not start without the active role, so it deploys nothing"
+  fi
+fi
+
+# A machine without Postgres, or without the active role, runs no apps, so
+# nothing below deploys, retries or waits on them there: not a commit, not a
+# reboot, not a stopped container.
 runs_apps=1
 if ! machine_runs_postgres; then
   runs_apps=0
   echo "  this machine runs without Postgres, so it runs no apps"
+elif ! machine_is_active; then
+  runs_apps=0
+  echo "  this machine does not hold the active role, so it runs no apps"
+  # Apps left running from before the switch was set, or started by hand, go
+  # down here, and any container without the gate goes with them.
+  release_apps
 fi
+ensure_apps_gate
+stamp_active_role
 
 deploy_platform=0
 deploy_apps=0
-if project_is_stale platform "$platform_paths"; then deploy_platform=1; fi
+if [ "$idle" -eq 0 ] && project_is_stale platform "$platform_paths"; then deploy_platform=1; fi
 if [ "$runs_apps" -eq 1 ] && project_is_stale apps "$apps_paths"; then
   deploy_apps=1
 fi
@@ -205,7 +242,7 @@ log_stopped() {
     fi
   done <<<"$stopped"
 }
-if [ "$deploy_platform" -eq 0 ]; then
+if [ "$idle" -eq 0 ] && [ "$deploy_platform" -eq 0 ]; then
   stopped="$(stopped_services platform)"
   if [ -n "$stopped" ]; then
     log_stopped platform "$stopped"
@@ -373,6 +410,7 @@ if [ "$import_deployed" -eq 1 ] && ! "$FILONE_CHECKOUT/scripts/host/import-firew
 fi
 
 [ "$platform_failed" -eq 0 ] || die "the platform deploy failed; its output above says why"
+[ "$reclaim_failed" -eq 0 ] || die "this machine could not take the active role back; the output above says why"
 [ "$peer_link_failed" -eq 0 ] || die "the OpenBao peer link could not be prepared; its output above says why"
 
 # Stamped on every pass that gets this far, including a pass that deployed

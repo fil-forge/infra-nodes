@@ -96,6 +96,9 @@ else
     echo "  stopping $FILONE_BAO_CONTAINER"
     docker stop "$FILONE_BAO_CONTAINER" >/dev/null || die "could not stop $FILONE_BAO_CONTAINER"
   fi
+  # Before the store changes: from here until the join has been read back,
+  # nothing says that what is on this disk is a non-voter's.
+  remove_openbao_permit
   if [ -d "$raft_dir" ] && grep -q . < <(find "$raft_dir" -mindepth 1 -print -quit); then
     aside_dir="$FILONE_CONTROL_DIR/openbao-before-rejoin-$(date -u +%Y%m%dT%H%M%SZ)"
     move_bao_store_aside "$aside_dir"

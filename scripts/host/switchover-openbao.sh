@@ -203,6 +203,9 @@ fi
 
 configuration="$(raft_configuration)" || die "could not read the Raft configuration"
 voters="$(raft_voters "$configuration")"
+# This machine is a non-voter now. The other one drops its permit when it takes
+# the active role, or on its next reconcile pass.
+sync_openbao_permit
 unset BAO_TOKEN
 [ "$voters" = "$target_id" ] ||
   die "the Raft voters are '$voters', and only $target_id should vote. 'bao operator raft

@@ -1,0 +1,22 @@
+[Unit]
+# Closes every gate at boot, before Docker starts the containers that have a
+# restart policy. /run is a tmpfs, but a soft reboot keeps it, so the gates are
+# removed here rather than left to the reboot. Then it opens OpenBao's on a
+# machine whose member is a non-voter, read from the control volume; when that
+# fails, every gate stays closed and the next reconcile pass opens it. Enabled
+# by reconcile on a machine whose node.conf sets FILONE_ACTIVE_ROLE=true.
+Description=FilOne gates closed at boot
+DefaultDependencies=no
+# The control volume may be on ZFS or in fstab.
+After=local-fs.target zfs-mount.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/fil-one/node.conf
+ExecStart=/bin/rm -rf /run/fil-one/gate
+ExecStart=-/bin/bash ${FILONE_CHECKOUT}/scripts/host/active-role.sh boot
+
+[Install]
+WantedBy=docker.service
