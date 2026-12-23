@@ -197,6 +197,9 @@ stand_down() {
   # The claim is named too: stopping the target alone returns while the claim's
   # release is still stopping the apps and OpenBao.
   systemctl stop "$FILONE_ACTIVE_TARGET" filone-claim.service
+  # Not left to the next reconcile pass: until then this machine would publish
+  # the role it just gave up, and the node would read as having two.
+  stamp_active_role
   echo "this machine stood down; 'active-role.sh resume' takes the role again"
 }
 

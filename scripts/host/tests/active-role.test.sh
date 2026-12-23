@@ -145,6 +145,7 @@ cat >"$BIN/systemctl" <<'STUB'
 echo "systemctl $*" >>"$STUB_STATE/calls"
 case "$1" in
   is-active) [ -e "$STUB_STATE/target-running" ] ;;
+  stop) rm -f "$STUB_STATE/target-running" ;;
   *) exit 0 ;;
 esac
 STUB
@@ -503,6 +504,8 @@ run_role stand-down
 check "succeeds" succeeded
 check "leaves a record" test -s "$STOOD_DOWN"
 check "stops the target, and waits for the release" called "systemctl stop filone-active.target filone-claim.service"
+check "publishes at once that it no longer holds the role" \
+  grep -qx 'filone_active_role 0' "$ROOT/mnt/fil-one/control/state/metrics/role.prom"
 show_output_on_failure "$before"
 
 # --- boot ------------------------------------------------------------------------
