@@ -3688,11 +3688,11 @@ wrong, which is why the rule waits 15 minutes.
      the first one and its error; the error says what to fix.
 2. On prod/us-east-2 the cache is the `blobcache/blobs` dataset, the only one on the `blobcache`
    pool, mounted at `/mnt/data/fil-one/ingot/blobs`. It has no quota, so the hard limit is the
-   pool's size, and the budget is 80% of that. On the host, compare what it holds with the budget,
-   `INGOT_LOCAL_BLOB_MAX_BYTES` in `node.env`:
+   pool's size, and the budget is 80% of that. On the host, compare what it holds, in bytes, with the
+   budget, `INGOT_LOCAL_BLOB_MAX_BYTES` in `node.env`:
 
    ```sh
-   zfs list -o name,used,avail blobcache/blobs
+   zfs list -p -o name,used,avail blobcache/blobs
    ```
 
 ### Ingot uploads are stalling
@@ -3721,10 +3721,11 @@ hour and then resolves.
    upload stalled for over an hour (`--older-than`) and waits up to 10 minutes (`--wait`) for them.
    It prints one line for each with its outcome: `released`, `done` (nothing to release), `failed`,
    `pending`, or `gone` (the release's task row was replaced by a later release or is past its
-   retention). The `failed` and `pending` lines end with the error. A summary line follows, such as
-   `released 12, failed 0, pending 1`, in which `done` counts as released and `gone` as pending. The
-   command exits non-zero while any release failed or is pending: fix what the errors say and run it
-   again. The releases run in the serving daemon, which must be up, and the command reads the
+   retention). A `failed` line ends with the error, and a `pending` one with the last retry's error
+   once there is one. A summary line follows, such as `released 12, failed 0, pending 1`, in which
+   `done` counts as released and `gone` as pending. The command exits non-zero while any release
+   failed or is pending. Fix what a `failed` line says and run it again; the daemon keeps retrying a
+   `pending` one. The releases run in the serving daemon, which must be up, and the command reads the
    daemon's config, so run it in the container:
 
    ```sh
@@ -3754,7 +3755,8 @@ for each one, and `ingot_multipart_complete_deferred_total` counts them.
 1. On the dashboard the alert links to, the "Ingot multipart acceptance failures" panel plots the
    failed passes (`ingot_multipart_accept_passes_total` with `outcome="failed"`). Compare them with
    the age of the oldest part on "Ingot multipart acceptance wait", the panel the alert links to.
-   - **Passes are failing:** read their errors in Ingot's logs over the time the age has grown:
+   - **Passes are failing:** read their errors in Ingot's logs over the time the age has grown, with
+     the alert's `appliance` and `node` labels:
 
      ```logql
      {service_name="appliance-<appliance>-ingot", node="<node>"} |~ "task will be retried|task failed"
@@ -3766,14 +3768,14 @@ for each one, and `ingot_multipart_complete_deferred_total` counts them.
      case in step 2, not an outage.
    - **The age grows and the failed passes have stopped:** an accept that fails for good counts
      once as a failed pass, so the failure graph may show one last blip and then go flat. Look for
-     step 2's lines, over a range that goes back to when the age began to rise, since each is
-     logged only once:
+     step 2's `parked … lost` line, over a range that goes back to when the age began to rise, since
+     it is logged only once:
 
      ```logql
-     {service_name="appliance-<appliance>-ingot", node="<node>"} |~ "task failed|parked (blob|stripe) lost"
+     {service_name="appliance-<appliance>-ingot", node="<node>"} |~ "parked (blob|stripe) lost"
      ```
 
-     If they are not there, nothing is being tried. Record the age graph on the incident and
+     If it is not there, nothing is being tried. Record the age graph on the incident and
      escalate to Ingot's maintainers. Don't restart Ingot first: a restart costs every bucket the
      ship authority Ingot holds in memory, as [Ingot catalog shipping has
      stalled](#ingot-catalog-shipping-has-stalled) explains.
@@ -3791,7 +3793,8 @@ for each one, and `ingot_multipart_complete_deferred_total` counts them.
    The age keeps growing, and the alert stays up, while the part stays parked in an open upload.
    Uploading the part again replaces it, and an abort, or a Complete that leaves the part out,
    releases it. Ingot also aborts an upload that is still open `multipart_session_ttl` after it was
-   created, 7 days by default. Ask the upload's owner to upload the part again or abort the upload.
+   created, 7 days by default. The `space` field of those lines says whose upload it is: ask its
+   owner to upload the part again or abort the upload.
 
 ### Piri CommP claims have stalled
 
