@@ -25,17 +25,24 @@ store was created with, until its first rejoin empties the store; it becomes `â€
 | `machines/<letter>/machine.env`           | the machine's control and data paths, its OpenBao node id and address, its Postgres address and sizes, `FIREWALL_ADMITS_PEERS_ONLY`, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
 | `machines/<letter>/platform-versions.env` | image pins that override `platform/versions.env` on that machine alone. Empty outside a rolling upgrade.                                                                                                          |
 | `machines/<letter>/openbao.crt`           | the machine's OpenBao certificate, which its peers pin                                                                                                                                                            |
-| `/etc/fil-one/node.conf`                  | `FILONE_MACHINE`, and temporary switches such as `FILONE_POSTGRES=false`                                                                                                                                          |
+| `/etc/fil-one/node.conf`                  | `FILONE_MACHINE`, and switches such as `FILONE_ACTIVE_ROLE=true`                                                                                                                                                  |
 
 A commit to one machine's files redeploys that machine alone. A machine's pins are its platform's,
 and its `machine.env` feeds both of its projects, as `node.env` does.
 
-`FILONE_POSTGRES=false` is a switch in `node.conf`, like `FILONE_HOST_CADDY`, because it describes
-the machine's current state rather than its configuration. It adds an override file that gives
-Postgres a profile nothing enables, so machine `a`'s service definitions and their config hashes do
-not change. A machine without Postgres runs no apps: reconcile skips the apps project, the WAL and
-archive reports and the region-key renewal there, and `deploy-apps.sh` and `provision-apps.sh`
-refuse to run.
+Which machines run Postgres follows from the role and from the disk. Under the runtime role
+(`FILONE_ACTIVE_ROLE=true`, [the active role record](2026-12-active-role.md)), the platform project
+includes Postgres on the machine that holds the active role and on a machine whose cluster holds
+`standby.signal`, which is a standby's. Any other machine has an empty directory, where the image
+would initialise a second, unrelated primary, or the cluster of a primary that was replaced, and a
+deploy starts neither. Staging's machine `b` takes the switch when it is seeded: no Postgres until
+`seed-postgres-standby.sh` has copied machine `a`'s cluster, and a standby after.
+
+A machine left out gets an override file that gives Postgres a profile nothing enables, so the
+other machine's service definitions and their config hashes do not change. `FILONE_POSTGRES=false`
+in `node.conf` still leaves Postgres out whatever the disk holds. A machine without the active role
+runs no apps: reconcile skips the apps project and the region-key renewal there, and
+`deploy-apps.sh` and `provision-apps.sh` refuse to run.
 
 `FILONE_HOST_CADDY=true` says the machine's host runs Caddy, as staging's machine `a` does. Any
 other machine runs Caddy in its platform project: staging's compose file gives Caddy a profile
@@ -121,6 +128,14 @@ machine's address on Servers.com's private network, which routes between the two
   slot keeps while the standby is away, so a standby that stays away cannot fill the primary's disk.
 - **Sizes.** `POSTGRES_SHARED_BUFFERS`, `POSTGRES_MEM_LIMIT` and `POSTGRES_CPUS` are per machine,
   because staging's machine `b` is far smaller than machine `a`.
+
+- **Seeding.** `seed-postgres-standby.sh` takes a base backup of the primary's cluster with
+  `pg_basebackup`, which writes `standby.signal` and the connection back to the primary, and then
+  deploys the platform. [Seed a machine's Postgres as a standby](../runbook/seed-postgres-standby.md)
+  has the steps.
+- **Reports.** `postgres_wal_position_bytes` is the replayed position on a standby, so the two
+  machines' values show how far the standby is behind. A standby archives no WAL and takes no base
+  backup.
 
 Replication is asynchronous. Synchronous mode, with its fallback, is
 [sc-328](https://app.shortcut.com/filone/story/328).

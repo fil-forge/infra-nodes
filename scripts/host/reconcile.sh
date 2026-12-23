@@ -120,6 +120,14 @@ if [ -n "$FILONE_MACHINE_DIR" ] &&
     echo "WARNING: the OpenBao peers' pins could not be installed. See above." >&2
     peer_link_failed=1
   fi
+  # Postgres's own copy of them, where this machine publishes Postgres, so
+  # that a rotated certificate or a peer's new pin reaches Postgres within a
+  # pass and not at the next platform deploy. In a subshell: a die in there
+  # must not end the pass.
+  if ! (install_postgres_tls); then
+    echo "WARNING: Postgres's copy of the peer link's key, certificate and pins could not be refreshed. See above." >&2
+    peer_link_failed=1
+  fi
 fi
 
 # --- 3. Work out what changed ----------------------------------------------
