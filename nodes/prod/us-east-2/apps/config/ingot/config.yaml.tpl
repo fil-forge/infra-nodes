@@ -23,6 +23,14 @@ log_level: info
 # for the IST-1 capture load, about 100 concurrent PUTs, all to this node's
 # one Piri.
 blob_max_idle_conns_per_host: 128
+# Blob PUTs and retrieval GETs for this node's Piri go straight to its container
+# over the filone network, where they otherwise go out to Piri's public name and
+# back through Caddy. Caddy forwards to the same port in plain HTTP already. On
+# 2026-12-23 at 1.85 GB/s of uploads, that detour was over half of Caddy's
+# traffic, on a host with about 15% of its CPU idle.
+blob_routes:
+  - origin: "https://piri-0.${PIRI_HOSTNAME_SUFFIX}"
+    target: "http://piri-0:3000"
 # Browser origins the S3 listener answers CORS for.
 cors_allowed_origins:
   - "https://app.filone.com"
