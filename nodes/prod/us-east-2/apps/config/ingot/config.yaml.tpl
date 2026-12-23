@@ -12,9 +12,10 @@ local_blob_max_bytes: ${INGOT_LOCAL_BLOB_MAX_BYTES}
 # Bytes a second Ingot may copy into that cache. A PUT writes its local copy as
 # it streams the body to Piri, so without a limit every PUT slows to the cache
 # drives' rate. A blob over the limit keeps no copy, and its reads go to Piri.
-# About 70% of the 1.05 GB/s the drives sustained on 2026-12-23. The burst is
-# Ingot's default, 1 GiB, under the 40% of zfs_dirty_data_max it must stay below.
-cache_write_rate: 750000000
+# The drives took about 1.4 GB/s of copies through 2026-12-22 and 1.05 GB/s
+# while slowed on 2026-12-23. The burst is Ingot's default, 1 GiB, under the 40%
+# of zfs_dirty_data_max it must stay below.
+cache_write_rate: 1000000000
 log_level: info
 # Idle connections Ingot keeps to the Piri for its blob PUTs and retrieval
 # GETs (HTTP/1.1, one connection per transfer in flight), so a transfer reuses

@@ -87,9 +87,11 @@ x-piri-base: &piri-base
   # with the uploads in flight, 130 to 200 MiB each, so it gets 64 GiB; the
   # ZFS ARC cap came down to make room (docs/decisions/2026-11-prod-us-east-2.md).
   # GOMEMLIMIT in the environment above is about 90% of this limit; change
-  # both together.
+  # both together. On 2026-12-23 at 1.5 GB/s of ingest it averaged 28 of its
+  # 32 CPUs, was throttled in about 10% of scheduler periods, and hashed 1.36
+  # GB/s with every commP slot busy, so it gets 48.
   mem_limit: 64g
-  cpus: 32
+  cpus: 48
   restart: unless-stopped
   networks: [filone]
 
@@ -210,7 +212,7 @@ services:
     # it, so it gets 16 GiB of the 128-core, 499 GB host. An import on
     # 2026-12-16 held it above 80% of 16 cores for nearly 8 hours in 24, and
     # at 16 at its peak, while 51 or more of the host's cores were idle, so it
-    # gets 32 cores, as the Piri does.
+    # gets 32 cores.
     mem_limit: 16g
     cpus: 32
     restart: unless-stopped
