@@ -78,6 +78,18 @@ docker exec filone-platform-postgres-1 psql -U admin -d admin -c \
 between the two machines' WAL positions, which
 [Postgres's WAL rate](../observability.md#postgress-wal-rate) describes.
 
+On the standby, the receiver shows the connection it uses, which names `sslmode=verify-ca` and the
+peers' pins:
+
+```sh
+docker exec filone-platform-postgres-1 psql -U admin -d admin -c \
+  "SELECT status, slot_name, conninfo FROM pg_stat_wal_receiver"
+```
+
+The standby's `postgresql.auto.conf` can hold more than one `primary_conninfo` line. The base backup
+copies the primary's file, which keeps the line from when that machine was itself a standby, and
+adds its own at the end. Postgres uses the last one.
+
 ## A standby that fell too far behind
 
 The primary keeps the WAL a missing standby still needs, up to `max_slot_wal_keep_size`. A standby
