@@ -301,16 +301,20 @@ state, about 25 GB on 2026-12-18, is saved to the OS disk as raw ZFS streams, wh
 encrypted, and received into the new state pool. [The runbook](../RUNBOOK.md#rebuilding-produs-east-2s-storage)
 gives the procedure.
 
-### Copies into the cache are limited to 750 MB/s
+### Copies into the cache are limited to 1 GB/s
 
 On 2026-12-23 the stripe slowed to about 1.05 GB/s of ingest. Between 03:15 and 06:00 UTC the mean
 PUT of a 237 MB pack went from 6.7 s to 15.9 s, almost all of it streaming the body, while Piri's
 part uploads to its store got faster. The cache pool was in the ZFS write throttle, and the drives'
 mean write latency had risen from about 1 ms to 14 ms.
 
-Ingot's `cache_write_rate` is therefore 750 MB/s, about 70% of that rate. A blob over the limit
-keeps no local copy: its PUT does not wait for the drives, and its reads go to Piri. The limit is
-fixed and does not follow the drives, so if they sustain less than 750 MB/s, PUTs slow down again.
+Ingot's `cache_write_rate` was therefore set to 750 MB/s. A blob over the limit keeps no local copy:
+its PUT does not wait for the drives, and its reads go to Piri. Drive write latency fell to 1 to 2 ms
+and ingest rose to about 1.5 GB/s, but Ingot went from 11 to 22 CPUs and Caddy from 6 to 19, most
+likely from reading skipped packs back through Piri. The rate is now 1 GB/s, so that more packs are
+read from the drives. They took about 1.4 GB/s of copies through 2026-12-22, and why they slowed is
+not known. The limit is fixed and does not follow the drives, so if they sustain less than 1 GB/s,
+PUTs slow down again; 750 MB/s is the rate to go back to.
 `ingot_local_blobs_copy_bytes_total` counts kept and skipped bytes by `outcome`. To reverse it,
 remove `cache_write_rate` from Ingot's config.
 
