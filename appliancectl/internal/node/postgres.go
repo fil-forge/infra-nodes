@@ -55,8 +55,9 @@ func (h *Host) PostgresContainer(stopped bool) (string, error) {
 
 // PostgresDataDir is the host directory the platform binds at
 // /var/lib/postgresql, where the image keeps its cluster under <major>/docker.
-// Read from compose.yml alone, whatever this machine's profiles leave out: a
-// machine that gave up the active role still has a cluster to stop or to move.
+// Unlike PostgresClusterDir, it reads compose.yml alone, whatever this
+// machine's profiles leave out: a machine that gave up the active role still
+// has a cluster to stop or to move.
 func (h *Host) PostgresDataDir() (string, error) {
 	platform := filepath.Join(h.NodeDir, "platform")
 	r := h.exec("docker", "compose", "--project-directory", platform, "-p", "filone-platform",
