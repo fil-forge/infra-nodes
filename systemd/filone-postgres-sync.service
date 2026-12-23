@@ -18,3 +18,10 @@ ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/postgres-sync.sh
 # One read and at most one change, each with seconds to answer. A run that
 # hangs gives up rather than pile up behind the timer.
 TimeoutStartSec=30
+# A run every five seconds would otherwise put systemd's own "Starting" and
+# "Finished" lines in the journal, some forty thousand a day. LogLevelMax drops
+# what is below notice, those lines among them, and SyslogLevel logs what the
+# script prints at notice, so the line it prints on a switch stays. Failures
+# are logged above notice and stay too.
+LogLevelMax=notice
+SyslogLevel=notice
