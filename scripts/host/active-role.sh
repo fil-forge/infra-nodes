@@ -10,7 +10,7 @@
 # The units and reconcile run the others; not for operators:
 #
 #   active-role.sh boot        filone-gates.service: open a non-voter's gate
-#   active-role.sh take-back   reconcile: resume, once the peer says it was not promoted
+#   active-role.sh reclaim     reconcile: resume, once the peer says it was not promoted
 #   active-role.sh claim       filone-claim.service's ExecStart
 #   active-role.sh release     filone-claim.service's ExecStop
 #
@@ -204,7 +204,7 @@ stand_down() {
 # when this machine was active last and every other machine says it does not
 # lead. A machine that gives no answer may be the one that leads, so silence is
 # a reason to wait, not to go on as resume does.
-take_back() {
+reclaim() {
   filone_init
   if ! is_active_role_enforced || machine_is_active; then return 0; fi
   local refusal letter address
@@ -252,7 +252,7 @@ case "${1:-}" in
   release) release ;;
   resume) resume ;;
   stand-down) stand_down ;;
-  take-back) take_back ;;
+  reclaim) reclaim ;;
   boot) boot ;;
   status) status ;;
   *) usage ;;

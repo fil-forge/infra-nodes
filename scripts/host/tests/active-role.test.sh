@@ -7,7 +7,7 @@
 # and no non-voter's permit, on a machine whose node.conf sets
 # FILONE_ACTIVE_ROLE=true, and while no other machine was promoted. It starts
 # OpenBao, then opens the apps gate. The release closes the gates before it stops
-# what is behind them, and leaves a non-voter's OpenBao running. take-back takes
+# what is behind them, and leaves a non-voter's OpenBao running. reclaim takes
 # the role without an operator only when every other machine says it was not
 # promoted. boot opens OpenBao's gate for a non-voter alone.
 #
@@ -449,16 +449,16 @@ check "says the machine holds the role" said "already holds the active role"
 check "starts nothing" not_called "systemctl start"
 show_output_on_failure "$before"
 
-# --- take-back ---------------------------------------------------------------
+# --- reclaim ---------------------------------------------------------------
 
 # description | sys/leader | votes | what the case changes | whether it takes the role | what it says
 while IFS='|' read -r description answer votes change takes says; do
   before=$failures
-  new_case "take-back, $description"
+  new_case "reclaim, $description"
   with_peer "$answer" "$votes"
   openbao_stopped
   eval "$change"
-  run_role take-back
+  run_role reclaim
   check "succeeds" succeeded
   if [ "$takes" = yes ]; then
     check "starts the target" called "systemctl start filone-active.target"
@@ -482,14 +482,14 @@ while the target runs|$LEADS||: >"\$STUB_STATE/target-running"|no|
 CASES
 
 before=$failures
-new_case "take-back, a node with one machine"
-run_role take-back
+new_case "reclaim, a node with one machine"
+run_role reclaim
 check "starts the target" called "systemctl start filone-active.target"
 show_output_on_failure "$before"
 
 before=$failures
-new_case "take-back, the role off" false
-run_role take-back
+new_case "reclaim, the role off" false
+run_role reclaim
 check "succeeds" succeeded
 check "starts nothing" not_called "systemctl start"
 show_output_on_failure "$before"

@@ -234,7 +234,7 @@ write_deploy_stub() {
     # shellcheck disable=SC2016 # expanded by the stub, not here
     printf '[ ! -e "$STUB_STATE/fail-%s" ] || exit 1\n' "$name"
     if [ "$name" = active-role.sh ]; then
-      # take-back takes the role while a file takes-role exists.
+      # reclaim takes the role while a file takes-role exists.
       # shellcheck disable=SC2016 # expanded by the stub, not here
       echo '[ ! -e "$STUB_STATE/takes-role" ] || touch "$STUB_STATE/target-running"'
     fi

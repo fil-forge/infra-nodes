@@ -82,7 +82,7 @@ opens only for a store that cannot lead.
 ## Taking the role back
 
 With OpenBao gated, a crash of the active machine would leave the node without an OpenBao leader
-until an operator came. So on every reconcile pass an idle machine runs `active-role.sh take-back`:
+until an operator came. So on every reconcile pass an idle machine runs `active-role.sh reclaim`:
 it takes the role when the claim's checks pass and every other machine says it was not promoted. No
 answer means wait, because the silent machine may be the one that leads.
 

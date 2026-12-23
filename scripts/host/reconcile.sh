@@ -178,14 +178,14 @@ fi
 # machine was promoted. That starts OpenBao, so it comes before everything
 # below, and after the peer link it needs.
 idle=0
-take_back_failed=0
+reclaim_failed=0
 if is_active_role_enforced; then
   systemctl enable --quiet --now filone-gates.service
   sync_openbao_permit
   ensure_openbao_gate
-  if ! "$FILONE_CHECKOUT/scripts/host/active-role.sh" take-back; then
+  if ! "$FILONE_CHECKOUT/scripts/host/active-role.sh" reclaim; then
     echo "WARNING: this machine could not take the active role back. See above." >&2
-    take_back_failed=1
+    reclaim_failed=1
   fi
   # An idle machine was active, and waits for its peer's answer or an operator.
   # Its OpenBao is stopped, and every platform secret is in it, so there is no
@@ -410,7 +410,7 @@ if [ "$import_deployed" -eq 1 ] && ! "$FILONE_CHECKOUT/scripts/host/import-firew
 fi
 
 [ "$platform_failed" -eq 0 ] || die "the platform deploy failed; its output above says why"
-[ "$take_back_failed" -eq 0 ] || die "this machine could not take the active role back; the output above says why"
+[ "$reclaim_failed" -eq 0 ] || die "this machine could not take the active role back; the output above says why"
 [ "$peer_link_failed" -eq 0 ] || die "the OpenBao peer link could not be prepared; its output above says why"
 
 # Stamped on every pass that gets this far, including a pass that deployed
