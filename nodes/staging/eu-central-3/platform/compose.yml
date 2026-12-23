@@ -95,9 +95,12 @@ services:
       - ssl_key_file=/etc/postgres-tls/server.key
       # What the standby's replication slot may hold back while the standby is
       # away, so that a standby that stays away cannot fill this disk. Past it
-      # the standby is seeded again. A first value; sc-328 sizes it.
+      # the standby is seeded again. Sized for a weekend without the standby,
+      # 63 hours: in the week to 2026-12-23 this node wrote 24.5 GB of WAL a
+      # day on average and at 48 GB a day over its busiest two hours, which
+      # makes 64 GB and 126 GB (sc-328).
       - -c
-      - max_slot_wal_keep_size=64GB
+      - max_slot_wal_keep_size=150GB
     # Only on the address the node's other machines replicate from.
     ports:
       - ${POSTGRES_ADDRESS:?set POSTGRES_ADDRESS in machines/<letter>/machine.env}:5432:5432
