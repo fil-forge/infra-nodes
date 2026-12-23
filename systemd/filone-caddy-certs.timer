@@ -1,0 +1,13 @@
+[Unit]
+Description=Report the FilOne node's Caddy certificate expiry every fifteen minutes
+
+[Timer]
+# Expiry moves only when Caddy renews, and the alert on it leads by days, so
+# fifteen minutes is plenty. It is short so that a renewed certificate shows
+# within the quarter hour.
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

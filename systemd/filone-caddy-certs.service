@@ -1,0 +1,17 @@
+[Unit]
+# Write the expiry of the certificate this machine's Caddy serves for each of
+# its sites, read with a TLS handshake on Caddy's own listener, for Alloy's
+# textfile collector. Started by filone-caddy-certs.timer, which the runbook
+# enables on every machine that runs Caddy. A machine with no Caddy
+# configuration in the checkout writes nothing.
+Description=FilOne node Caddy certificate expiry report
+
+[Service]
+Type=oneshot
+# The checkout lives where /etc/fil-one/node.conf says. systemd will not take a
+# variable as the program itself, hence bash in front.
+EnvironmentFile=/etc/fil-one/node.conf
+ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/report-caddy-certs.sh
+# A run is a handshake per site, each given ten seconds. One that hangs gives
+# up rather than pile up behind the timer.
+TimeoutStartSec=180
