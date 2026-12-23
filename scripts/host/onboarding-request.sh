@@ -109,7 +109,7 @@ INFO
     cat <<INFO
 
 Some wallets could not be read, so they are not marked above. Check them with
-scripts/host/piri-wallets.sh before provision-apps.sh.
+scripts/host/check-piri-wallets.sh before provision-apps.sh.
 INFO
   fi
 elif [ -n "$wallets_unchecked" ]; then
@@ -117,9 +117,9 @@ elif [ -n "$wallets_unchecked" ]; then
 
 The wallets could not be checked, so nothing above says which need funds. A
 Piri that has never started needs 6 FIL in its wallet, and one that has
-should keep at least 1. Once the problem above is fixed, scripts/host/piri-wallets.sh
-says exactly what each needs. Have every wallet funded before
-provision-apps.sh below.
+should keep at least 1. Once the problem above is fixed,
+scripts/host/check-piri-wallets.sh says exactly what each needs. Have every
+wallet funded before provision-apps.sh below.
 INFO
 fi
 
@@ -128,7 +128,7 @@ cat <<INFO
 Keep each owner wallet funded after registration. Piri sends every PDP
 transaction from it, from creating the proof set (a 0.1 FIL fee) to the proofs,
 and pays their gas and proof fees from its balance. Nothing pages when a wallet
-runs low; scripts/host/piri-wallets.sh prints the balances again. Storage itself
+runs low; scripts/host/check-piri-wallets.sh prints the balances again. Storage itself
 is paid from the Filecoin Pay deposit of PAYER_ADDRESS, the payer that central's
 signing service signs for.
 

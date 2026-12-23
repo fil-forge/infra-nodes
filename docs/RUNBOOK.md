@@ -1114,7 +1114,7 @@ usually need nothing. On Calibration the funds are tFIL from a faucet. `onboardi
 prints what each wallet needs, and so does this, at any time:
 
 ```sh
-sudo scripts/host/piri-wallets.sh
+sudo scripts/host/check-piri-wallets.sh
 ```
 
 It prints each Piri's wallet address, whether the Piri is registered, the balance and what to
@@ -1131,12 +1131,13 @@ is nothing to do. Otherwise claim tFIL for each ⚠️ or 🆕 address from Chai
    address holds. Between claims the button counts down (`Rate-limited!`); paste the next address
    once it reads **Claim tFIL** again.
 
-Then run `piri-wallets.sh` again. An address still marked ⚠️ or 🆕 needs more, so claim again for
+Then run `check-piri-wallets.sh` again. An address still marked ⚠️ or 🆕 needs more, so claim again for
 it. The page states how much one claim sends and how often an address may claim.
 
 It asks the chain through Glif's public endpoint. `PIRI_WALLET_RPC_URL`, `PIRI_WALLET_REGISTER`,
 `PIRI_WALLET_LOW` and `PIRI_WALLET_TOP_UP` change the endpoint and the amounts. sudo drops the
-caller's environment, so put them after it: `sudo PIRI_WALLET_LOW=3 scripts/host/piri-wallets.sh`.
+caller's environment, so put them after it:
+`sudo PIRI_WALLET_LOW=3 scripts/host/check-piri-wallets.sh`.
 
 Keep each owner wallet funded after registration. Piri sends every PDP transaction from it:
 creating the proof set, which carries a 0.1 FIL fee, adding pieces, scheduling proving periods,
@@ -2337,8 +2338,8 @@ staging is going down, and hold these until step 7 passes:
 6. Bring the apps back and onboard them, as steps 3 to 7 of the app reset guide. On the host, in the
    checkout, run `sudo scripts/host/keygen.sh` and then `sudo scripts/host/provision-apps.sh`, which
    creates the app databases in the new cluster and lets each Piri create its new proof set. Check
-   the Piri wallets with `sudo scripts/host/piri-wallets.sh`. `keygen.sh` keeps them, so they are
-   usually still funded; fund only those it marks ⚠️ or 🆕, as
+   the Piri wallets with `sudo scripts/host/check-piri-wallets.sh`. `keygen.sh` keeps them, so they
+   are usually still funded; fund only those it marks ⚠️ or 🆕, as
    [Onboarding, then the apps](#6-onboarding-then-the-apps) describes. Have central run the
    `make onboard-appliance` command that `sudo scripts/host/onboarding-request.sh` prints for each
    Piri. Hilt's delegation to Ingot survives both resets, so there is no proof to store. Rerun
@@ -3122,10 +3123,10 @@ the stage's payer address, the one its signing service signs for, and commit it 
 **A Piri crash-loops with a 403 from the registrar.** Its DID is not on the delegator's allow list.
 
 **A Piri crash-loops on `wallet balance is too low`.** Its owner wallet holds less than the 5 tFIL
-provider registration sends to the registry. `sudo scripts/host/piri-wallets.sh` shows its balance
-and what to send. Fund it with at least 6, as [step 6](#6-onboarding-then-the-apps) describes, then
-re-run `provision-apps.sh`. Exactly 5 is not enough, because the 5 is the transaction's value and
-the gas comes out of the same wallet.
+provider registration sends to the registry. `sudo scripts/host/check-piri-wallets.sh` shows its
+balance and what to send. Fund it with at least 6, as [step 6](#6-onboarding-then-the-apps)
+describes, then re-run `provision-apps.sh`. Exactly 5 is not enough, because the 5 is the
+transaction's value and the gas comes out of the same wallet.
 
 **A Piri crash-loops on the chain endpoint.** A 403 with JSON-RPC error -32156 ("Access denied")
 from Chain.Love means the chain.love token in OpenBao is wrong, expired, disabled, or not allowed
@@ -3359,8 +3360,8 @@ costs that day's proving period, and nothing more: once scheduling runs again, C
    start](#before-you-start), step 4. If it answers, go on: the task engine can still be stalled
    behind a node that answers, which the logs show.
 3. Check the owner wallet. An empty one stops scheduling and AddRoots. Each Piri has its own; on
-   the host, `sudo scripts/host/piri-wallets.sh` prints each one's balance and what to send. If it
-   reports the wallet low, fund it as [step 6](#6-onboarding-then-the-apps) describes.
+   the host, `sudo scripts/host/check-piri-wallets.sh` prints each one's balance and what to send.
+   If it reports the wallet low, fund it as [step 6](#6-onboarding-then-the-apps) describes.
 4. On the host, read the `PDPv0_ProvPeriod` logs for whether scheduling ran, and why not. If they
    say `Proving period scheduling blocked by pending piece deletions; draining first`, follow
    [Piri's deletion drain is stuck](#piris-deletion-drain-is-stuck): its steps apply before its

@@ -13,7 +13,7 @@
 #
 # Env (lib.sh's piri_wallets_report says what each is for). sudo drops the
 # caller's environment, so pass them after it:
-# `sudo PIRI_WALLET_LOW=3 scripts/host/piri-wallets.sh`.
+# `sudo PIRI_WALLET_LOW=3 scripts/host/check-piri-wallets.sh`.
 #   PIRI_WALLET_RPC_URL   JSON-RPC endpoint; default Glif's public one for CHAIN_ID
 #   PIRI_WALLET_REGISTER  FIL an unregistered Piri needs (default 6)
 #   PIRI_WALLET_LOW       FIL under which a registered Piri's wallet is low (default 1)

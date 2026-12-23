@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for scripts/host/piri-wallets.sh and the wallet report
+# Tests for scripts/host/check-piri-wallets.sh and the wallet report
 # onboarding-request.sh prints, run from any machine:
 #
 #   scripts/host/tests/piri-wallets.test.sh
@@ -177,10 +177,10 @@ CONF
   bao_field piri-1 owner_wallet_address "$WALLET1"
 
   # The code under test, with its absolute paths moved under the case root.
-  cp -R "$SCRIPTS/piri-wallets.sh" "$SCRIPTS/onboarding-request.sh" "$SCRIPTS/lib.sh" \
+  cp -R "$SCRIPTS/check-piri-wallets.sh" "$SCRIPTS/onboarding-request.sh" "$SCRIPTS/lib.sh" \
     "$SCRIPTS/lib" "$SRC/"
   local file
-  for file in "$SRC/piri-wallets.sh" "$SRC/onboarding-request.sh" "$SRC/lib.sh" "$SRC"/lib/*.sh; do
+  for file in "$SRC/check-piri-wallets.sh" "$SRC/onboarding-request.sh" "$SRC/lib.sh" "$SRC"/lib/*.sh; do
     sed -e "s#/etc/fil-one#$ROOT/etc/fil-one#g" \
       -e "s#/run/fil-one#$ROOT/run/fil-one#g" \
       -e "s#/mnt/#$ROOT/mnt/#g" "$file" >"$file.new"
@@ -233,7 +233,7 @@ before=$failures
 new_case "both registered, one low"
 chain_wallet "$WALLET0" true 12 5.873000000000000000
 chain_wallet "$WALLET1" true 13 0.412300000000000000
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits zero" succeeded
 check "names the node" said "=== Piri owner wallets ($NODE) ==="
 check "piri-0 is a registered provider and ok" \
@@ -247,7 +247,7 @@ check "points at the Calibration faucet" said "https://forest-explorer.chainsafe
 check "says how to use it" said "Paste one address into the box and click Claim tFIL"
 check "and to check the balances afterwards" \
   said "check the balances again with"
-check "with piri-wallets.sh" said_line "^  scripts/host/piri-wallets\\.sh\\.$"
+check "with check-piri-wallets.sh" said_line "^  scripts/host/check-piri-wallets\\.sh\\.$"
 check "reads Calibration through Glif's public endpoint" \
   called "--rpc-url https://api.calibration.node.glif.io/rpc/v1"
 check "asks the stage's registry" called "cast call $REGISTRY "
@@ -260,7 +260,7 @@ new_case "amounts at the edges"
 chain_wallet "$WALLET0" true 12345 0.900000000000000000
 chain_wallet "$WALLET1" true 13 0.999960000000000000
 printf '12345 [1.234e4]\n' >"$STUB_STATE/chain/$WALLET0.id"
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits zero" succeeded
 check "drops cast's scientific form from a large provider ID" \
   said_line "^  piri-0 +$WALLET0 +provider 12345 "
@@ -274,7 +274,7 @@ new_case "a registered Piri whose provider ID cannot be read"
 chain_wallet "$WALLET0" true 7 3
 chain_wallet "$WALLET1" true 8 3
 rm "$STUB_STATE/chain/$WALLET0.id"
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits non-zero" failed
 check "shows piri-0 without an ID" said_line "^  piri-0 +$WALLET0 +provider \? +3\.0000 tFIL +✅ ok$"
 check "still reports piri-1" said_line "^  piri-1 +$WALLET1 +provider 8 +3\.0000 tFIL +✅ ok$"
@@ -285,7 +285,7 @@ before=$failures
 new_case "one not registered and empty, one ready to register"
 chain_wallet "$WALLET0" false 0 0.000000000000000000
 chain_wallet "$WALLET1" false 0 6.500000000000000000
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits zero" succeeded
 check "piri-0 needs the registration's 6" \
   said_line "^  piri-0 +$WALLET0 +not registered +0\.0000 tFIL +🆕 send 6\.00 tFIL to register$"
@@ -299,17 +299,17 @@ before=$failures
 new_case "thresholds from the environment"
 chain_wallet "$WALLET0" true 12 3
 chain_wallet "$WALLET1" false 0 2
-run_script piri-wallets.sh PIRI_WALLET_LOW=4 PIRI_WALLET_TOP_UP=10 PIRI_WALLET_REGISTER=7.5
+run_script check-piri-wallets.sh PIRI_WALLET_LOW=4 PIRI_WALLET_TOP_UP=10 PIRI_WALLET_REGISTER=7.5
 check "exits zero" succeeded
 check "a registered wallet under the low mark is topped up to the target" \
   said_line "^  piri-0 .* +⚠️ low: send 7\.00 tFIL$"
 check "an unregistered one is filled to the registration amount" \
   said_line "^  piri-1 .* +🆕 send 5\.50 tFIL to register$"
-run_script piri-wallets.sh PIRI_WALLET_LOW=lots
+run_script check-piri-wallets.sh PIRI_WALLET_LOW=lots
 check "a threshold that is not an amount fails" failed
 check "and says so" said "Could not check the wallets: PIRI_WALLET_REGISTER, PIRI_WALLET_LOW and PIRI_WALLET_TOP_UP must be amounts in FIL; got 'lots'."
 check "but still prints the addresses" said_line "^  piri-1 +$WALLET1$"
-run_script piri-wallets.sh PIRI_WALLET_LOW=3 PIRI_WALLET_TOP_UP=2
+run_script check-piri-wallets.sh PIRI_WALLET_LOW=3 PIRI_WALLET_TOP_UP=2
 check "a target under the low mark fails" failed
 check "and says so" said "PIRI_WALLET_TOP_UP (2) is under PIRI_WALLET_LOW (3)"
 show_output_on_failure "$before"
@@ -318,7 +318,7 @@ before=$failures
 new_case "an endpoint from the environment"
 chain_wallet "$WALLET0" true 12 5
 chain_wallet "$WALLET1" true 13 5
-run_script piri-wallets.sh PIRI_WALLET_RPC_URL=https://rpc.example.org/v1
+run_script check-piri-wallets.sh PIRI_WALLET_RPC_URL=https://rpc.example.org/v1
 check "exits zero" succeeded
 check "reads through it" called "--rpc-url https://rpc.example.org/v1"
 check "and not through Glif" not_called glif
@@ -331,7 +331,7 @@ sed -e 's/^CHAIN_ID=.*/CHAIN_ID=314/' "$CHECKOUT/nodes/$NODE/node.env" >"$CASE/n
 mv "$CASE/node.env" "$CHECKOUT/nodes/$NODE/node.env"
 chain_wallet "$WALLET0" true 12 0.5
 chain_wallet "$WALLET1" true 13 5
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits zero" succeeded
 check "counts in FIL" said_line "^  piri-0 .* 0\.5000 FIL +⚠️ low: send 1\.50 FIL$"
 check "reads mainnet through Glif's public endpoint" \
@@ -342,21 +342,21 @@ show_output_on_failure "$before"
 before=$failures
 new_case "the chain cannot be read"
 touch "$STUB_STATE/cast-fails"
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits non-zero" failed
 check "still prints piri-0's address" said_line "^  piri-0 +$WALLET0 +could not read"
 check "and piri-1's" said_line "^  piri-1 +$WALLET1$"
 check "stops asking the chain after the first failure" not_called "$WALLET1 --rpc-url"
 check "and does not say there is nothing to fund" not_said "nothing to fund"
 check "names the endpoint and says to run it again" \
-  said "Could not check the wallets: https://api.calibration.node.glif.io/rpc/v1 did not answer as expected; run scripts/host/piri-wallets.sh again."
+  said "Could not check the wallets: https://api.calibration.node.glif.io/rpc/v1 did not answer as expected; run scripts/host/check-piri-wallets.sh again."
 show_output_on_failure "$before"
 
 before=$failures
 new_case "no endpoint for the chain"
 sed -e 's/^CHAIN_ID=.*/CHAIN_ID=31337/' "$CHECKOUT/nodes/$NODE/node.env" >"$CASE/node.env"
 mv "$CASE/node.env" "$CHECKOUT/nodes/$NODE/node.env"
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits non-zero" failed
 check "prints the addresses" said_line "^  piri-1 +$WALLET1$"
 check "says what to set" said "no JSON-RPC endpoint is known for chain 31337; set PIRI_WALLET_RPC_URL"
@@ -367,7 +367,7 @@ before=$failures
 new_case "a Piri without a wallet address"
 rm "$STUB_STATE/bao/piri-1.owner_wallet_address"
 chain_wallet "$WALLET0" true 12 5
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits non-zero" failed
 check "reports piri-0 as usual" said_line "^  piri-0 .* +✅ ok$"
 check "says to run keygen.sh for piri-1" \
@@ -379,7 +379,7 @@ show_output_on_failure "$before"
 before=$failures
 new_case "no cast"
 rm "$BIN/cast"
-run_script piri-wallets.sh PATH="$BIN:/usr/bin:/bin"
+run_script check-piri-wallets.sh PATH="$BIN:/usr/bin:/bin"
 check "exits non-zero" failed
 check "prints the addresses" said_line "^  piri-0 +$WALLET0$"
 check "says to install it" said "cast is not on PATH; run scripts/host/install-tools.sh"
@@ -389,7 +389,7 @@ before=$failures
 new_case "no registry address"
 sed -e '/^SERVICE_PROVIDER_REGISTRY_ADDRESS=/d' "$CHECKOUT/nodes/$NODE/node.env" >"$CASE/node.env"
 mv "$CASE/node.env" "$CHECKOUT/nodes/$NODE/node.env"
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits non-zero" failed
 check "prints the addresses" said_line "^  piri-1 +$WALLET1$"
 check "names the missing setting" said "nodes/$NODE/node.env has no SERVICE_PROVIDER_REGISTRY_ADDRESS"
@@ -399,7 +399,7 @@ show_output_on_failure "$before"
 before=$failures
 new_case "OpenBao sealed"
 touch "$STUB_STATE/bao-sealed"
-run_script piri-wallets.sh
+run_script check-piri-wallets.sh
 check "exits non-zero" failed
 check "says so" said "OpenBao is sealed"
 show_output_on_failure "$before"

@@ -1692,7 +1692,7 @@ piri_wallets_report() {
       ! balance="$(cast balance --ether "$address" "${chain[@]}" 2>/dev/null)" ||
       [[ ! "$balance" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
       printf '  %-8s %s  could not read its registration or balance\n' "$service" "$address"
-      reason="$rpc did not answer as expected; run scripts/host/piri-wallets.sh again"
+      reason="$rpc did not answer as expected; run scripts/host/check-piri-wallets.sh again"
       status=1
       continue
     fi
@@ -1738,7 +1738,7 @@ piri_wallets_report() {
        to read Claim tFIL again before the next address.
 
   When the claims are done, check the balances again with
-  scripts/host/piri-wallets.sh.
+  scripts/host/check-piri-wallets.sh.
 FAUCET
   fi
   return "$status"
