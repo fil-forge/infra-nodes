@@ -1731,11 +1731,11 @@ piri_wallets_report() {
 
   Claim tFIL for the underfunded addresses above from the Calibration faucet:
 
-    1. Open https://forest-explorer.chainsafe.dev/faucet/calibnet
-    2. Paste one address into the box and click Claim tFIL. No account
-       or wallet is needed.
-    3. Wait for its transaction to show (confirmed), and for the button
-       to read Claim tFIL again before the next address.
+    1. Open https://faucet.reiers.io and solve the captcha at the top.
+    2. Paste one address into the tFIL box and click Send tFIL. No
+       account or wallet is needed.
+    3. Wait for "Drip complete" before the next address. The faucet
+       allows only a few claims a day from one IP address.
 
   When the claims are done, check the balances again with
   scripts/host/check-piri-wallets.sh.

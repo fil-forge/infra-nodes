@@ -243,8 +243,8 @@ check "piri-1 is low, topped up to 2 and rounded up to the cent" \
 check "does not say there is nothing to fund" not_said "nothing to fund"
 check "does not list addresses apart from the table" \
   [ "$(grep -c "$WALLET1" "$CASE/output")" -eq 1 ]
-check "points at the Calibration faucet" said "https://forest-explorer.chainsafe.dev/faucet/calibnet"
-check "says how to use it" said "Paste one address into the box and click Claim tFIL"
+check "points at the Calibration faucet" said "https://faucet.reiers.io"
+check "says how to use it" said "Paste one address into the tFIL box and click Send tFIL"
 check "and to check the balances afterwards" \
   said "check the balances again with"
 check "with check-piri-wallets.sh" said_line "^  scripts/host/check-piri-wallets\\.sh\\.$"
