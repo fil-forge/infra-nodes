@@ -743,7 +743,7 @@ at once. Every other change waits for the next pass that reaches the stamp, norm
 five minutes. A machine that takes the role asks for a pass straight away, but a pass that is
 already running is not restarted, so its 1 can come later. During a handover both machines can
 therefore read 0, and a machine that stops the role by other means, such as
-`systemctl stop filone-active.target`, goes on reading 1.
+`systemctl stop filone-active.target`, goes on reading 1 until the next pass.
 
 A node with the switch on should have exactly one machine at 1. None means nothing serves S3; two
 means both may run the apps:
