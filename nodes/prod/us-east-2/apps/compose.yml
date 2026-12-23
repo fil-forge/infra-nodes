@@ -57,10 +57,10 @@ x-piri-base: &piri-base
     # than fil-forge/piri#316 ignores it.
     PIRI_PDP_AGGREGATION_MANAGER_MAX_TASKS: 10
     # CommP calculations at once, up from the 12 Piri picks for 48 CPUs. On
-    # 2026-12-23 at 1.8 GB/s of uploads they hashed about 1 GB/s, their backlog
-    # grew by about 11,000 blobs an hour, and most of them were waiting for a
-    # read from the object store while the host had about 35% of its CPU idle.
-    PIRI_PDP_AGGREGATION_COMMP_MAX_TASKS: 18
+    # 2026-12-23, 18 of them hashed about 1.36 GB/s against 1.8 GB/s of uploads,
+    # with every slot busy, and the blobs due for hashing kept growing. Piri was
+    # using about 24 of its 48 CPUs and the host had about 40% of its CPU idle.
+    PIRI_PDP_AGGREGATION_COMMP_MAX_TASKS: 24
     # The Go heap's soft limit, about 90% of mem_limit below; change both
     # together. With GOGC at its default of 100 and no limit, the heap grows
     # to twice the live data before each collection: during an import on
