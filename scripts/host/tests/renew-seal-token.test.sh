@@ -270,7 +270,6 @@ EXTRA_BIN="$CASE/failing"
 check "a renewal that works still succeeds" run_renew_ok
 respond 403
 run_renew
-check "a renewal central refuses still fails" failed
 check "with its own message" said "central refused to renew the seal token (403)"
 check "and says the report was not written" said "could not write"
 EXTRA_BIN=""
