@@ -137,8 +137,27 @@ machine's address on Servers.com's private network, which routes between the two
   machines' values show how far the standby is behind. A standby archives no WAL and takes no base
   backup.
 
-Replication is asynchronous. Synchronous mode, with its fallback, is
-[sc-328](https://app.shortcut.com/filone/story/328).
+- **Synchronous, with a fallback.** While the standby keeps up, the primary names it in
+  `synchronous_standby_names`, and a commit returns only once the standby has it on disk: losing the
+  primary's machine then loses no acknowledged write. Postgres waits for a missing standby for ever,
+  so `postgres-sync.sh`, on a five-second timer, clears the setting once the standby has been silent
+  for 30 seconds and sets it again once the standby has been healthy for 30. Writes on the node stall
+  for 30 to 40 seconds when a standby is lost
+  ([sc-328](https://app.shortcut.com/filone/story/328)).
+  - **Silence is read from the standby's reports,** not from its connection, which Postgres keeps
+    open for a minute after a link is cut. Postgres stamps a report with the standby's clock, so the
+    watcher does not compare its age with the time on the primary: it times how long the last report
+    has stood unchanged, by the primary's clock alone.
+  - **Each machine runs it and only a primary acts,** so it follows a promotion with nothing to
+    configure. It runs whatever the machine's role, because a machine that rebooted without the
+    active role still runs the Postgres that Docker started.
+  - **A setting that names anything but the node's standby is cleared at once.** A standby's cluster
+    is a copy of its primary's, setting included, so a promoted machine starts out waiting for its
+    own name.
+
+A primary that has fallen back commits alone, and what it writes then is not on the standby. The
+metric and its alert say so, which is how an operator knows before a promotion
+([Postgres's replication mode](../observability.md#postgress-replication-mode)).
 
 ## Moving the leader
 

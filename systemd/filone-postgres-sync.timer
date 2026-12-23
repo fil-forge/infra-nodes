@@ -1,0 +1,15 @@
+[Unit]
+Description=Check the FilOne node's Postgres replication mode every 5 seconds
+
+[Timer]
+# Often, because commits on the node wait while a synchronous standby is
+# silent, until a run switches the primary to asynchronous replication, and
+# each run adds up to its interval to that wait. OnActiveSec starts the first
+# run when the timer is enabled on a machine that is already up.
+OnBootSec=1min
+OnActiveSec=5s
+OnUnitActiveSec=5s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

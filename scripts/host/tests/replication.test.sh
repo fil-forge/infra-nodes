@@ -98,6 +98,16 @@ while [ "\$#" -gt 0 ]; do
 done
 exec "$REAL_INSTALL" "\${args[@]}"
 STUB
+# The watcher's timer is enabled while timer-enabled is there.
+cat >"$BIN/systemctl" <<'STUB'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"$STUB_STATE/calls"
+case "$1" in
+  is-enabled) [ -e "$STUB_STATE/timer-enabled" ] ;;
+  enable) [ ! -e "$STUB_STATE/enable-fails" ] && touch "$STUB_STATE/timer-enabled" ;;
+  disable) rm -f "$STUB_STATE/timer-enabled" ;;
+esac
+STUB
 # `timeout -s KILL <seconds> <command>`, as lib/walg.sh's postgres_docker calls
 # it, without the limit: macOS has no timeout.
 printf '#!/usr/bin/env bash\nshift 3\nexec "$@"\n' >"$BIN/timeout"
@@ -132,6 +142,7 @@ for field, value in json.load(sys.stdin).items():
   esac
 }
 mark_openbao_written() { :; }
+sync_systemd_units() { echo "sync systemd units" >>"$STUB_STATE/calls"; }
 
 # --- Cases -------------------------------------------------------------------
 
@@ -386,6 +397,57 @@ FILONE_ACTIVE_ROLE=true ACTIVE=0
 touch "$STUB_STATE/postgresql/18/docker/standby.signal"
 (platform_project_args && printf '%s\n' "${FILONE_PLATFORM_ARGS[@]}") >"$STUB_STATE/args" 2>&1
 check "runs Postgres" not grep -qF without-postgres.yml "$STUB_STATE/args"
+
+setup "postgres_peer_names, a node of two machines"
+run postgres_peer_names
+check "names the other machine as its standby is named" holds "$STUB_STATE/output" machine_b
+
+setup "postgres_peer_names, a third machine that publishes no Postgres"
+mkdir -p "$FILONE_NODE_DIR/machines/c"
+echo "OPENBAO_ADDRESS=192.0.2.30" >"$FILONE_NODE_DIR/machines/c/machine.env"
+run postgres_peer_names
+check "leaves it out" holds "$STUB_STATE/output" machine_b
+
+setup "postgres_peer_names, alone on the link"
+rm "$FILONE_NODE_DIR/machines/b/machine.env"
+run postgres_peer_names
+check "names no one" holds "$STUB_STATE/output" ""
+
+timer=filone-postgres-sync.timer
+setup "the watcher's timer, on a machine that publishes and runs Postgres"
+run sync_postgres_sync_timer
+check "succeeds" succeeded
+check "installs the checkout's units first" called "^sync systemd units$"
+check "enables and starts it" called "^systemctl enable --now $timer$"
+check "says so" said "$timer enabled"
+: >"$STUB_STATE/calls"
+run sync_postgres_sync_timer
+check "a second run changes nothing" not called "systemctl (enable|disable)|sync systemd units"
+
+setup "the watcher's timer, when it cannot be enabled"
+touch "$STUB_STATE/enable-fails"
+run sync_postgres_sync_timer
+check "warns" said "WARNING: could not enable $timer"
+check "and does not fail its caller" succeeded
+
+setup "the watcher's timer, on a machine without the active role whose old primary still runs"
+FILONE_ACTIVE_ROLE=true ACTIVE=0
+run sync_postgres_sync_timer
+check "is enabled all the same: its commits would wait on a standby that is away" \
+  called "^systemctl enable --now $timer$"
+
+setup "the watcher's timer, on a machine whose node.conf turns Postgres off"
+touch "$STUB_STATE/timer-enabled"
+FILONE_POSTGRES=false
+run sync_postgres_sync_timer
+check "disables it" called "^systemctl disable --now $timer$"
+check "says why" said "publishes no Postgres to a peer"
+
+setup "the watcher's timer, on a machine that publishes no Postgres"
+POSTGRES_ADDRESS=""
+run sync_postgres_sync_timer
+check "enables nothing" not called "systemctl enable"
+check "installs nothing" not called "sync systemd units"
 
 echo
 if [ "$failures" -gt 0 ]; then

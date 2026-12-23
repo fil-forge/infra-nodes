@@ -208,3 +208,73 @@ ensure_postgres_replication_access() {
   reload_postgres ||
     die "Postgres did not reload, so the pg_hba.conf lines that admit the node's machines are not in force"
 }
+
+# --- Synchronous replication -----------------------------------------------
+
+# postgres-sync.sh keeps the primary synchronous while its standby keeps up
+# and asynchronous while it is away; its header says how. Seconds, and bytes
+# of WAL:
+#   SILENCE    how long the standby may be silent before the primary commits
+#              without it. Commits stall for that long, plus up to two runs
+#              of the five-second timer: one to see the standby's last
+#              report, one to act.
+#   SETTLE     how long the standby has to stay healthy before the primary
+#              waits for it again, so that one that wavers does not switch the
+#              primary back and forth.
+#   REPLY_AGE  how long the standby's last report may stand unchanged. An idle
+#              standby reports every ten seconds, so this is two missed
+#              reports.
+#   LAG_BYTES  how far behind a standby still counts as caught up: one WAL
+#              segment.
+FILONE_POSTGRES_SYNC_TIMER=filone-postgres-sync.timer
+FILONE_POSTGRES_SYNC_DIR=/run/fil-one/postgres-sync
+FILONE_POSTGRES_SYNC_SILENCE=30
+FILONE_POSTGRES_SYNC_SETTLE=30
+FILONE_POSTGRES_SYNC_REPLY_AGE=20
+FILONE_POSTGRES_SYNC_LAG_BYTES=$((16 * 1024 * 1024))
+
+# The names the node's other machines replicate under, one a line:
+# machine_<letter> for every machine but this one that publishes Postgres,
+# which is both the application_name and the slot seed-postgres-standby.sh
+# gives a standby.
+postgres_peer_names() {
+  local env letter
+  for env in "$FILONE_NODE_DIR"/machines/*/machine.env; do
+    [ -r "$env" ] || continue
+    letter="${env%/machine.env}"
+    letter="${letter##*/}"
+    [ "$letter" != "${FILONE_MACHINE:-}" ] || continue
+    [ -z "$(machine_setting "$FILONE_NODE_DIR" "$letter" POSTGRES_ADDRESS)" ] || echo "machine_$letter"
+  done
+}
+
+# On every reconcile pass, before it deploys anything, and at the end of every
+# platform deploy: enable the timer that runs postgres-sync.sh on a machine
+# that publishes Postgres to its peers, and disable it on any other. Whatever
+# the machine's role, and whether or not its deploys run Postgres now: a
+# machine that rebooted without the active role still runs the Postgres Docker
+# started, and its commits wait on a standby that is away until the watcher
+# clears the setting. Before the deploys, because an apps deploy that hangs on
+# such commits would otherwise keep the pass from ever reaching it. Failures
+# only warn.
+sync_postgres_sync_timer() {
+  if ! postgres_peer_link || ! machine_runs_postgres; then
+    if systemctl is-enabled --quiet "$FILONE_POSTGRES_SYNC_TIMER" 2>/dev/null; then
+      if systemctl disable --now "$FILONE_POSTGRES_SYNC_TIMER" >/dev/null; then
+        echo "  $FILONE_POSTGRES_SYNC_TIMER disabled: this machine publishes no Postgres to a peer"
+      else
+        echo "  WARNING: could not disable $FILONE_POSTGRES_SYNC_TIMER"
+      fi
+    fi
+    return 0
+  fi
+  ! systemctl is-enabled --quiet "$FILONE_POSTGRES_SYNC_TIMER" 2>/dev/null || return 0
+  # The unit may not be on the box yet when this runs by hand, before a
+  # reconcile pass has installed the checkout's units.
+  sync_systemd_units
+  if ! systemctl enable --now "$FILONE_POSTGRES_SYNC_TIMER" >/dev/null; then
+    echo "  WARNING: could not enable $FILONE_POSTGRES_SYNC_TIMER; the next pass retries"
+    return 0
+  fi
+  echo "  $FILONE_POSTGRES_SYNC_TIMER enabled"
+}

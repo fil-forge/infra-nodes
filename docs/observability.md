@@ -1072,6 +1072,66 @@ logs a warning:
 
 Nothing alerts on these series; they are for measurement.
 
+### Postgres's replication mode
+
+On a node whose machines replicate Postgres, `postgres-sync.sh` runs every five seconds on each of
+them, from `filone-postgres-sync.timer`, and writes `postgres_replication.prom` to the textfile
+collector. On the primary it also acts: it clears `synchronous_standby_names` once the standby has
+been silent for 30 seconds, so that commits stop waiting for it, and names the standby again once it
+has been healthy for 30 seconds. [The machines record](decisions/2026-12-machines-of-a-node.md#postgres-on-the-peer-link)
+says why.
+
+| Metric | Value |
+|---|---|
+| `postgres_replication_primary` | 1 on the machine whose Postgres is the primary, 0 on a standby. A standby reports this series alone |
+| `postgres_replication_synchronous` | 1 while the primary waits for its standby before a commit returns, 0 while it commits alone |
+| `postgres_replication_standby_healthy` | 1 while the standby streams, replays, sent a report within 20 seconds and is less than 16 MB behind |
+| `postgres_replication_standby_lag_bytes` | How far the standby's disk is behind the primary. Absent while no standby is connected |
+| `postgres_replication_slot_retained_bytes` | The WAL the standby's slot holds back on the primary. Absent once the slot is lost |
+| `postgres_replication_slot_limit_bytes` | `max_slot_wal_keep_size`: a slot that retains more is lost, and its standby is seeded again |
+| `postgres_replication_last_switch_timestamp_seconds` | When this machine last switched mode, since its last boot |
+
+The file is rewritten on every run, so its age says whether the watcher runs. While Postgres is
+stopped or does not answer, the file keeps its last values and goes stale; a machine that
+publishes no Postgres to its peers has none. Scrapes are a minute apart, so a fallback that lasts
+less than that can pass between two of them; the switch's line in the journal, below, is the full
+record.
+
+A primary that commits alone. Writes made now are on one machine only, so do not promote the
+standby without reading [Seed a machine's Postgres as a standby](runbook/seed-postgres-standby.md#when-the-primary-commits-alone)
+first:
+
+```promql
+postgres_replication_synchronous == 0
+```
+
+A node should have exactly one primary:
+
+```promql
+sum by (node) (postgres_replication_primary) != 1
+```
+
+How full the standby's slot is:
+
+```promql
+postgres_replication_slot_retained_bytes / postgres_replication_slot_limit_bytes
+```
+
+A watcher that stopped running, on either machine:
+
+```promql
+time() - node_textfile_mtime_seconds{file=~".*/postgres_replication.prom"} > 300
+```
+
+Each switch is one line in the unit's journal, and a run that changes nothing prints nothing:
+
+```logql
+{service_name=~"appliance-.*-host", unit="filone-postgres-sync.service"} |~ "asynchronous replication|synchronous replication"
+```
+
+infra-central alerts on a primary that commits alone, a stale report, a slot past 80% of its cap,
+and a standby that stays unhealthy.
+
 ### The Postgres WAL archive
 
 Two textfile metrics files report the archive on a node whose `platform/versions.env` turns

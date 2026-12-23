@@ -311,4 +311,5 @@ request_openbao_snapshot
 # reconcile pass.
 refresh_walg_config
 sync_postgres_backups
+sync_postgres_sync_timer
 echo "=== platform deploy complete ==="
