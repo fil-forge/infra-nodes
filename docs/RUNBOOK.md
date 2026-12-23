@@ -1273,6 +1273,8 @@ staging's clients to machine b and back.
 
 When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
 the standby's OpenBao the leader.
+[Move the Postgres primary](runbook/move-postgres-primary.md) then promotes its Postgres, and covers
+a planned move and bringing the old primary back.
 [Rejoin the machine that led before](runbook/rejoin-openbao.md) then brings that machine back as a
 non-voter.
 

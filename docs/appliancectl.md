@@ -10,13 +10,18 @@ more than they run commands in order. It is a port of four scripts in `scripts/h
 | `rejoin-openbao.sh <letter>` | `appliancectl openbao rejoin <letter>` |
 | `active-role.sh status`, `resume`, `stand-down`, ... | `appliancectl active-role status`, `resume`, `stand-down`, ... |
 
+`appliancectl postgres promote`, `step-down` and `rejoin <letter>` have no script: they exist in the
+binary alone, so [moving the Postgres primary](runbook/move-postgres-primary.md) needs a machine
+that has installed it.
+
 **The scripts are still what runs.** Each machine installs `appliancectl` by itself, and nothing
 calls it yet: the runbooks, the systemd units and reconcile call the scripts. Those move to the
 binary, and the scripts are deleted, once every machine has it. Until then a change to one of the
 scripts needs the same change in `appliancectl/`.
 
-The binary still runs `join-openbao.sh` and `openbao-firewall.sh` from the checkout. The rules it
-shares with the bash scripts, such as what the OpenBao permit and the gates are, are in
+The binary still runs `join-openbao.sh`, `openbao-firewall.sh` and `seed-postgres-standby.sh` from
+the checkout. The rules it shares with the bash scripts, such as what the OpenBao permit and the
+gates are, are in
 `appliancectl/internal/node` and in `scripts/host/lib.sh` and `lib/openbao.sh`.
 
 ## How it reaches a machine
