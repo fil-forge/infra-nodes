@@ -207,7 +207,8 @@ Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` f
 and prod,
 Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`, `filone_active_role` on a machine
 with the active role switched on ([The active role](#the-active-role)),
-`openbao_snapshot_last_success_timestamp`, `postgres_wal_position_bytes`,
+`openbao_snapshot_last_success_timestamp`, `openbao_seal_token_renew_*` ([The OpenBao seal
+token](#the-openbao-seal-token)), `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
 WAL archive](#the-postgres-wal-archive)), and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
 labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own and container series,
@@ -821,6 +822,31 @@ boot to that of `filone-openbao-firewall.service`. Staging's machine a ships bot
 
 ```logql
 {service_name="appliance-staging-eu-central-3-host", unit=~"filone-openbao-(peer|firewall).service"}
+```
+
+### The OpenBao seal token
+
+Each machine's OpenBao unseals through the transit key at central, with a seal token of its own.
+OpenBao renews the token itself while it runs, and `filone-seal-token-renew.timer` renews it daily
+from the host, for the days the container is stopped (`scripts/host/renew-seal-token.sh`). Central
+refusing that renewal does not stop the machine; it stops it at its next restart, which cannot
+unseal. Every run therefore reports its outcome to `seal_token_renew.prom` in the textfile
+collector, and Alloy adds the `filone_machine` label:
+
+| Metric | Value |
+|---|---|
+| `openbao_seal_token_renew_success` | 1 when the last run renewed the token, else 0: central refused it, could not be reached, or the machine has no seal token |
+| `openbao_seal_token_renew_last_success_timestamp_seconds` | when a run last renewed it, as Unix time. A run that fails keeps the previous value, and a machine that has never renewed reports none |
+
+infra-central alerts on a failed run and on a last success more than two days old, for a timer that
+has stopped, since the collector keeps re-exporting the last file. A machine whose timer was never
+enabled sends no file, and nothing alerts on that. The reason for a failure is in the journal of
+`filone-seal-token-renew.service`, and `systemctl start filone-seal-token-renew.service` runs the
+renewal again:
+
+```promql
+openbao_seal_token_renew_success == 0
+time() - openbao_seal_token_renew_last_success_timestamp_seconds > 2 * 86400
 ```
 
 ### The entry point

@@ -17,12 +17,55 @@
 #
 # The daily run also finds a revoked token on the day it is revoked, rather than
 # at the next restart, when the node would already be unable to unseal.
+#
+# Each run reports its outcome to Alloy's textfile collector, as
+# seal_token_renew.prom, so that a renewal that fails is seen the day it fails
+# and not at the restart that cannot unseal:
+#
+#   openbao_seal_token_renew_success                      1 when the last run
+#                                                         renewed the token,
+#                                                         else 0
+#   openbao_seal_token_renew_last_success_timestamp_seconds
+#                                                         when a run last
+#                                                         renewed it, Unix time;
+#                                                         left out until one has
 set -euo pipefail
 
 # shellcheck source=lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 filone_init
+
+PROM="$FILONE_METRICS_DIR/seal_token_renew.prom"
+LAST_SUCCESS_METRIC=openbao_seal_token_renew_last_success_timestamp_seconds
+
+# Written when the script ends, whichever way it ends, so every exit past this
+# point is reported. A failed run keeps the time of the last good one. Written
+# aside and moved, so a scrape never reads half a file, and a failure to write
+# it never replaces the script's own exit status.
+report() { # report <exit status>
+  local success=0 last_success tmp
+  if [ "$1" -eq 0 ]; then
+    success=1
+    last_success="$(date +%s)"
+  else
+    last_success="$(sed -n "s/^$LAST_SUCCESS_METRIC //p" "$PROM" 2>/dev/null || true)"
+  fi
+  tmp="$(mktemp "$FILONE_METRICS_DIR/.seal-token-renew.XXXXXX")" || return 0
+  if ! {
+    echo "# HELP openbao_seal_token_renew_success Whether the last run renewed the OpenBao seal token at central."
+    echo "# TYPE openbao_seal_token_renew_success gauge"
+    echo "openbao_seal_token_renew_success $success"
+    if [ -n "$last_success" ]; then
+      echo "# HELP $LAST_SUCCESS_METRIC Unix time a run last renewed the OpenBao seal token."
+      echo "# TYPE $LAST_SUCCESS_METRIC gauge"
+      echo "$LAST_SUCCESS_METRIC $last_success"
+    fi
+  } >"$tmp" || ! chmod 0644 "$tmp" || ! mv "$tmp" "$PROM"; then
+    rm -f "$tmp"
+  fi
+}
+trap 'status=$?; report "$status"; exit "$status"' EXIT
 
 [ -r "$FILONE_SEAL_TOKEN_FILE" ] || die "no seal token at $FILONE_SEAL_TOKEN_FILE"
 
