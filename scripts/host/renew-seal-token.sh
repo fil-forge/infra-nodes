@@ -20,15 +20,8 @@
 #
 # Each run reports its outcome to Alloy's textfile collector, as
 # seal_token_renew.prom, so that a renewal that fails is seen the day it fails
-# and not at the restart that cannot unseal:
-#
-#   openbao_seal_token_renew_success                      1 when the last run
-#                                                         renewed the token,
-#                                                         else 0
-#   openbao_seal_token_renew_last_success_timestamp_seconds
-#                                                         when a run last
-#                                                         renewed it, Unix time;
-#                                                         left out until one has
+# and not at the restart that cannot unseal. docs/observability.md ("The OpenBao
+# seal token") says what it holds.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -49,9 +42,12 @@ report() { # report <exit status>
     success=1
     last_success="$(date +%s)"
   else
-    last_success="$(sed -n "s/^$LAST_SUCCESS_METRIC //p" "$PROM" 2>/dev/null || true)"
+    last_success="$(sed -n "s/^$LAST_SUCCESS_METRIC \([0-9][0-9]*\)\$/\1/p" "$PROM" 2>/dev/null | tail -n 1 || true)"
   fi
-  tmp="$(mktemp "$FILONE_METRICS_DIR/.seal-token-renew.XXXXXX")" || return 0
+  tmp="$(mktemp "$FILONE_METRICS_DIR/.seal-token-renew.XXXXXX")" || {
+    echo "WARNING: could not write $PROM" >&2
+    return 0
+  }
   if ! {
     echo "# HELP openbao_seal_token_renew_success Whether the last run renewed the OpenBao seal token at central."
     echo "# TYPE openbao_seal_token_renew_success gauge"
@@ -62,6 +58,7 @@ report() { # report <exit status>
       echo "$LAST_SUCCESS_METRIC $last_success"
     fi
   } >"$tmp" || ! chmod 0644 "$tmp" || ! mv "$tmp" "$PROM"; then
+    echo "WARNING: could not write $PROM" >&2
     rm -f "$tmp"
   fi
 }

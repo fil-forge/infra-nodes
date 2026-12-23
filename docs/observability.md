@@ -829,7 +829,7 @@ boot to that of `filone-openbao-firewall.service`. Staging's machine a ships bot
 Each machine's OpenBao unseals through the transit key at central, with a seal token of its own.
 OpenBao renews the token itself while it runs, and `filone-seal-token-renew.timer` renews it daily
 from the host, for the days the container is stopped (`scripts/host/renew-seal-token.sh`). Central
-refusing that renewal does not stop the machine; it stops it at its next restart, which cannot
+refusing that renewal does not stop the machine, but its next restart cannot
 unseal. Every run therefore reports its outcome to `seal_token_renew.prom` in the textfile
 collector, and Alloy adds the `filone_machine` label:
 

@@ -137,10 +137,14 @@ respond() { # respond <status> [body]
 
 run_renew() {
   status=0
-  PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" \
+  PATH="${EXTRA_BIN:+$EXTRA_BIN:}$BIN:$PATH" STUB_STATE="$STUB_STATE" \
     bash "$SRC/renew-seal-token.sh" >"$CASE/output" 2>&1 || status=$?
 }
 
+run_renew_ok() {
+  run_renew
+  succeeded
+}
 succeeded() { [ "$status" -eq 0 ]; }
 failed() { [ "$status" -ne 0 ]; }
 said() { grep -qF -- "$1" "$CASE/output"; }
@@ -244,6 +248,32 @@ check "succeeds" succeeded
 check "reports it" has_line "openbao_seal_token_renew_success 1"
 check "with the time it happened" recent "$(last_success)"
 check "the file parses" well_formed
+show_output_on_failure "$before"
+
+before=$failures
+new_case "a previous report that is damaged"
+run_renew
+printf 'openbao_seal_token_renew_last_success_timestamp_seconds 5\nopenbao_seal_token_renew_last_success_timestamp_seconds 1.5e9\n' >"$PROM"
+respond 403
+run_renew
+check "fails" failed
+check "reports the failure" has_line "openbao_seal_token_renew_success 0"
+check "the file parses" well_formed
+show_output_on_failure "$before"
+
+before=$failures
+new_case "a report that cannot be written"
+mkdir "$CASE/failing"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$CASE/failing/mktemp"
+chmod +x "$CASE/failing/mktemp"
+EXTRA_BIN="$CASE/failing"
+check "a renewal that works still succeeds" run_renew_ok
+respond 403
+run_renew
+check "a renewal central refuses still fails" failed
+check "with its own message" said "central refused to renew the seal token (403)"
+check "and says the report was not written" said "could not write"
+EXTRA_BIN=""
 show_output_on_failure "$before"
 
 echo
