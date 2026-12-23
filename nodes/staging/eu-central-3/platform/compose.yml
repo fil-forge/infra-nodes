@@ -69,17 +69,38 @@ services:
     # filone-wal-push runs the WAL-G version and the config rendered for this
     # cluster, both read from /etc/wal-g for each segment, so a new WAL-G pin
     # or a new key needs no restart (config/postgres/wal-push.sh).
+    #
+    # The node's standby replicates from this Postgres, on the address
+    # machine.env gives it, over TLS: ssl is on with the key and certificate of
+    # the OpenBao peer link, which scripts/host/lib/replication.sh copies for
+    # Postgres's user. pg_hba.conf admits a replication connection over TLS
+    # only, and openbao-firewall.sh admits only the node's other machines to
+    # the port.
     command:
       - postgres
       # A quarter of mem_limit; the 128 MB default is far below the catalogue's working set (sc-104).
       - -c
-      - shared_buffers=8GB
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:?machines/<letter>/machine.env sets POSTGRES_SHARED_BUFFERS}
       - -c
       - archive_mode=${POSTGRES_ARCHIVE_MODE:?versions.env sets POSTGRES_ARCHIVE_MODE}
       - -c
       - archive_command=/usr/local/bin/filone-wal-push %p
       - -c
       - archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:?versions.env sets POSTGRES_ARCHIVE_TIMEOUT}
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/postgres-tls/server.crt
+      - -c
+      - ssl_key_file=/etc/postgres-tls/server.key
+      # What the standby's replication slot may hold back while the standby is
+      # away, so that a standby that stays away cannot fill this disk. Past it
+      # the standby is seeded again. A first value; sc-328 sizes it.
+      - -c
+      - max_slot_wal_keep_size=64GB
+    # Only on the address the node's other machines replicate from.
+    ports:
+      - ${POSTGRES_ADDRESS:?set POSTGRES_ADDRESS in machines/<letter>/machine.env}:5432:5432
     environment:
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
@@ -115,6 +136,14 @@ services:
         source: /run/fil-one/walg
         target: /etc/wal-g
         read_only: true
+      # server.key, server.crt and peers.crt, which a standby trusts its
+      # primary on.
+      - type: bind
+        source: ${FILONE_CONTROL_DIR}/postgres-tls
+        target: /etc/postgres-tls
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       # -h 127.0.0.1 forces a TCP check. On a fresh data directory the image
       # runs a temporary bootstrap server on the unix socket only while initdb
@@ -130,9 +159,14 @@ services:
     shm_size: 2gb
     # Limits give the capacity alerts a denominator and keep one service from
     # starving the shared host.
-    # The size is based on the catalogue pre-load test performed in Nov'26.
-    mem_limit: 32g
-    cpus: 8
+    # Per machine, since the node's machines differ in size. Machine a's
+    # limit is based on the catalogue pre-load test performed in Nov'26.
+    mem_limit: ${POSTGRES_MEM_LIMIT:?machines/<letter>/machine.env sets POSTGRES_MEM_LIMIT}
+    cpus: ${POSTGRES_CPUS:?machines/<letter>/machine.env sets POSTGRES_CPUS}
+    # A fast shutdown writes a checkpoint of up to shared_buffers. Past
+    # Docker's 10 seconds Postgres is killed and runs crash recovery at its
+    # next start.
+    stop_grace_period: 120s
     restart: unless-stopped
     networks: [filone]
 
@@ -149,15 +183,24 @@ services:
       - |
         set -eu
         export PGPASSWORD="$$POSTGRES_ADMIN_PASSWORD"
+        # A standby is read-only and has every role its primary has.
+        if [ "$$(psql -h postgres -U admin -d admin -v ON_ERROR_STOP=1 -tAc 'SELECT pg_is_in_recovery()')" = t ]; then
+          echo "this Postgres is a standby, so its roles come from its primary"
+          exit 0
+        fi
         ensure_role() { printf '%s\n' "SELECT 'CREATE ROLE \"$$1\"' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$$1')" '\gexec' "ALTER ROLE \"$$1\" WITH LOGIN PASSWORD '$$2';" | psql -h postgres -U admin -d admin -v ON_ERROR_STOP=1 --quiet; }
         # One role for every Piri, so adding a Piri changes nothing here.
         # deploy-apps.sh creates each app's database.
         ensure_role piri "$$PIRI_POSTGRES_PASSWORD"
         ensure_role ingot "$$INGOT_POSTGRES_PASSWORD"
+        # The role the node's standby replicates as.
+        ensure_role replicator "$$REPLICATION_POSTGRES_PASSWORD"
+        psql -h postgres -U admin -d admin -v ON_ERROR_STOP=1 --quiet -c 'ALTER ROLE "replicator" WITH REPLICATION'
     environment:
       POSTGRES_ADMIN_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
       PIRI_POSTGRES_PASSWORD: ${PIRI_POSTGRES_PASSWORD}
       INGOT_POSTGRES_PASSWORD: ${INGOT_POSTGRES_PASSWORD}
+      REPLICATION_POSTGRES_PASSWORD: ${REPLICATION_POSTGRES_PASSWORD}
     restart: "no"
     networks: [filone]
 

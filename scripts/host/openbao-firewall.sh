@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The host firewall in front of the ports only the node's other machines may
-# reach: OpenBao's on every machine, and Caddy's where machine.env says so.
+# reach: OpenBao's on every machine, Postgres's where machine.env publishes it,
+# and Caddy's where machine.env says so.
 #
 #   openbao-firewall.sh           load the table that admits only the peers
 #   openbao-firewall.sh status    say what the loaded table admits, and fail when it
@@ -17,6 +18,11 @@
 # The peers are the addresses in the other machines' machine.env files
 # (openbao_peers in lib.sh), which are public; a node whose other machines are
 # not on the link yet drops every connection.
+#
+# A machine whose machine.env sets POSTGRES_ADDRESS publishes Postgres on that
+# address for the node's standby to replicate from, and the same rule covers
+# its port, 5432. A peer is then admitted from its POSTGRES_ADDRESS too, since
+# that is the address its replication connection comes from.
 #
 # A machine whose machine.env sets FIREWALL_ADMITS_PEERS_ONLY=true has the same
 # rule cover its compose Caddy's ports, 80 and 443: staging's machine b, which
@@ -67,26 +73,42 @@ load_peers() {
   [ -n "${FILONE_MACHINE:-}" ] && [ -n "$(machine_setting "$node_dir" "$FILONE_MACHINE" OPENBAO_ADDRESS)" ] ||
     die "this machine is not on the OpenBao peer link: nodes/$FILONE_NODE has no
        machines/${FILONE_MACHINE:-<letter>}/machine.env with OPENBAO_ADDRESS"
+  local postgres_address
   PEERS=""
   while read -r letter address; do
     [ -n "$letter" ] || continue
-    [[ "$address" =~ ^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$ ]] ||
+    is_ipv4 "$address" ||
       die "OPENBAO_ADDRESS in machines/$letter/machine.env is '$address', not an IPv4 address"
     PEERS="${PEERS:+$PEERS }$address"
+    postgres_address="$(machine_setting "$node_dir" "$letter" POSTGRES_ADDRESS)"
+    [ -n "$postgres_address" ] || continue
+    is_ipv4 "$postgres_address" ||
+      die "POSTGRES_ADDRESS in machines/$letter/machine.env is '$postgres_address', not an IPv4 address"
+    [ "$postgres_address" = "$address" ] || PEERS="$PEERS $postgres_address"
   done <<<"$(openbao_peers "$node_dir" "$FILONE_MACHINE")"
 
   # Ascending, as nft lists a set.
   PORTS="$FILONE_OPENBAO_CLUSTER_PORT, $FILONE_OPENBAO_API_PORT"
-  GUARDED="OpenBao's peer ports"
+  local guarded=("OpenBao's peer ports")
+  if [ -n "$(machine_setting "$node_dir" "$FILONE_MACHINE" POSTGRES_ADDRESS)" ]; then
+    PORTS="$FILONE_POSTGRES_PORT, $PORTS"
+    guarded+=("Postgres's port $FILONE_POSTGRES_PORT")
+  fi
   FIREWALL_ADMITS_PEERS_ONLY="$(machine_setting "$node_dir" "$FILONE_MACHINE" FIREWALL_ADMITS_PEERS_ONLY)"
   case "${FIREWALL_ADMITS_PEERS_ONLY:=false}" in
     true)
       PORTS="80, 443, $PORTS"
-      GUARDED="$GUARDED and Caddy's ports 80 and 443"
+      guarded+=("Caddy's ports 80 and 443")
       ;;
     false) ;;
     *) die "FIREWALL_ADMITS_PEERS_ONLY in machines/$FILONE_MACHINE/machine.env is '$FIREWALL_ADMITS_PEERS_ONLY'; it must be true or false" ;;
   esac
+  # "A", "A and B" or "A, B and C".
+  GUARDED="${guarded[0]}"
+  local i last=$((${#guarded[@]} - 1))
+  for ((i = 1; i <= last; i++)); do
+    if [ "$i" -eq "$last" ]; then GUARDED+=" and ${guarded[i]}"; else GUARDED+=", ${guarded[i]}"; fi
+  done
 }
 
 nft_ruleset() {

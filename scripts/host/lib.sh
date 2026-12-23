@@ -323,6 +323,11 @@ require_active_machine() {
        so it runs no apps. 'active-role.sh status' says why."
 }
 
+# Whether the argument is a plain IPv4 address.
+is_ipv4() {
+  [[ "$1" =~ ^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$ ]]
+}
+
 # A setting in a machine's machine.env, read without sourcing the file, so a
 # script on one machine can read another's without taking on its settings.
 # Prints the value of the file's last line for the setting, or nothing when the
@@ -660,6 +665,10 @@ take_deploy_lock() {
 
 # shellcheck source=lib/estate.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/estate.sh"
+
+# Postgres on the peer link, for the node's standby to replicate from.
+# shellcheck source=lib/replication.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/replication.sh"
 
 # --- Rendering -------------------------------------------------------------
 

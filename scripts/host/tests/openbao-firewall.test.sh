@@ -35,6 +35,9 @@ NODE=test/zone-1
 ADDRESS_A=192.0.2.10
 ADDRESS_B=198.51.100.20
 ADDRESS_C=203.0.113.30
+# The machines' addresses on a private network, where Postgres replicates.
+POSTGRES_A=10.0.0.1
+POSTGRES_B=10.0.0.2
 
 failures=0
 current=""
@@ -244,6 +247,48 @@ echo FIREWALL_ADMITS_PEERS_ONLY=true >>"$NODE_DIR/machines/a/machine.env"
 run_firewall
 check "loads the table again" loads 2
 check "with Caddy's ports" loaded_has "tcp dport { 80, 443, 8201, 8210 }"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "Postgres on the peer link"
+echo "POSTGRES_ADDRESS=$POSTGRES_A" >>"$NODE_DIR/machines/a/machine.env"
+echo "POSTGRES_ADDRESS=$POSTGRES_B" >>"$NODE_DIR/machines/b/machine.env"
+run_firewall
+check "succeeds" succeeded
+check "drops the others on Postgres's port too" loaded_has "ct direction original ct status dnat tcp dport { 5432, 8201, 8210 } ip saddr != @peers drop"
+check "admits the peer from both of its addresses" loaded_has "elements = { $ADDRESS_B, $POSTGRES_B }"
+check "leaves this machine's own addresses out" loaded_lacks "$POSTGRES_A"
+check "says so" said "admitted to OpenBao's peer ports and Postgres's port 5432: $ADDRESS_B $POSTGRES_B"
+run_firewall
+check "a second run loads nothing" loads 1
+run_firewall status
+check "status succeeds" succeeded
+show_output_on_failure "$before"
+
+before=$failures
+new_case "Postgres published where the peer has no Postgres address yet"
+echo "POSTGRES_ADDRESS=$POSTGRES_A" >>"$NODE_DIR/machines/a/machine.env"
+run_firewall
+check "closes Postgres's port to every address but the peer's" loaded_has "tcp dport { 5432, 8201, 8210 } ip saddr != @peers drop"
+check "admits the peer's one address" loaded_has "elements = { $ADDRESS_B }"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "Postgres's port and Caddy's ports admit peers only"
+echo "POSTGRES_ADDRESS=$POSTGRES_A" >>"$NODE_DIR/machines/a/machine.env"
+echo FIREWALL_ADMITS_PEERS_ONLY=true >>"$NODE_DIR/machines/a/machine.env"
+run_firewall
+check "guards all of them" loaded_has "tcp dport { 80, 443, 5432, 8201, 8210 } ip saddr != @peers drop"
+check "names all of them" said "admitted to OpenBao's peer ports, Postgres's port 5432 and Caddy's ports 80 and 443: $ADDRESS_B"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "a peer's POSTGRES_ADDRESS that is not an IPv4 address"
+echo "POSTGRES_ADDRESS=postgres.example" >>"$NODE_DIR/machines/b/machine.env" # a name, not an address
+run_firewall
+check "fails" failed
+check "names it" said "POSTGRES_ADDRESS in machines/b/machine.env is 'postgres.example', not an IPv4 address"
+check "loads nothing" loads 0
 show_output_on_failure "$before"
 
 before=$failures
