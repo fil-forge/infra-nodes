@@ -1,0 +1,251 @@
+package openbaorole
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
+)
+
+const maxStepDowns = 3
+
+var letterPattern = regexp.MustCompile(`^[a-z]$`)
+
+// Switchover hands the leadership from this machine's OpenBao to another
+// machine's, which becomes the only voter. readToken asks the operator for the
+// node's root token.
+func Switchover(h *node.Host, args []string, readToken func() (string, error)) error {
+	if len(args) != 1 {
+		return errors.New("pass the letter of the machine to hand over to, such as b")
+	}
+	target := args[0]
+	if !letterPattern.MatchString(target) {
+		return fmt.Errorf("the machine to hand over to is '%s'; pass its letter, such as b", target)
+	}
+	if err := h.Init(); err != nil {
+		return err
+	}
+	if !h.OnPeerLink() {
+		return offPeerLink()
+	}
+	if target == h.Machine {
+		return fmt.Errorf("this is machine %s; name the machine to hand over to", target)
+	}
+	s := switchover{Host: h, target: target, targetID: h.MachineSetting(target, "OPENBAO_NODE_ID")}
+	address := h.MachineSetting(target, "OPENBAO_ADDRESS")
+	if s.targetID == "" || address == "" {
+		return fmt.Errorf(`nodes/%s/machines/%[2]s/machine.env sets no OPENBAO_NODE_ID and
+       OPENBAO_ADDRESS, so machine %[2]s is not on the peer link`, h.Node, target)
+	}
+	s.targetURL = node.Peer{Letter: target, Address: address}.URL()
+
+	h.Printf("=== switch over OpenBao (%s, machine %s to machine %s) ===", h.Node, h.Machine, target)
+	h.Printf("[1/4] The root token")
+	h.Printf("  paste the node's root token from 1Password (not echoed):")
+	token, err := readToken()
+	if err != nil {
+		return fmt.Errorf("could not read the root token: %w", err)
+	}
+	if token == "" {
+		return errors.New("no root token given")
+	}
+	h.BaoToken = token
+
+	configuration, err := h.RaftConfiguration()
+	if err != nil {
+		return fmt.Errorf("could not read the Raft configuration with that token: %w", err)
+	}
+	if _, listed := configuration.Server(s.targetID); !listed {
+		return fmt.Errorf(`the Raft configuration does not list %s. join-openbao.sh on machine %s
+       joins it.`, s.targetID, target)
+	}
+
+	// A reconcile pass may recreate the container; it waits on this lock.
+	if err := h.TakeDeployLock(); err != nil {
+		return err
+	}
+	switch {
+	case s.targetLeads():
+		h.Printf("[2/4] and [3/4] Skipped: machine %s is active already", target)
+	case !h.BaoIsActive():
+		return fmt.Errorf(`neither this machine nor machine %s is the active OpenBao, so nothing can be
+       changed. 'docker logs %[2]s' on each machine says which one is the
+       Raft leader: restart OpenBao on that one with 'docker restart %[2]s',
+       and run this again here.`, target, node.BaoContainer)
+	default:
+		if err := s.makeTargetVote(); err != nil {
+			return err
+		}
+		if err := s.stepDown(); err != nil {
+			return err
+		}
+		h.Printf("  machine %s is active", target)
+	}
+	return s.finish()
+}
+
+type switchover struct {
+	*node.Host
+	target, targetID, targetURL string
+}
+
+func (s switchover) targetLeads() bool { return s.BaoLeaderAddress() == s.targetURL }
+
+// votes reports whether a member votes in the configuration as it is now. known
+// is false when that cannot be read or the member is not in it.
+func (s switchover) votes(id string) (votes, known bool) {
+	configuration, err := s.RaftConfiguration()
+	if err != nil {
+		return false, false
+	}
+	server, listed := configuration.Server(id)
+	return server.Voter, listed
+}
+
+// errNotApplied is a change OpenBao accepted and autopilot did not make.
+var errNotApplied = errors.New("the Raft configuration did not change")
+
+// setVote changes whether a member votes and waits until the configuration
+// shows it. OpenBao answers at once and autopilot applies the change seconds
+// later, so a second request in between is refused as done already; that
+// refusal counts as accepted.
+func (s switchover) setVote(id string, vote bool) error {
+	verb := "demote"
+	if vote {
+		verb = "promote"
+	}
+	r, err := s.Bao(nil, "operator", "raft", verb, id)
+	if err != nil {
+		return err
+	}
+	output := strings.TrimSpace(r.Stdout + r.Stderr)
+	if !r.OK() && !strings.Contains(output, "is not a non-voter") && !strings.Contains(output, "is already a non-voter") {
+		return fmt.Errorf("OpenBao refused to %s %s: %s", verb, id, output)
+	}
+	applied := waitFor(s.Host, func() bool {
+		votes, known := s.votes(id)
+		return known && votes == vote
+	})
+	if !applied {
+		return errNotApplied
+	}
+	return nil
+}
+
+// explain replaces errNotApplied with what it means at this point.
+func explain(err error, format string, args ...any) error {
+	if errors.Is(err, errNotApplied) {
+		return fmt.Errorf(format, args...)
+	}
+	return err
+}
+
+// makeTargetVote is step 2. With one voter, a leader that steps down gets its
+// leadership back.
+func (s switchover) makeTargetVote() error {
+	if votes, _ := s.votes(s.targetID); votes {
+		s.Printf("[2/4] Machine %s votes already", s.target)
+		return nil
+	}
+	s.Printf("[2/4] Making machine %s a voter", s.target)
+	r, err := s.Bao(nil, "read", "-format=json", "sys/storage/raft/autopilot/state")
+	if err != nil {
+		return err
+	}
+	var state struct {
+		Data struct {
+			Servers map[string]struct{ Healthy bool }
+		}
+	}
+	if !r.OK() {
+		return fmt.Errorf("could not read autopilot's state: %s", strings.TrimSpace(r.Stderr))
+	}
+	if err := json.Unmarshal([]byte(r.Stdout), &state); err != nil {
+		return fmt.Errorf("could not read autopilot's state: %w", err)
+	}
+	if !state.Data.Servers[s.targetID].Healthy {
+		return fmt.Errorf(`autopilot does not report %s as healthy, so machine %s may be behind
+       or unreachable. 'bao operator raft autopilot state' on this machine says more.`, s.targetID, s.target)
+	}
+	return explain(s.setVote(s.targetID, true),
+		`machine %s is still a non-voter. Nothing else was changed: this machine leads
+       as the only voter. Run this again.`, s.target)
+}
+
+// stepDown is step 3.
+func (s switchover) stepDown() error {
+	s.Printf("[3/4] Stepping down")
+	for attempt := 1; ; attempt++ {
+		r, err := s.Bao(nil, "operator", "step-down")
+		if err != nil {
+			return err
+		}
+		if !r.OK() {
+			return fmt.Errorf(`OpenBao refused the step-down, and machine %s votes already:
+       the node has two voters. Run this again. (%s)`, s.target, strings.TrimSpace(r.Stderr))
+		}
+		kept := false
+		for range tries {
+			// Before the first look as well: this machine gives up at once, and the
+			// other needs a second or two.
+			s.Pause(retrySeconds)
+			if s.targetLeads() {
+				return nil
+			}
+			if kept = s.BaoIsActive(); kept {
+				break
+			}
+		}
+		if !kept {
+			return fmt.Errorf(`no machine became active after the step-down, and the node has two voters, so
+       every write fails and nothing can be changed. 'docker logs %[1]s'
+       on each machine says which one is the Raft leader: restart OpenBao on that one
+       with 'docker restart %[1]s', and run this again here. It goes on
+       from whichever machine is active by then.`, node.BaoContainer)
+		}
+		if attempt < maxStepDowns {
+			s.Printf("  this machine took the leadership back; stepping down again")
+			continue
+		}
+		if err := s.setVote(s.targetID, false); err != nil {
+			return explain(err, `this machine kept the leadership after %d step-downs, and machine %s
+       is still a voter: the node has two voters. Run
+       'bao operator raft demote %s' on this machine under the root token.`, attempt, s.target, s.targetID)
+		}
+		return fmt.Errorf(`this machine kept the leadership after %d step-downs. Machine %s is a
+       non-voter again, so the node is as it was.`, attempt, s.target)
+	}
+}
+
+// finish is step 4, then the check that the other machine is the only voter.
+func (s switchover) finish() error {
+	if votes, _ := s.votes(s.OpenBaoNodeID()); votes {
+		s.Printf("[4/4] Making this machine a non-voter")
+		err := s.setVote(s.OpenBaoNodeID(), false)
+		if err := explain(err, "this machine is still a voter, so the node has two voters. Run this again."); err != nil {
+			return err
+		}
+	} else {
+		s.Printf("[4/4] This machine is a non-voter already")
+	}
+	configuration, err := s.RaftConfiguration()
+	if err != nil {
+		return fmt.Errorf("could not read the Raft configuration: %w", err)
+	}
+	// This machine is a non-voter now. The other one drops its permit when it
+	// takes the active role, or on its next reconcile pass.
+	if err := s.SyncPermit(); err != nil {
+		return err
+	}
+	if voters := configuration.Voters(); voters != s.targetID {
+		return fmt.Errorf(`the Raft voters are '%s', and only %s should vote. 'bao operator raft
+       list-peers' shows the configuration.`, voters, s.targetID)
+	}
+	s.Printf(`
+=== machine %s leads the node's OpenBao as its only voter ===
+This machine replicates the store as a non-voter. It needs no rejoin.`, s.target)
+	return nil
+}

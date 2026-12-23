@@ -224,10 +224,15 @@ FOLLOWS='{"is_self":false,"leader_address":"https://192.0.2.1:8210"}'
 # restarted non-voter answers while its leader is gone.
 NO_LEADER='{"is_self":false}'
 
+# With ACTIVE_ROLE_COMMAND set, the cases run against that command, which takes
+# this machine's root directory from FILONE_TEST_ROOT. appliancectl/main_test.go
+# runs appliancectl's port of the script against them this way.
 run_role() {
   status=0
+  local command=(bash "$SRC/active-role.sh")
+  [ -z "${ACTIVE_ROLE_COMMAND:-}" ] || command=(env FILONE_TEST_ROOT="$ROOT" "$ACTIVE_ROLE_COMMAND")
   PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" GATE="$GATE" BAO_GATE="$BAO_GATE" \
-    bash "$SRC/active-role.sh" "$@" >"$CASE/output" 2>&1 || status=$?
+    "${command[@]}" "$@" >"$CASE/output" 2>&1 || status=$?
 }
 
 succeeded() { [ "$status" -eq 0 ]; }

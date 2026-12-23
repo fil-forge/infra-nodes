@@ -1,0 +1,51 @@
+# Publishes appliancectl on every merge that changes it, and only ever runs on
+# main: there is no trigger to start it by hand. To retry, re-run the failed run.
+#
+# A merge is a deploy: every machine follows the main tag, and installs the new
+# build on its next reconcile pass. docs/appliancectl.md says how. Pull requests
+# build both binaries in check.yml and publish nothing.
+
+name: Publish appliancectl
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - appliancectl/**
+      - scripts/ci/publish-appliancectl/**
+      - .github/workflows/publish-appliancectl.yml
+
+permissions:
+  contents: read
+
+# One at a time, so builds move the main tag in the order they merged.
+concurrency:
+  group: publish-appliancectl
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      # For the signature, which names this workflow and the ref it runs on.
+      # Machines refuse an image signed by anything but this file on main, so
+      # renaming it needs the same change in install-appliancectl.sh.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # No cache: what a machine runs as root should not come out of one that
+      # another workflow run wrote.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: appliancectl/go.mod
+          cache: false
+
+      - run: make check-appliancectl
+
+      - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - run: scripts/ci/publish-appliancectl/publish.sh ghcr.io/fil-forge/infra-nodes/appliancectl

@@ -1,0 +1,96 @@
+# appliancectl
+
+`appliancectl` is a Go binary for the operations of an appliance that check state and handle failure
+more than they run commands in order. It is a port of four scripts in `scripts/host/`:
+
+| Script | Command |
+| --- | --- |
+| `promote-openbao.sh` | `appliancectl openbao promote` |
+| `switchover-openbao.sh <letter>` | `appliancectl openbao switchover <letter>` |
+| `rejoin-openbao.sh <letter>` | `appliancectl openbao rejoin <letter>` |
+| `active-role.sh status`, `resume`, `stand-down`, ... | `appliancectl active-role status`, `resume`, `stand-down`, ... |
+
+**The scripts are still what runs.** Each machine installs `appliancectl` by itself, and nothing
+calls it yet: the runbooks, the systemd units and reconcile call the scripts. Those move to the
+binary, and the scripts are deleted, once every machine has it. Until then a change to one of the
+scripts needs the same change in `appliancectl/`.
+
+The binary still runs `join-openbao.sh` and `openbao-firewall.sh` from the checkout. The rules it
+shares with the bash scripts, such as what the OpenBao permit and the gates are, are in
+`appliancectl/internal/node` and in `scripts/host/lib.sh` and `lib/openbao.sh`.
+
+## How it reaches a machine
+
+There are no releases and no version pins. A merge to `main` that changes `appliancectl/` deploys it
+to every machine:
+
+1. `.github/workflows/publish-appliancectl.yml` tests and builds it, pushes
+   `ghcr.io/fil-forge/infra-nodes/appliancectl` for amd64 and arm64 with the full commit as its tag,
+   and signs it. Then it moves the `main` tag, which machines follow. It only ever runs on `main`.
+2. Every reconcile pass runs `scripts/host/install-appliancectl.sh`, which pulls the `main` tag.
+   When that is not the installed image, it checks the signature, copies the binary to
+   `/usr/local/lib/fil-one/appliancectl/<image digest>/` and points `/usr/local/bin/appliancectl` at
+   it.
+
+When the registry does not answer or the image cannot be verified, the machine keeps the binary it
+has, logs why and tries again on the next pass. The pass itself does not fail. `appliancectl
+version` prints the commit it was built from, and [observability.md](observability.md#appliancectl)
+has the metrics that show a machine left behind or refusing an image.
+
+To roll back, revert the commit on `main`. Each machine also keeps the build it replaced. To use
+that one, stop `filone-reconcile.timer` first, because the next pass installs the latest build
+again.
+
+The first publish creates the package. Machines pull without a credential, so an organization owner
+has to set the package's visibility to public once.
+
+## The binary and the checkout can differ
+
+Machines take the latest build from `main`, not the one that matches their checkout. The scripts and
+the binary on a machine can therefore be one merge apart, in either direction, for a few minutes
+after a merge, and for longer when a publish or a pull fails. A node that tracks a feature branch
+still runs `main`'s binary.
+
+So a change to a command's arguments, or to a file that both the scripts and the binary read, has to
+work with the version before it and the version after it. Add the new form in one merge and remove
+the old one in a later merge.
+
+## What a machine trusts
+
+The `main` tag says nothing about who moved it: anyone who can push a package from this repository
+can. So a machine installs an image only if [Sigstore](https://docs.sigstore.dev/) says that
+`publish-appliancectl.yml`, running on `refs/heads/main` of `fil-forge/infra-nodes`, signed it. The
+workflow holds no signing key. GitHub vouches for the running workflow, and Sigstore puts the
+workflow's file and ref in a short-lived certificate, which the installer compares exactly.
+
+It refuses an image that nothing signed, and one signed by a run on another branch, an edited copy
+of the workflow on a branch, another workflow, or a fork. A signing service that does not answer
+counts as a refusal.
+
+The workflow having no trigger but a push to `main` does not replace this check. A branch can edit
+its own copy of the workflow and publish from there, so that restriction only prevents mistakes. The
+check on the machine is what refuses a build that did not come from `main`.
+
+What is still trusted:
+
+- **What is merged to `main`.** Its protection and reviews are what stand between a change and every
+  machine. That includes the actions and Go modules the build uses.
+- **GitHub and Sigstore.** GitHub issues the identity, and Sigstore's certificate authority and
+  transparency log record it.
+- **The verifier.** `scripts/host/cosign.env` pins cosign's image by digest. It runs in a container
+  without the host's files or any privilege.
+- **Older builds.** A build of `main` stays valid for good. Someone who can push the package can
+  move the `main` tag back to one, so a fixed bug could return. The `commit` label of
+  `filone_appliancectl_info` shows it.
+
+To upgrade cosign, change the pin in a pull request. The next publish signs with it and each machine
+verifies with it. Dependabot does not read that file.
+
+Renaming the workflow or the repository changes the identity, so `install-appliancectl.sh` has to
+change in the same merge.
+
+## Tests
+
+`make check-appliancectl` runs them. `scripts/host/tests/active-role.test.sh` covers the script and
+the port: `appliancectl/main_test.go` runs it against the binary. On macOS it needs Homebrew's bash
+first on `PATH`.
