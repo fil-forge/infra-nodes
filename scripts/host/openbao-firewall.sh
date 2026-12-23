@@ -5,8 +5,9 @@
 #
 #   openbao-firewall.sh           load the table that admits only the peers
 #   openbao-firewall.sh status    say what the loaded table admits, and fail when it
-#                                 is gone, has lost its drop rule, or admits other
-#                                 addresses than the peers
+#                                 is gone, has lost its drop rule, guards other
+#                                 ports than git names, or admits other addresses
+#                                 than the peers
 #   openbao-firewall.sh loaded    succeed when the table is loaded with its drop rule
 #
 # Compose publishes OpenBao's API and Raft ports on the machine's public
@@ -158,6 +159,13 @@ loaded_peers() {
   [ "${#elements[@]}" -eq 0 ] || printf '%s\n' "${elements[@]}" | sort
 }
 
+# Whether the loaded table guards the ports this machine's files name. A table
+# loaded before a port was added, such as Postgres's, still has its drop rule
+# and its peers, and leaves that port open.
+ports_match() {
+  nft list table ip "$NFT_TABLE" 2>/dev/null | grep -qF "tcp dport { $PORTS } "
+}
+
 peers_match() {
   local loaded
   loaded="$(loaded_peers)" || return 1
@@ -181,7 +189,7 @@ apply() {
     mv "$NFT_RULESET.new" "$NFT_RULESET"
     changed=1
   fi
-  if [ "$changed" = 1 ] || ! table_loaded || ! peers_match; then
+  if [ "$changed" = 1 ] || ! table_loaded || ! ports_match || ! peers_match; then
     echo "  loading nftables table $NFT_TABLE"
     # The file on disk has to match the loaded table, or the next run would
     # find nothing changed and load nothing. Removing it makes that run load.
@@ -202,6 +210,10 @@ status() {
     return 1
   fi
   echo "nftables table $NFT_TABLE loaded"
+  if ! ports_match; then
+    echo "The loaded table does not guard $GUARDED, as the machines in git need. Run $(basename "$0") as root to load it again."
+    return 1
+  fi
   if ! peers_match; then
     echo "The loaded peer set differs from the machines in git. Run $(basename "$0") as root to load it again."
     return 1

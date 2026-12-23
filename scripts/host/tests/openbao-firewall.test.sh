@@ -266,6 +266,25 @@ check "status succeeds" succeeded
 show_output_on_failure "$before"
 
 before=$failures
+new_case "Postgres published after the table was loaded"
+run_firewall
+echo "POSTGRES_ADDRESS=$POSTGRES_A" >>"$NODE_DIR/machines/a/machine.env"
+run_firewall status
+check "status fails: the loaded table does not guard Postgres's port" failed
+check "and says which ports git names" said "does not guard OpenBao's peer ports and Postgres's port 5432"
+run_firewall
+check "apply loads the table again" loads 2
+run_firewall status
+check "after which status succeeds" succeeded
+# A table loaded by hand from an older ruleset, with the file on disk current.
+sed -i.bak 's/{ 5432, 8201, 8210 }/{ 8201, 8210 }/' "$STUB_STATE/nft-loaded"
+run_firewall status
+check "status fails on a table that lost the port" failed
+run_firewall
+check "and apply loads it again, though its file did not change" loads 3
+show_output_on_failure "$before"
+
+before=$failures
 new_case "Postgres published where the peer has no Postgres address yet"
 echo "POSTGRES_ADDRESS=$POSTGRES_A" >>"$NODE_DIR/machines/a/machine.env"
 run_firewall
