@@ -326,6 +326,122 @@ raft_voters() { # raft_voters <configuration JSON>
   jq -r '[.data.config.servers[] | select(.voter) | .node_id] | join(" ")' <<<"$1"
 }
 
+# --- When OpenBao may start ------------------------------------------------
+
+# A machine that led the node's OpenBao before the other one was promoted still
+# holds a store in which it is the only voter. Started on it, OpenBao takes the
+# leadership back and serves what it held when it stopped. So on a machine that
+# takes the active role at run time (FILONE_ACTIVE_ROLE=true), OpenBao's
+# container has a gate, and Docker cannot start it at a boot unless the disk
+# holds the permit: a file saying that this machine's member is a non-voter,
+# which can follow a leader and never become one.
+#
+# The permit records what the Raft configuration said when it was last read, by
+# sync_openbao_permit: join-openbao.sh, switchover-openbao.sh, promote-openbao.sh
+# and every reconcile pass call it. It is written whether or not the switch is
+# on, so a machine that joined before has one when the switch is set.
+#
+# Without a permit, OpenBao starts only with the active role: the claim opens
+# the gate, and the release closes it.
+openbao_permit() {
+  printf '%s' "$FILONE_CONTROL_DIR/openbao-non-voter"
+}
+
+has_openbao_permit() {
+  [ -e "$(openbao_permit)" ]
+}
+
+# Bring the permit in line with the Raft configuration that this machine's
+# OpenBao holds. Changes nothing when that cannot be read, or does not list this
+# machine: a machine off the peer link has no permit and needs none.
+sync_openbao_permit() {
+  openbao_peer_link && container_running "$FILONE_BAO_CONTAINER" || return 0
+  local configuration votes permit
+  configuration="$(raft_configuration 2>/dev/null)" || return 0
+  votes="$(jq -r --arg id "$OPENBAO_NODE_ID" \
+    '.data.config.servers[] | select(.node_id == $id) | .voter' <<<"$configuration" 2>/dev/null)" ||
+    return 0
+  permit="$(openbao_permit)"
+  case "$votes" in
+    false)
+      [ ! -e "$permit" ] || return 0
+      echo "$OPENBAO_NODE_ID is a non-voter, so OpenBao may start without the active role." >"$permit.tmp"
+      sync "$permit.tmp"
+      mv "$permit.tmp" "$permit"
+      echo "  this machine's OpenBao is a non-voter: it may start without the active role"
+      ;;
+    true) remove_openbao_permit ;;
+  esac
+}
+
+remove_openbao_permit() {
+  has_openbao_permit || return 0
+  rm -f "$(openbao_permit)"
+  # The directory, so that a crash cannot bring the permit back.
+  sync "$FILONE_CONTROL_DIR"
+  echo "  this machine's OpenBao may no longer start without the active role"
+}
+
+# Whether OpenBao may run on this machine now. One that is running already is
+# left running: between a promotion and the claim it leads without the role.
+openbao_may_run() {
+  ! is_active_role_enforced || has_openbao_permit || machine_is_active ||
+    container_running "$FILONE_BAO_CONTAINER"
+}
+
+# Open OpenBao's gate where it may run, so that Docker can restart it.
+ensure_openbao_gate() {
+  is_active_role_enforced && openbao_may_run || return 0
+  [ -e "$FILONE_OPENBAO_GATE" ] || open_gate "$FILONE_OPENBAO_GATE"
+}
+
+# Whether an OpenBao store holds data. Every start writes vault.db and
+# raft/raft.db, also on a store that never joined, so the files alone say
+# nothing. OpenBao 2.7.3 keeps key paths as plain bytes in both, and
+# core/seal-config is in every store that was initialised or joined.
+bao_store_holds_data() {
+  local store="$FILONE_CONTROL_DIR/openbao" file
+  for file in "$store/vault.db" "$store/raft/raft.db"; do
+    ! grep -qaF core/seal-config "$file" 2>/dev/null || return 0
+  done
+  return 1
+}
+
+# Whether another machine of the node was promoted, by what its OpenBao says about
+# itself: promoted, not-promoted, or nothing when it gives no answer that tells.
+#
+# A machine that leads was promoted. One that says it does not lead may still
+# have been: for 15 to 30 seconds after a restart, the only voter answers just as
+# a non-voter does whose leader is gone, with is_self false and no leader. Only
+# whether it votes tells the two apart, and it answers that from its own copy of
+# the Raft configuration, with no leader too. That needs a token, and the store
+# is shared, so this machine's host token serves. It goes to curl through a file
+# descriptor, never on its command line. The connection is trusted on the peer's
+# committed certificate alone.
+peer_state() { # peer_state <letter> <address>
+  local url="https://$2:$FILONE_OPENBAO_API_PORT/v1" id leader configuration
+  local ask=(curl -sS --connect-timeout 2 --max-time 5
+    --cacert "$FILONE_NODE_DIR/machines/$1/openbao.crt")
+  leader="$("${ask[@]}" "$url/sys/leader" 2>/dev/null)" || return 0
+  case "$(jq -r .is_self <<<"$leader" 2>/dev/null)" in
+    true)
+      echo promoted
+      return
+      ;;
+    false) ;;
+    *) return 0 ;;
+  esac
+  [ -r "$FILONE_BAO_TOKEN_FILE" ] || return 0
+  configuration="$("${ask[@]}" -H @<(printf 'X-Vault-Token: %s\n' "$(cat "$FILONE_BAO_TOKEN_FILE")") \
+    "$url/sys/storage/raft/configuration" 2>/dev/null)" || return 0
+  id="$(machine_setting "$FILONE_NODE_DIR" "$1" OPENBAO_NODE_ID)"
+  case "$(jq -r --arg id "$id" \
+    '.data.config.servers[] | select(.node_id == $id) | .voter' <<<"$configuration" 2>/dev/null)" in
+    true) echo promoted ;;
+    false) echo not-promoted ;;
+  esac
+}
+
 # --- Tokens ----------------------------------------------------------------
 
 # Renew the node's local host token. It is periodic, which means it renews

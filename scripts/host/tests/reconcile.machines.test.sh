@@ -67,6 +67,54 @@ check "publishes that it does not hold the role" \
   grep -qxF "filone_active_role 0" "$ROOT/mnt/fil-one/control/state/metrics/role.prom"
 show_output_on_failure "$before"
 
+new_case "an idle machine: without the role, its OpenBao stopped"
+as_machine a true
+echo FILONE_ACTIVE_ROLE=true >>"$ROOT/etc/fil-one/node.conf"
+touch "$STUB_STATE/openbao-stopped"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "asks whether it may take the role back" deployed active-role.sh
+check "says it is idle" said "this machine is idle"
+check "deploys no platform, whose secrets OpenBao holds" not_deployed deploy-platform.sh
+check "deploys no apps" not_deployed deploy-apps.sh
+check "leaves OpenBao's gate closed" test ! -e "$ROOT/run/fil-one/gate/openbao"
+check "stamps the pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "a non-voter whose OpenBao is stopped"
+as_machine a true
+echo FILONE_ACTIVE_ROLE=true >>"$ROOT/etc/fil-one/node.conf"
+touch "$STUB_STATE/openbao-stopped" "$ROOT/mnt/fil-one/control/openbao-non-voter"
+before=$failures
+run_reconcile
+check "opens OpenBao's gate" test -e "$ROOT/run/fil-one/gate/openbao"
+check "deploys the platform, which starts it" deployed deploy-platform.sh
+check "deploys no apps" not_deployed deploy-apps.sh
+show_output_on_failure "$before"
+
+new_case "a machine that takes the role back on this pass"
+as_machine a true
+echo FILONE_ACTIVE_ROLE=true >>"$ROOT/etc/fil-one/node.conf"
+touch "$STUB_STATE/takes-role"
+before=$failures
+run_reconcile
+check "deploys the apps on the same pass" deployed deploy-apps.sh
+check "publishes that it holds the role" \
+  grep -qxF "filone_active_role 1" "$ROOT/mnt/fil-one/control/state/metrics/role.prom"
+show_output_on_failure "$before"
+
+new_case "a machine that fails to take the role back"
+as_machine a true
+echo FILONE_ACTIVE_ROLE=true >>"$ROOT/etc/fil-one/node.conf"
+touch "$STUB_STATE/fail-active-role.sh" "$STUB_STATE/openbao-stopped"
+before=$failures
+run_reconcile
+check "fails the pass, so it is retried" failed
+check "says why" said "could not take the active role back"
+check "stamps no success" eval '! stamped reconcile'
+show_output_on_failure "$before"
+
 new_case "machine a holding the active role, its gates unit never run"
 as_machine a true
 echo FILONE_ACTIVE_ROLE=true >>"$ROOT/etc/fil-one/node.conf"
@@ -97,6 +145,7 @@ as_machine a true
 before=$failures
 run_reconcile
 check "deploys the apps" deployed deploy-apps.sh
+check "asks nothing about the role" not_deployed active-role.sh
 check "enables no gates unit" test -z "$(grep -F filone-gates.service "$STUB_STATE/calls")"
 check "publishes no role" test ! -e "$ROOT/mnt/fil-one/control/state/metrics/role.prom"
 show_output_on_failure "$before"

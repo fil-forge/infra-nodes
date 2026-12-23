@@ -1,17 +1,16 @@
-# The active role is runtime state, and a gate keeps the apps off a machine without it
+# The active role is runtime state, and gates keep the apps and a replaced OpenBao stopped
 
 A node with a standby runs the apps on one machine only. Which machine that is changes at a
 failover, faster than a commit reaches the node, and a machine that rebooted must not take it on its
 own. So the role is runtime state on the machine, not configuration in git. This record covers the
-first part of [the runtime role in Phase 1][appendix-b] ([sc-1548][sc-1548]): the target, the claim
-and the apps gate.
+first two parts of [the runtime role in Phase 1][appendix-b]: the target, the claim and the apps gate
+([sc-1548][sc-1548]), then OpenBao's gate and taking the role back ([sc-2322][sc-2322]).
 
 ## The switch
 
 A machine runs this way only while its `/etc/fil-one/node.conf` sets `FILONE_ACTIVE_ROLE=true`.
-Without it nothing changes: a machine that runs Postgres runs the apps. The switch stays off on
-staging and prod until a machine that rebooted can ask its peer whether it was promoted. Until then
-a reboot of the active machine leaves the node without apps until an operator runs `resume`.
+Without it nothing changes: a machine that runs Postgres runs the apps. Set it once the machine is
+provisioned: OpenBao cannot start on an empty store behind a closed gate.
 
 ## The target
 
@@ -26,16 +25,18 @@ stops the claim, and so does a clean shutdown.
   machine that comes back after a failover needs that check: its own disk still shows a primary, and
   a promotion makes the other machine's OpenBao the leader before anything else. A peer that gives no
   answer is no refusal, because it may be the machine that was lost; the operator is told to check. A
-  check that fails is a refusal. Then it opens the apps gate and starts a reconcile pass, which
+  non-voter's permit, a stand-down record and a check that fails are refusals too. Then it opens
+  OpenBao's gate, starts OpenBao if it is stopped and waits up to 90 seconds for its leader, which a
+  restarted one elects in 15 to 30. Last it opens the apps gate and starts a reconcile pass, which
   deploys the apps.
-- **`resume`** first waits up to 90 seconds for this machine's OpenBao to have a leader. A restarted
-  one takes 15 to 30 seconds, and a pass that runs before then fails and is retried a minute later.
 - **The release** closes the apps gate, then stops every container of the apps project, Ingot first,
   and removes each one that does not bind the gate. It needs no control volume, because it also
   runs at shutdown. Reconcile runs it on every pass of a machine without the role, so apps deployed
   before the switch was set, which have no gate, are stopped and removed rather than left running or
   started again by Docker at its next start. The next deploy on the active machine recreates them
   with the gate; their data is on bind mounts.
+  Then it closes OpenBao's gate and stops OpenBao, unless the permit says it is a non-voter, as after
+  a switchover.
 - **`machine_is_active`** in `lib.sh` is the one test reconcile, `deploy-apps.sh` and
   `provision-apps.sh` ask. With the switch off it is `machine_runs_postgres`; with it on, whether the
   target runs.
@@ -57,14 +58,59 @@ refuses to start it while the file is missing, at its own start and on `docker s
   role, after that first run or after a pass that closed it just as a claim opened it, and closes it
   again if the role went meanwhile. Nothing else creates the file.
 
-Postgres and OpenBao get their gates with replication to the standby: their evidence on the disk, a
-`standby.signal` and a permit written by the non-voter join, does not exist before then.
+## OpenBao's gate
+
+A machine that led before a failover still holds a store in which it is the only voter. Started on
+it, OpenBao takes the leadership back from the promoted machine and serves what it held when it
+stopped. So OpenBao's container has a gate of its own, `/run/fil-one/gate/openbao`, and at boot it
+opens only for a store that cannot lead.
+
+- **The permit**, `openbao-non-voter` on the control volume, says that this machine's member is a
+  non-voter. `sync_openbao_permit` writes it when the Raft configuration says so and removes it when
+  the member votes. The join, the promotion, the switchover, the claim and every reconcile pass call
+  it, so a machine that joined before the permit existed gets one by itself. A promotion and a rejoin
+  remove it before they touch the store.
+- **At boot** `filone-gates.service` opens the gate if the permit is there. A machine without it is
+  **idle**: OpenBao and the apps stay stopped, and reconcile deploys nothing, because every platform
+  secret is in OpenBao.
+- **A running OpenBao is never stopped for want of a permit.** Between a promotion and the claim, the
+  promoted machine leads without the role.
+- `join-openbao.sh` refuses a store that holds data and has no permit, since it may be a replaced
+  leader's; `rejoin-openbao.sh` moves it aside. `promote-openbao.sh` starts a gated OpenBao to finish
+  a promotion that a crash cut short, unless another machine was promoted.
+
+## Taking the role back
+
+With OpenBao gated, a crash of the active machine would leave the node without an OpenBao leader
+until an operator came. So on every reconcile pass an idle machine runs `active-role.sh reclaim`:
+it takes the role when the claim's checks pass and every other machine says it was not promoted. No
+answer means wait, because the silent machine may be the one that leads.
+
+What a peer says is read from whether it votes, not from `sys/leader` alone as [the RFC][appendix-b]
+proposes. For 15 to 30 seconds after a restart the only voter answers `is_self: false` with no
+leader, exactly as a non-voter does whose leader is gone. A machine that asked in that window would
+take the role next to the promoted one. The Raft configuration tells the two apart, and the peer
+serves it from its own copy, without a leader, to this machine's host token.
+
+`active-role.sh stand-down` gives the role up for good: a record on the control volume keeps the
+machine from taking it back until `resume`. Stopping the target alone lasts until the next pass.
+
+## Drilled
+
+On two bare-metal servers, with stand-ins for Ingot, Piri and central:
+
+| Test | Result |
+|---|---|
+| Hard reset of the active machine, no promotion | It took the role back by itself; 170 s without writes |
+| Crash, promotion, and the old machine back on the network | Its OpenBao stayed stopped; the promoted one never lost the leadership |
+| Both machines hard-reset together | The one that was active took the role; 154 s without writes |
 
 ## What is not here yet
 
-- Taking the role back without an operator, and the stand-down record. Only `resume` and the claim
-  ask the peer, so a machine with the switch on stays without the role after every reboot until
-  `resume`.
+- A gate for Postgres. A replaced machine still starts its old Postgres as a primary; its apps stay
+  stopped, so nothing writes to it. The gate comes with replication to the standby.
+- A machine that keeps running while it is cut off from its peer. Only powering it off before a
+  promotion protects against two active machines then.
 - The standby's single-writer timers, `provision-apps.sh --standby`, and the cleanup of Ingot's and
   Piri's local state at promotion.
 - Alerts. Reconcile publishes `filone_active_role` (docs/observability.md, "The active role"), but
@@ -74,9 +120,9 @@ Postgres and OpenBao get their gates with replication to the standby: their evid
 ## Operating it
 
 ```sh
-scripts/host/active-role.sh status   # whether this machine holds the role, and why not
-scripts/host/active-role.sh resume   # take it, on the machine that was active last
-systemctl stop filone-active.target  # give it up: closes the gate, stops the apps
+scripts/host/active-role.sh status      # whether this machine holds the role, and why not
+scripts/host/active-role.sh resume      # take it, on the machine that was active last
+scripts/host/active-role.sh stand-down  # give it up, and keep it given up
 ```
 
 `resume` refuses while the other machine's OpenBao leads. When that machine gives no answer, run it
@@ -85,3 +131,4 @@ or start an app container by hand.
 
 [appendix-b]: https://github.com/fil-one/RFC/pull/49
 [sc-1548]: https://app.shortcut.com/filone/story/1548
+[sc-2322]: https://app.shortcut.com/filone/story/2322

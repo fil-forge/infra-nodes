@@ -77,6 +77,7 @@ bao_leader_address() {
   echo "https://192.0.2.20:8210"
 }
 container_running() { [ -e "$STUB_STATE/running" ]; }
+remove_openbao_permit() { echo "remove permit" >>"$STUB_STATE/calls"; }
 pause_node_timers() {
   echo "pause timers" >>"$STUB_STATE/calls"
   PAUSED_TIMERS="filone-reconcile.timer filone-openbao-snapshot.timer"
@@ -251,7 +252,7 @@ check "succeeds" succeeded
 check "asks machine b on its pin, briefly, whether it leads" \
   called "curl -sS --max-time 10 --cacert $STUB_STATE/node/machines/b/openbao.crt https://192.0.2.20:8210/v1/sys/leader"
 check "pauses the timers, stops OpenBao, moves the store, then joins" \
-  in_order "pause timers" "docker stop filone-openbao" "move store aside to $STUB_STATE/control/$ASIDE" "join b"
+  in_order "pause timers" "docker stop filone-openbao" "remove permit" "move store aside to $STUB_STATE/control/$ASIDE" "join b"
 check "keeps the old store whole, and leaves an empty one" moved_old_store
 check "names the timers still disabled" \
   said "Still disabled: filone-reconcile.timer filone-openbao-snapshot.timer."

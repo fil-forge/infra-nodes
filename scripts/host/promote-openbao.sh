@@ -63,6 +63,21 @@ unset BAO_TOKEN
 
 openbao_peer_link ||
   die "this machine is not on the OpenBao peer link: its machine.env sets no OPENBAO_ADDRESS"
+# A machine that went down between the steps below has neither the permit nor
+# the active role, so its OpenBao stayed stopped. This run finishes the
+# promotion, unless it is this machine that was replaced: its old store would
+# take the leadership back.
+if is_active_role_enforced && ! openbao_may_run; then
+  while read -r letter address; do
+    [ -z "$letter" ] || [ "$(peer_state "$letter" "$address")" != promoted ] ||
+      die "machine $letter's OpenBao leads the node, so this machine was replaced. Bring it back with
+       rejoin-openbao.sh $letter."
+  done <<<"$(openbao_peers "$FILONE_NODE_DIR" "$FILONE_MACHINE")"
+  echo "OpenBao is stopped, and this machine has neither the permit nor the active role: starting it"
+  open_gate "$FILONE_OPENBAO_GATE"
+  start_openbao
+fi
+
 bao_is_unsealed ||
   die "OpenBao is not running unsealed on this machine. A promotion rewrites the Raft
        configuration of a store OpenBao can open: 'docker logs $FILONE_BAO_CONTAINER' says
@@ -105,6 +120,9 @@ else
   [ -d "$raft_dir" ] || die "$raft_dir is not a directory"
   # A reconcile pass may recreate the container; it waits on this lock.
   take_deploy_lock
+  # Before the store makes this machine a voter: a crash from here on must not
+  # bring up an OpenBao that leads on a machine without the active role.
+  remove_openbao_permit
   # Owned as the Raft directory is. The image's entrypoint changes ownership
   # only on a store's first start, and OpenBao stays sealed on a file it cannot
   # read.
@@ -151,6 +169,9 @@ elif [[ "$output" == *"Code: 403"* ]]; then
 else
   die "this machine leads, and autopilot's record could not be corrected: $output"
 fi
+
+# A run that skipped to step 5 leaves an earlier run's work to check.
+sync_openbao_permit
 
 echo
 echo "=== machine $FILONE_MACHINE leads the node's OpenBao as its only voter ==="

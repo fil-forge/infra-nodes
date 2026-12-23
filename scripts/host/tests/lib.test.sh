@@ -633,6 +633,77 @@ the target stopped while the gate opens|true|active inactive|closed
 the role off|false|active active|closed
 CASES
 
+# The Raft configuration of a node whose machine b is this box.
+raft_config() { # raft_config <voter of b>
+  printf '{"data":{"config":{"servers":[{"node_id":"id-a","voter":true},{"node_id":"id-b","voter":%s}]}}}' "$1"
+}
+# Run a permit helper as machine b on the peer link, with its OpenBao running.
+# RAFT is what the configuration read prints, and fails without it.
+# shellcheck disable=SC2034,SC2329 # read and called by the helper under test
+with_openbao() { # with_openbao <command...>
+  (
+    FILONE_CONTROL_DIR="$CASE" FILONE_MACHINE_DIR=/m OPENBAO_ADDRESS=192.0.2.2 OPENBAO_NODE_ID=id-b
+    container_running() { [ "${RUNNING:-yes}" = yes ]; }
+    raft_configuration() { [ -n "${RAFT:-}" ] && printf '%s' "$RAFT"; }
+    sync() { :; }
+    "$@"
+  )
+}
+
+# description | permit before | voter of this machine, or - when unreadable | OpenBao running | permit after
+while IFS='|' read -r description had voter running has; do
+  new_case "sync_openbao_permit, $description"
+  [ "$had" = no ] || touch "$CASE/openbao-non-voter"
+  RAFT=""
+  [ "$voter" = - ] || RAFT="$(raft_config "$voter")"
+  RUNNING="$running" RAFT="$RAFT" with_openbao sync_openbao_permit >/dev/null
+  if [ "$has" = yes ]; then
+    check "the permit exists" test -s "$CASE/openbao-non-voter" -o "$had" = yes -a -e "$CASE/openbao-non-voter"
+  else
+    check "there is no permit" test ! -e "$CASE/openbao-non-voter"
+  fi
+done <<'CASES'
+a non-voter without one|no|false|yes|yes
+a voter that still has one|yes|true|yes|no
+a voter without one|no|true|yes|no
+a configuration that cannot be read, with one|yes|-|yes|yes
+a configuration that cannot be read, without one|no|-|yes|no
+a stopped OpenBao, with one|yes|true|no|yes
+a stopped OpenBao, without one|no|false|no|no
+CASES
+
+# description | FILONE_ACTIVE_ROLE | permit | the target | OpenBao running | may run
+while IFS='|' read -r description role permit target running may; do
+  new_case "openbao_may_run, $description"
+  [ "$permit" = no ] || touch "$CASE/openbao-non-voter"
+  status=0
+  # shellcheck disable=SC2034,SC2329 # read and called by the helper under test
+  (
+    FILONE_ACTIVE_ROLE="$role" FILONE_POSTGRES=true
+    systemctl() { [ "$target" = active ]; }
+    RUNNING="$running" with_openbao openbao_may_run
+  ) || status=$?
+  check "$([ "$may" = yes ] && echo "it may" || echo "it may not")" \
+    test "$status" -eq "$([ "$may" = yes ] && echo 0 || echo 1)"
+done <<'CASES'
+the role off|false|no|inactive|no|yes
+a non-voter|true|yes|inactive|no|yes
+the machine that holds the role|true|no|active|no|yes
+one that runs without the role, as after a promotion|true|no|inactive|yes|yes
+a voter's old store without the role|true|no|inactive|no|no
+CASES
+
+for held in vault.db raft/raft.db none; do
+  new_case "bao_store_holds_data, the key in $held"
+  "$REAL_MKDIR" -p "$CASE/openbao/raft"
+  printf 'a\0b' >"$CASE/openbao/vault.db"
+  printf 'a\0b' >"$CASE/openbao/raft/raft.db"
+  [ "$held" = none ] || printf 'x\0core/seal-config\0y' >>"$CASE/openbao/$held"
+  status=0
+  (FILONE_CONTROL_DIR="$CASE" bao_store_holds_data) || status=$?
+  check "says whether it holds data" test "$status" -eq "$([ "$held" = none ] && echo 1 || echo 0)"
+done
+
 new_case "write_apps_gate_override"
 printf '%s\n' '{"services": {"ingot": {"restart": "unless-stopped"}, "piri-0": {"restart": "no"}}}' \
   >"$STUB_STATE/compose.json"
@@ -664,6 +735,21 @@ platform_args() { # platform_args <FILONE_POSTGRES> [telemetry]
 }
 has_args() { grep -qxF -- "$1" <<<"$args"; }
 lacks_args() { ! has_args "$1"; }
+
+for role in true false; do
+  new_case "platform_project_args, FILONE_ACTIVE_ROLE=$role"
+  machine_node "" ""
+  "$REAL_MKDIR" -p "$CASE/run"
+  args="$(FILONE_ACTIVE_ROLE="$role" FILONE_OPENBAO_GATE_OVERRIDE="$CASE/run/openbao-gate.yml" platform_args true)"
+  if [ "$role" = true ]; then
+    check "adds OpenBao's gate" has_args "$CASE/run/openbao-gate.yml"
+    check "which refuses a missing file" \
+      test "$(jq -c '.services.openbao.volumes[0] | [.source, .bind.create_host_path]' "$CASE/run/openbao-gate.yml")" \
+      = '["/run/fil-one/gate/openbao",false]'
+  else
+    check "adds no gate" lacks_args "$CASE/run/openbao-gate.yml"
+  fi
+done
 
 new_case "platform_project_args, machine b without Postgres, shipping its telemetry"
 machine_node "" "OPENBAO_IMAGE=openbao/openbao:2.7.4"
