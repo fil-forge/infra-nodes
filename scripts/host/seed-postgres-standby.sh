@@ -26,9 +26,11 @@
 #      standby's, and waits until it streams from the primary.
 #
 # Safe to re-run. A base backup that failed by itself leaves no data behind, so
-# the next run takes it again; one that was killed leaves a partial copy, which
-# the next run refuses until the directory is emptied. A machine that is seeded
-# already goes straight to step 3, whether or not its Postgres runs.
+# the next run takes it again; one that was killed, or cut short by a power
+# loss, leaves a partial copy under the seed-in-progress file this script
+# keeps beside it meanwhile, and the next run refuses it until the directory is
+# emptied. A machine that is seeded already goes straight to step 3, whether or
+# not its Postgres runs.
 #
 # The replication role's password is written to postgresql.auto.conf in the
 # cluster, which only Postgres's user can read.
@@ -95,14 +97,22 @@ host_dir="$(postgres_host_dir)"
        cluster; create it on the volume that is to hold the cluster."
 container="$(postgres_container)" || die "could not ask Docker for the Postgres container"
 
+marker="$(postgres_seed_marker)"
+# What the directory holds besides the marker. -H: the directory may be a link
+# to the volume that holds the cluster.
+leftover="$(find -H "$host_dir" -mindepth 1 ! -type d ! -path "$marker" -print -quit)"
+
 seeded=0
-# -H: the directory may be a link to the volume that holds the cluster.
 if postgres_cluster_is_standby; then
   seeded=1
 elif [ -n "$container" ]; then
   die "Postgres is running on this machine, on a cluster that is not a standby's. A standby is
        seeded before its first start."
-elif [ -n "$(find -H "$host_dir" -mindepth 1 ! -type d -print -quit)" ]; then
+elif [ -n "$leftover" ] && [ -e "$marker" ]; then
+  die "$host_dir holds a base backup that did not finish: $marker is still there, so
+       the copy may be cut short and Postgres must not start on it. Nothing was changed. This script
+       never moves or deletes a cluster: empty the directory and run this again."
+elif [ -n "$leftover" ]; then
   die "$host_dir holds data that is not a standby's cluster. Nothing was changed.
        This script never moves or deletes a cluster. If the data is what a base backup
        that was killed left behind, empty the directory and run this again."
@@ -155,6 +165,12 @@ else
       ;;
   esac
 
+  # pg_basebackup writes standby.signal before it has flushed its copy to disk.
+  # The marker is on disk first and stays until pg_basebackup has returned, so
+  # a copy cut short is never taken for a standby's cluster, by the next run of
+  # this script or by a deploy.
+  { : >"$marker" && sync -f "$marker"; } || die "could not write $marker"
+
   # As root, to create the cluster's parent directory, which the image's own
   # entrypoint would; then as Postgres's user. PGDATA is the image's. The
   # image's sh is dash, so the script keeps to POSIX. --init, because
@@ -168,11 +184,15 @@ else
     conninfo="$1"
     shift
     exec gosu postgres pg_basebackup -d "$conninfo" -D "$PGDATA" -R -X stream -c fast "$@"
-  ' seed "$conninfo application_name=$slot" ${create_slot[@]+"${create_slot[@]}"} -S "$slot" ||
+  ' seed "$conninfo application_name=$slot" ${create_slot[@]+"${create_slot[@]}"} -S "$slot" || {
+    # With nothing copied there is nothing the marker has to guard.
+    [ -n "$(find -H "$host_dir" -mindepth 1 ! -type d ! -path "$marker" -print -quit)" ] || rm -f "$marker"
     die "the base backup from machine $primary failed. pg_basebackup removes what it copied when it
        fails by itself, so this script can run again. One that was killed leaves its copy in
        $host_dir, which the next run refuses until the directory is emptied."
+  }
   unset PGPASSWORD
+  { rm -f "$marker" && sync -f "$host_dir"; } || die "could not remove $marker"
   postgres_cluster_is_standby ||
     die "the base backup left no standby.signal under $host_dir, so Postgres would start as a second
        primary on it. Nothing was started. Remove the copy before the next run."

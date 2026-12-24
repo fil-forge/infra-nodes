@@ -73,7 +73,10 @@ machine_setting() { [ "$2 $3" != "a POSTGRES_ADDRESS" ] || printf '%s' "$STUB_PR
 is_ipv4() { [[ "$1" =~ ^[0-9.]+$ ]]; }
 postgres_host_dir() { echo "$STUB_STATE/postgresql"; }
 postgres_tls_dir() { echo "$STUB_STATE/postgres-tls"; }
-postgres_cluster_is_standby() { [ -e "$STUB_STATE/postgresql/18/docker/standby.signal" ]; }
+postgres_seed_marker() { echo "$STUB_STATE/postgresql/seed-in-progress"; }
+postgres_cluster_is_standby() {
+  [ -e "$STUB_STATE/postgresql/18/docker/standby.signal" ] && [ ! -e "$(postgres_seed_marker)" ]
+}
 postgres_container() { cat "$STUB_STATE/container" 2>/dev/null || true; }
 prepare_postgres_peer_link() { echo "prepare postgres peer link" >>"$STUB_STATE/calls"; }
 bao_get() { echo "bao get $1 $2" >>"$STUB_STATE/calls"; echo replication-secret; }
@@ -123,10 +126,16 @@ cat >"$STUB_CONTAINER_BIN/gosu" <<'STUB'
 #!/bin/sh
 echo "gosu $*" >>"$STUB_STATE/calls"
 [ ! -e "$STUB_STATE/base-backup-fails" ] || { echo "pg_basebackup: error: connection refused" >&2; exit 1; }
+# Whether the marker was there while the copy ran.
+[ ! -e "$STUB_STATE/postgresql/seed-in-progress" ] || echo "copying under the marker" >>"$STUB_STATE/calls"
 mkdir -p "$PGDATA"
 echo 18 >"$PGDATA/PG_VERSION"
 [ -e "$STUB_STATE/base-backup-leaves-no-signal" ] || touch "$PGDATA/standby.signal"
+# Killed after standby.signal was written and before the copy reached the disk.
+[ ! -e "$STUB_STATE/base-backup-killed" ] || exit 137
 STUB
+# shellcheck disable=SC2016 # expanded by the stub, not here
+printf '#!/usr/bin/env bash\necho "sync $*" >>"$STUB_STATE/calls"\n' >"$BIN/sync"
 chmod +x "$BIN"/* "$STUB_CONTAINER_BIN"/*
 
 # --- Cases -------------------------------------------------------------------
@@ -261,6 +270,41 @@ seed a
 check "fails" failed
 check "passes on the error" said "connection refused"
 check "deploys nothing" not_called "deploy-platform.sh"
+check "leaves no marker, since pg_basebackup removed its copy: the next run takes it again" \
+  test ! -e "$STUB_STATE/postgresql/seed-in-progress"
+show_output_on_failure "$before_count"
+
+before_count=$failures
+setup "a base backup, which writes standby.signal before its copy is on disk"
+seed a
+check "runs under a marker that says the copy is not finished" called "^copying under the marker$"
+check "which is on disk before the copy starts" before "^sync -f .*/seed-in-progress$" "^docker run .*pg_basebackup"
+check "and is gone once the copy has returned" test ! -e "$STUB_STATE/postgresql/seed-in-progress"
+show_output_on_failure "$before_count"
+
+before_count=$failures
+setup "a base backup that is killed after it wrote standby.signal"
+touch "$STUB_STATE/base-backup-killed"
+seed a
+check "fails" failed
+check "deploys nothing" not_called "deploy-platform.sh"
+check "keeps the marker, so the copy is not taken for a standby's cluster" test -e "$STUB_STATE/postgresql/seed-in-progress"
+: >"$STUB_STATE/calls"
+rm "$STUB_STATE/base-backup-killed"
+seed a
+check "the next run refuses the copy" failed
+check "says the base backup did not finish" said "holds a base backup that did not finish"
+check "copies nothing over it" not_called "^docker run"
+check "and deploys nothing" not_called "deploy-platform.sh"
+show_output_on_failure "$before_count"
+
+before_count=$failures
+setup "a marker left by a run that stopped before it copied anything"
+touch "$STUB_STATE/postgresql/seed-in-progress"
+seed a
+check "succeeds: there is no copy to refuse" succeeded
+check "copies the primary's cluster" called "^docker run .*pg_basebackup"
+check "and removes the marker" test ! -e "$STUB_STATE/postgresql/seed-in-progress"
 show_output_on_failure "$before_count"
 
 before_count=$failures

@@ -63,7 +63,10 @@ A primary that is not ready fails step 2, with step 1 done and nothing copied.
 
 The script is safe to run again. A base backup that failed by itself leaves nothing behind, and a
 machine that is seeded already goes straight to the deploy. A base backup that was killed, by a
-reboot or by hand, leaves a partial copy that the next run refuses: empty the directory first.
+reboot or by hand, leaves a partial copy that the next run refuses: empty the directory first. The
+script keeps a `seed-in-progress` file beside the cluster while the copy runs, because Postgres
+marks a copy as a standby's before it has flushed it to disk. Neither this script nor a deploy
+starts Postgres on a cluster that still has that file.
 
 ## Check it
 

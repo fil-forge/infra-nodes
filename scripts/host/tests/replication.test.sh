@@ -359,6 +359,7 @@ while IFS='|' read -r description role postgres active cluster expected; do
   ACTIVE="$active"
   case "$cluster" in
     standby) touch "$STUB_STATE/postgresql/18/docker/standby.signal" ;;
+    unfinished) touch "$STUB_STATE/postgresql/18/docker/standby.signal" "$STUB_STATE/postgresql/seed-in-progress" ;;
     none) rm -r "$STUB_STATE/postgresql/18" ;;
   esac
   run platform_includes_postgres
@@ -369,6 +370,7 @@ no runtime role, FILONE_POSTGRES=false|-|false|0|primary|1
 the machine that holds the active role|true|-|1|primary|0
 a machine without the role whose cluster is a standby's|true|-|0|standby|0
 a machine without the role whose cluster is a primary's, as after a failover|true|-|0|primary|1
+a machine without the role whose base backup was cut short, standby.signal written|true|-|0|unfinished|1
 a machine without the role and without a cluster, before it is seeded|true|-|0|none|1
 FILONE_POSTGRES=false under the runtime role|true|false|0|standby|1
 CASES

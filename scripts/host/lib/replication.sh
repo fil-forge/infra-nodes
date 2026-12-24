@@ -54,13 +54,26 @@ postgres_cluster_dir() {
   dirname "${versions[0]}"
 }
 
+# The file seed-postgres-standby.sh keeps beside the cluster while its base
+# backup runs. pg_basebackup writes standby.signal before it has flushed the
+# copy to disk, so the signal alone does not say that the copy is whole: a
+# machine that lost power meanwhile holds the signal over files cut short.
+postgres_seed_marker() {
+  local source
+  source="$(postgres_host_dir)" || exit 1
+  printf '%s/seed-in-progress\n' "$source"
+}
+
 # Whether this machine's Postgres cluster is a standby's: it holds
 # standby.signal, which a base backup taken for a standby writes and a
-# promotion removes. False without a cluster.
+# promotion removes, and no base backup into it was cut short. False without a
+# cluster.
 postgres_cluster_is_standby() {
-  local cluster
+  local cluster marker
   cluster="$(postgres_cluster_dir 2>/dev/null)" || return 1
-  [ -e "$cluster/standby.signal" ]
+  [ -e "$cluster/standby.signal" ] || return 1
+  marker="$(postgres_seed_marker 2>/dev/null)" || return 1
+  [ ! -e "$marker" ]
 }
 
 # Whether the platform project on this machine includes Postgres. Without the
