@@ -360,6 +360,39 @@ for dir in /mnt/data/fil-one/control /mnt/data/fil-one/ingot/segments /mnt/data/
   check "refuses $dir" refuses is_app_data_dir "$dir"
 done
 
+# reset-apps.sh's check on a directory it is about to empty, on a machine whose
+# data and control directories are outside the fixed roots. Resolved paths,
+# since the check compares what readlink -f prints.
+checked_dir() { # checked_dir <path under the case directory>
+  local root
+  root="$(cd "$CASE" && pwd -P)"
+  "$REAL_MKDIR" -p "$root/$1"
+  status=0
+  (
+    eval "$(sed -n '/^checked_data_dir() {/,/^}/p' "$SCRIPTS/reset-apps.sh")"
+    FILONE_CONTROL_DIR="$root/data/control" FILONE_DATA_DIR="$root/data"
+    test "$(checked_data_dir filone-piri-0 "$root/$1")" = "$root/$1"
+  ) 2>"$CASE/stderr" || status=$?
+}
+new_case "checked_data_dir"
+checked_dir data/piri-0
+check "accepts a Piri's directory under this machine's data directory" test "$status" -eq 0
+checked_dir elsewhere/piri-0
+# shellcheck disable=SC2016 # expanded by eval
+check "refuses one outside it" eval '[ "$status" -ne 0 ] && said "refusing to empty it"'
+checked_dir data-other/piri-0
+# shellcheck disable=SC2016 # expanded by eval
+check "refuses one beside it with the same prefix" \
+  eval '[ "$status" -ne 0 ] && said "refusing to empty it"'
+checked_dir data/rag-embed
+# shellcheck disable=SC2016 # expanded by eval
+check "refuses one under it that is not named for an app" \
+  eval '[ "$status" -ne 0 ] && said "not named for an app"'
+checked_dir data/control/piri-0
+# shellcheck disable=SC2016 # expanded by eval
+check "refuses one on the control volume" \
+  eval '[ "$status" -ne 0 ] && said "on the control volume"'
+
 echo "==> node.env values the apps need"
 
 FILONE_NODE_DIR=nodes/test
@@ -846,6 +879,35 @@ volume_case "a literal source" @CONTROL@/literal
 check "creates it" test -d "$CONTROL/literal"
 # shellcheck disable=SC2016 # literal text for the case, expanded by it
 volume_case "a source naming another variable" '${SOMEWHERE}/alloy'
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+check "refuses, naming it" eval '[ "$status" -ne 0 ] && said "names SOMEWHERE"'
+
+# piri_data_dir for piri-0, reading the given bind source, in which @PROJECT@
+# stands for the project directory Compose puts in front of a source it takes
+# for relative. Prints into $dir.
+data_dir_case() { # data_dir_case <description> <source>
+  new_case "piri_data_dir, $1"
+  jq -n --arg source "${2//@PROJECT@/$PWD/nodes/test/apps}" \
+    '{services: {"piri-0": {volumes: [{type: "bind", source: $source, target: "/data/piri"}]}}}' \
+    >"$STUB_STATE/compose.json"
+  status=0
+  dir="$(
+    FILONE_NODE=test FILONE_NODE_DIR=nodes/test FILONE_CONTROL_DIR=/mnt/any/control
+    FILONE_DATA_DIR=/mnt/any/data
+    piri_data_dir piri-0 2>"$CASE/stderr"
+  )" || status=$?
+}
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+data_dir_case "a source under \${FILONE_DATA_DIR}" '${FILONE_DATA_DIR}/piri-0'
+check "returns the path under this machine's data directory" test "$dir" = /mnt/any/data/piri-0
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+data_dir_case "a source under \${FILONE_DATA_DIR} behind the project directory" \
+  '@PROJECT@/${FILONE_DATA_DIR}/piri-0'
+check "returns the path under this machine's data directory" test "$dir" = /mnt/any/data/piri-0
+data_dir_case "a literal source" /mnt/other/piri/piri-0
+check "returns it unchanged" test "$dir" = /mnt/other/piri/piri-0
+# shellcheck disable=SC2016 # literal text for the case, expanded by it
+data_dir_case "a source naming another variable" '${SOMEWHERE}/piri-0'
 # shellcheck disable=SC2016 # literal text for the case, expanded by it
 check "refuses, naming it" eval '[ "$status" -ne 0 ] && said "names SOMEWHERE"'
 
@@ -1649,6 +1711,14 @@ check "names that Piri's directory" said "$CASE/data/piri-1"
 check "names no empty one" eval "! said '$CASE/data/piri-0'"
 check "says nothing was changed" said "Nothing was changed"
 check "points at the runbook" said "Move staging's Postgres to PostgreSQL 18"
+
+postgres_18_case "staging, a Piri under \${FILONE_DATA_DIR} still holds data" staging/eu-central-3
+sed -i.bak "s|\"$CASE/data/piri|\"\${FILONE_DATA_DIR}/piri|" "$STUB_STATE/compose.json"
+touch "$CASE/data/piri-1/piri-config.toml"
+FILONE_DATA_DIR="$CASE/data" run require_reset_for_postgres_18
+check "names that Piri's directory" said "$CASE/data/piri-1"
+check "names no empty one" eval "! said '$CASE/data/piri-0'"
+check "calls none missing" eval "! said '(missing)'"
 
 postgres_18_case "staging, Ingot still holds data" staging/eu-central-3
 "$REAL_MKDIR" "$CASE/ingot/segments"
