@@ -3,11 +3,16 @@
 A node can run the IST-1 compatibility server as an optional third Compose project, `compat`,
 beside `platform` and `apps` ([FIL-1402](https://linear.app/filecoin-foundation/issue/FIL-1402)).
 It is off unless the node turns it on. The project runs a TLS router that sends each login to one of
-32 server shards, with PgBouncer between the server and its database. The database is a second
-Aurora cluster in prod central, reached over a site-to-site VPN that ends on the node's host
-([infra-central: the compatibility server's database](https://github.com/fil-forge/infra-central/blob/main/docs/decisions/2026-10-compat-server-database.md)).
-Nothing in the project stores account tables locally, and nothing in it uses the platform project's
-Postgres.
+32 server shards, with PgBouncer between the server and each of its two databases. The account
+tables stay in the legacy account database, their only writable copy until the final cutover,
+reached over a tunnel from the node's host. The pack ledger is in a second Aurora cluster in prod
+central, reached over the site-to-site VPN that ends on the node's host
+([infra-central: the compatibility server's database](https://github.com/fil-forge/infra-central/blob/main/docs/decisions/2026-10-compat-server-database.md),
+which also places the account tables in Aurora; they move there at the cutover). Nothing in the
+project stores account tables locally, and nothing in it uses the platform project's Postgres.
+
+The first node is prod/us-east-2, with no staging run. The first test migrates one legacy test
+account to the node and backs it up and restores it through the server.
 
 ## Turning it on
 
@@ -18,15 +23,17 @@ A node runs the project when its `node.env` sets `COMPAT_ENABLED=true` and its d
 nodes/<node>/compat/
   compose.yml
   versions.env        server, router and PgBouncer images, pinned by digest
-  templates/          compat.env.tpl, pgbouncer.ini.tpl, the strongSwan configuration
-  config/             PgBouncer's static settings, the RDS CA bundle
+  templates/          compat.env.tpl, pgbouncer.ini.tpl, ledger-pgbouncer.ini.tpl
+  config/             the RDS CA bundle
 ```
 
-Reconcile gains a third project. It deploys `compat` when that directory or the shared paths change,
-as it does for the other two (`scripts/host/reconcile.sh`, section 3). It does so only on a node
-with the flag set, or with a `compat` project still running, so that clearing the flag tears the
-project down. A node without the flag never pulls the images, publishes no extra ports and starts
-no tunnel. The project joins the per-node convention: it is written for one node, watched there,
+Reconcile gains a third project, deployed by `scripts/host/deploy-compat.sh` on a node that runs
+the apps. It deploys `compat` when that directory or the shared paths change, as it does for the
+other two, when a failed deploy left its retry marker, and when one of its services should be
+running and is not. It does so only on a node with the flag set, or with `compat` containers still
+present, so that clearing the flag tears the project down. While any compat setting in `node.env`
+is still a placeholder the script starts nothing and removes what is left. A node without the flag
+never pulls the images, publishes no extra ports and starts no tunnel. The project joins the per-node convention: it is written for one node, watched there,
 and copied to the next.
 
 The server reads its settings under its own variable names. The image maps neutral `COMPAT_*`
@@ -39,7 +46,8 @@ variables to those names at start-up, so the files under `nodes/` carry only the
 | `compat-router-storage` | the TLS router for storage logins | `compat` |
 | `compat-router-fetch` | the TLS router for fetch logins | `compat` |
 | `compat-server` | s6-overlay as PID 1, supervising each shard's storage daemon, fetch daemon, commit process and accounting process, plus one RabbitMQ, one memcached and one redis that every shard shares | `compat` (fixed address), `filone` |
-| `compat-pgbouncer` | PgBouncer, the only process that holds connections to the database | `compat` (fixed address) |
+| `compat-pgbouncer` | PgBouncer in front of the legacy account database, the only process that holds connections to it | `compat` (fixed address) |
+| `compat-ledger-pgbouncer` | PgBouncer in front of the pack ledger in Aurora | `compat` |
 
 At 32 shards the server container supervises 128 long-lived processes, and each commit process
 starts up to four short-lived commit workers. The shard list comes from the environment, so the
@@ -61,14 +69,18 @@ containers because one router process serves one listener: its listen address, s
 control port are process-wide settings.
 
 **PgBouncer runs in its own container.** It gives the host one fixed source address to route into
-the tunnel, and a server image bump does not drop the pool of connections to the database. Its
-transaction pool serves the daemons and commit workers. A small session pool serves the few
+the tunnel, and a server image bump does not drop the pool of connections to the database. Each
+database gets its own PgBouncer, because PgBouncer sets one upstream TLS mode for all its
+databases and the two need different ones: `compat-ledger-pgbouncer` connects to Aurora with
+`sslmode=verify-full`, and `compat-pgbouncer` connects to the legacy account database over the
+tunnel. `compat-ledger-pgbouncer` pools by transaction. `compat-pgbouncer`'s transaction pool serves the daemons and commit workers. A small session pool serves the few
 connections that hold session state, chosen by role in PgBouncer's `[users]` section
 (`pool_mode = session`), so the server's code is unchanged. `locker`, the stats server's lock,
 holds a session-level advisory lock while idle in a transaction for the whole stats dump, and a
 transaction pool would hand that backend and its lock to another client. The estate loader
 (`pandora_admin`, with temporary tables and `\copy`) and the migration tools (`pandora_migration`)
-use the session pool too. The routers' lookups go through the transaction pool too. Their
+need the session pool too, and their roles get `[users]` lines when they run through this
+PgBouncer; `locker` is the only one today. The routers' lookups go through the transaction pool too. Their
 database driver requires TLS by default, so the router containers set `PGSSLMODE=disable` for the
 hop on the `compat` network, and `binary_parameters=yes` so each lookup reaches PgBouncer as one
 batch and runs on one server connection. That second setting is inferred from the driver's source,
@@ -103,7 +115,10 @@ at the two addresses through records outside this repository.
 
 `compat-server` publishes no ports. The router looks up each login's shard in the database and
 dials the address and port it finds there, so the server takes a fixed address on the `compat`
-network and each shard takes fixed ports on it, numbered by shard. The routing rows the
+network and each shard takes fixed ports on it, numbered by shard. `COMPAT_SUBNET` in `node.env`
+fixes the network's range, and `deploy-compat.sh` gives the server its last usable address and
+`compat-pgbouncer` the one below it, so neither moves when a container is recreated. The server
+learns its own through `COMPAT_SERVER_IP`. The routing rows the
 server's loader writes name that address and those ports. Each daemon also binds an unused TLS
 listener on the same address, because the server binds its plain and TLS listeners to one
 interface, so each daemon's TLS listener gets a per-shard port too.
@@ -116,52 +131,53 @@ services in that container. The server also joins `filone` to reach Ingot by nam
 
 ## Database, VPN and secrets
 
-The database endpoint, its reader endpoint and the database names are not secret and go in
-`node.env`. The databases take neutral names when the cluster is provisioned. PgBouncer connects
-with `sslmode=verify-full` against the RDS CA bundle committed under `config/`, as the
-infra-central ADR requires. TCP keepalives and a TCP user timeout make a dead WAN connection fail
-within a minute, and a short `dns_max_ttl` makes PgBouncer follow the writer endpoint after a
-failover. PgBouncer is estimated to hold about 300 connections to the cluster. The infra-central
+Each PgBouncer's database line, with its host, comes from the node's OpenBao, so no database host
+lands in this public repository. `compat-ledger-pgbouncer` connects to Aurora with
+`sslmode=verify-full` against the RDS CA bundle committed under `config/`, as the infra-central
+ADR requires. `compat-pgbouncer` connects to the legacy account database without TLS, inside the
+tunnel. TCP keepalives and a TCP user timeout on both make a dead WAN connection fail within a
+minute. PgBouncer is estimated to hold about 300 connections to the cluster. The infra-central
 ADR's 1,000-1,100 is the unpooled count, and either fits under the `db.r8g.large` limit of just
-under 1,800. The server's own pools open against PgBouncer on the `compat` network.
+under 1,800. The server's own pools open against the two PgBouncers on the `compat` network.
 
-The tunnel is host configuration, and the node's side follows the infra-central ADR: strongSwan
-with both tunnels up, one xfrm interface per tunnel, a health check that moves the database route
-between them, loose reverse-path filtering and a clamped TCP MSS. A private /32 on a dummy interface
-is the site's address. Docker's forwarding rules accept all container egress, so a rule in
-`DOCKER-USER`, which Docker leaves in place, forwards into the tunnel only from PgBouncer's fixed
-address. That traffic is source-NATed to the /32 by a rule placed ahead of Docker's masquerade
-rule. No other container can reach the database, Piri and Ingot included.
+The VPN to Aurora is host configuration, provisioned by `scripts/host/setup-vpn.sh` as the
+infra-central ADR describes: strongSwan with both tunnels up, one xfrm interface per tunnel, a
+health check that moves the database route between them, loose reverse-path filtering and a clamped
+TCP MSS. A private /32 on a dummy interface is the site's address, and database traffic is
+source-NATed to it. The script admits only containers on the Docker networks listed in
+`VPN_DOCKER_NETWORKS`, so `filone-compat` joins that list before the project is turned on. It also
+installs a systemd unit that brings the VPN back after a reboot with no operator. Reconcile never
+changes the VPN, because a bad change stops every commit; a change is applied by re-running the
+script by hand.
 
-A provision script, `provision-compat-vpn.sh`, installs this and can be re-run. It also installs a
-systemd unit that waits for the node's OpenBao to unseal, renders the pre-shared keys under `/run`
-and starts strongSwan, so the tunnel comes back after a reboot with no operator. Reconcile never
-changes the tunnel, because a bad tunnel change stops every login and every commit; a tunnel change
-is applied by re-running the script by hand.
+The tunnel to the legacy account database is host configuration too, still to be built. Its rules
+admit only `compat-pgbouncer`'s fixed address, so no other container, Piri
+and Ingot included, can reach the account database.
 
 Secrets live in the node's OpenBao and are rendered into `/run/fil-one/secrets` on each deploy,
 like the apps project's (`scripts/host/deploy-apps.sh:40-104`):
 
 | Secret | Source | Read by |
 |---|---|---|
-| Database role passwords | operator, by hand | `compat-pgbouncer`; the server and the routers authenticate to PgBouncer with the same roles |
-| Client-facing certificate and key | operator, by hand | both router containers |
+| Account database line and role passwords | operator, by hand | `compat-pgbouncer`; the server authenticates to it with the same roles |
+| Ledger database line and password | operator, by hand | `compat-ledger-pgbouncer` and the server |
+| Ingot S3 access key: a service key of its own on the estate tenant, with the estate key's permissions, since the estate key is revoked when capture ends | operator, by hand | `compat-server` |
+| Site secret and bucket list | the import service's, since one appliance is one site | `compat-server` |
+| Registry pull credential, read-only | operator, by hand | Docker on the host, only for the length of the pull |
 | VPN pre-shared keys | operator, by hand, from the central account's Secrets Manager | strongSwan, through the boot unit |
-| Registry pull credential, read-only | operator, by hand | Docker on the host |
-| Self-signed pair for the server's unused TLS listeners | generated on the node at provisioning | `compat-server` |
-| Ingot S3 credential and the server's tenant identity, which Ingot needs before it accepts the tenant's writes | pending the server's design | `compat-server` |
+| Client-facing certificate and key | operator, by hand | both router containers |
 | Credential for the account key service | pending the server's design | `compat-server` |
 
 Database passwords minted in central have no path into a node's OpenBao yet, so they are copied by
 hand until that path exists. The certificate chains to a private CA, which ACME cannot issue, so it
 also arrives by hand. The server and router images are private, so the node holds a read-only pull
-credential. A node with the project on therefore takes at least four more manual secrets than the
-three in the README.
+credential. The daemons' unused TLS listeners use a self-signed pair the image generates at start.
+[Set up the compatibility server](../runbook/set-up-compat-server.md) lists every OpenBao field.
 
 ## Volumes and disks
 
-One bind mount from the data volume, `/mnt/fil-one/data/compat`, the literal path style
-`apps/compose.yml` uses, holds:
+One bind mount, `/mnt/data/fil-one/compat`, a dataset of its own on the node's mirrored pool,
+holds:
 
 - `shards/<name>/`, one per shard, serving as that shard's scratch root, repository and local path:
   head files, packs under construction, account directories and the commit hand-off queue. Shards
@@ -169,9 +185,11 @@ One bind mount from the data volume, `/mnt/fil-one/data/compat`, the literal pat
   Moving an account to another shard moves its directory.
 - `logs/`, the rotated server logs described under Observability.
 
-Every process sets the server's lease name to one fixed name for the node. The default is the host
-name, which under Docker is the container ID. It changes on every recreate and would refuse logins
-for a minute or two after each deploy.
+Every process sets the server's lease name to the import service's, `IMPORT_SERVICE_LEASE_HOLDER`,
+since one appliance is one site. The default is the host name, which under Docker is the container
+ID. It changes on every recreate and would refuse logins for a minute or two after each deploy, and
+a name apart from the import service's refuses a login for up to 90 seconds after the import
+service touches the account.
 
 The project runs only on a data volume mirrored across two drives. A node turns it on after its
 drive layout is confirmed. Ingot acknowledges a PUT once its catalog change is fsynced on the box
@@ -204,8 +222,10 @@ run of one shard measures them.
 | `compat-pgbouncer` | under one core | under 1 GB |
 | Ingot, Piri, Postgres, OpenBao | as today, plus the server's reads and commit PUTs | the remainder |
 
-`compat-server` gets `mem_limit: 240g` to start, set from the load run's per-session RSS with the
-per-session cache caps the server reads from its environment. When the limit is reached the kernel
+`compat-server` gets `mem_limit: 80g`, the share prod/us-east-2's memory budget reserves for the
+IST-1 server ([prod/us-east-2](2026-11-prod-us-east-2.md)). The load run's per-session RSS, with the
+per-session cache caps the server reads from its environment, sets the final figure; a limit above
+80g means lowering the node's ARC cap first. When the limit is reached the kernel
 kills a process in the container. RabbitMQ, memcached and redis share that container, and if the
 broker dies every shard stops after its retries run out. The run scripts therefore raise
 `oom_score_adj` on the daemons and commit workers, which needs no privilege, so the kernel picks a
@@ -228,16 +248,17 @@ writes the digest only, with no link back to the source pull request.
 `deploy-compat.sh` follows `deploy-apps.sh`: render secrets, pull, hash each service's definition
 with its mounted files, and recreate only the services that changed. Every recreate in this project
 drops client sessions, and a server recreate reconnects every client at once. Each login then
-crosses the WAN, so the storm is estimated to last minutes. The script therefore recreates only
-inside `COMPAT_DEPLOY_HOURS`, a UTC window in `node.env` set to the quietest hours of measured
-traffic. Outside the window it reports the change as deferred, records no revision, and the next
-pass in the window applies it. An operator can run it with `--now`.
+crosses the WAN, so the storm is estimated to last minutes. A deploy window, `COMPAT_DEPLOY_HOURS`,
+a UTC window in `node.env` set to the quietest hours of measured traffic, is to hold recreates to
+those hours once the node serves accounts. Until then the script recreates on the pass that sees
+the change.
 
 Before recreating `compat-server`, the script runs the drain command the image carries. The drain
 stops the daemons accepting work, waits until no commit worker is running, and then lets the
 container stop. A plain stop is unsafe: the commit process and its workers exit on SIGTERM, and a
 worker killed mid-PUT leaves a commit to recover. `stop_grace_period` starts at an estimated 15
-minutes so a large commit can finish, and the lab run sets the final value. s6-overlay kills every
+minutes so a large commit can finish (`stop_grace_period: 16m`, a minute over the image's own
+wait), and the lab run sets the final value. s6-overlay kills every
 process about six seconds after the stop signal by default, so the image raises
 `S6_SERVICES_GRACETIME` and `S6_KILL_GRACETIME` to match. Whether a commit killed mid-PUT is
 resubmitted is unverified, and a lab test kills one before the project is turned on anywhere.
@@ -255,9 +276,10 @@ No scheduled restarts are carried into the project. The router fixes listed belo
 connection leak that made nightly router restarts necessary. If the daemons need periodic
 restarts, s6 restarts one shard at a time inside the running container.
 
-The `compat` revision and the digests of the four containers go to the node's metrics, where the
-smoke check compares them with the pins. `publish_node_status` (`scripts/host/lib.sh:902`) is
-public and carries only public digests, so it leaves the `compat` project out of its project list.
+`publish_node_status` (`scripts/host/lib.sh`) is public and carries only public digests, so it
+leaves the `compat` project out of its project list. A successful deploy stamps
+`deploy_last_success_timestamp{project="compat"}` in the node's metrics. The digests of the running
+containers are to go there too, with an alert when they differ from the pins.
 
 ## Observability
 
@@ -286,10 +308,10 @@ Alerts on the node:
 
 ## Turning it off
 
-Setting `COMPAT_ENABLED=false` makes the next reconcile, inside or outside the deploy window, drain
-the server and run `docker compose down --remove-orphans` for the project. It removes the rendered
-compat secrets from `/run/fil-one/secrets` and leaves the OpenBao entries, the data directory and
-the tunnel in place. Platform and apps are untouched.
+Clearing `COMPAT_ENABLED` makes the next reconcile drain and stop the server, remove the project's
+containers and the `filone-compat` network, and forget its deploy. A failed drain restarts the
+server and the next pass tries again. It removes the rendered compat secrets from
+`/run/fil-one/secrets` and leaves the OpenBao entries, the data directory and the tunnels in place. Platform and apps are untouched.
 
 Clients are moved off the two addresses before the switch, or the node accepts that they fail to
 connect until they are. After the drain, `scratch/` and the shard directories hold no pending
@@ -299,17 +321,19 @@ released, and Caddy's bind setting can stay as it is.
 
 ## Work this leaves
 
-- The `compat` project for the first node, `deploy-compat.sh`, and reconcile's third project.
-- `provision-compat-vpn.sh`, with the /32, the routes, the `DOCKER-USER` and source-NAT rules, the
-  health check and the boot unit.
+- The tunnel from the node to the legacy account database, and `filone-compat` in the database
+  VPN's `VPN_DOCKER_NETWORKS`.
+- The two router containers, with their image pins and client-facing certificate.
 - Two public addresses and Caddy bound to the primary one, or the provider's translation.
 - The server image with s6-overlay, the `COMPAT_*` mapping, the shard-list start-up step, per-shard
   admin and TLS listener addresses, every process logging to stdout, raised s6 grace times,
   `oom_score_adj` in the run scripts and the drain command.
 - The router image, with the fixes the server's design lists: the per-connection leak, the deployed
   clients' TLS settings and an in-memory login-to-shard map.
-- A private registry for both images, a read-only pull credential, and a bump workflow that writes
-  digests only.
+- A bump workflow for the server and router images that writes digests only.
+- The deploy window, `COMPAT_DEPLOY_HOURS`, and an operator's `--now`.
+- The running containers' digests in the node's metrics, and an alert when they differ from the
+  pins.
 - The Alloy stage, the process exporter, the PgBouncer exporter, the NVMe wear export and the
   external probe.
 - A lab test that kills a commit worker mid-PUT and fails an Ingot PUT, and checks both commits

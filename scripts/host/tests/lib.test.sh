@@ -17,7 +17,8 @@
 # check and site secret file, the hash a changed render forgets, the container
 # removed when a setting is a placeholder again, and the key source its compose
 # definition gives it; and the check that holds staging's move to PostgreSQL 18
-# until the apps are reset.
+# until the apps are reset; and the public status document, which leaves the
+# compatibility server out.
 #
 # No real mount is made. Stub stat, mv, cp and install come first on PATH: stat
 # reports a directory named in $STUB_STATE/mounts as on a device of its own,
@@ -1170,6 +1171,13 @@ check "refuses a network with no room" eval '! import_service_address 192.0.2.0/
 check "refuses an IPv6 network" eval '! import_service_address 2001:db8::/64 2>/dev/null'
 check "refuses something that is no network" eval '! import_service_address filone 2>/dev/null'
 
+new_case "the compat network's fixed addresses"
+check "gives the server the last usable address and PgBouncer the one below" \
+  test "$(compat_addresses 10.9.0.0/24 | paste -sd ' ')" = '10.9.0.254 10.9.0.253'
+check "refuses a network too small for both and a gateway" eval '! compat_addresses 192.0.2.0/30 2>/dev/null'
+check "refuses an IPv6 network" eval '! compat_addresses 2001:db8::/64 2>/dev/null'
+check "refuses the placeholder" eval '! compat_addresses PLACEHOLDER 2>/dev/null'
+
 new_case "the ledger's password file line"
 check "matches any host, port, database and user" \
   test "$(import_pgpass_line 'plain')" = '*:*:*:*:plain'
@@ -1267,6 +1275,26 @@ check "refuses options it cannot turn into one SET" \
   refused_naming "$dsn options=-c" options
 check "refuses a backslash, which libpq reads as an escape" \
   refused_naming 'host=db\.example dbname=ledger user=import sslmode=verify-full' backslash
+
+# The fields compat-pgbouncer needs from the legacy account database's DSN.
+# Made-up hosts and names only.
+new_case "the account database DSN's fields for PgBouncer"
+accounts_fields() { accounts_dsn_fields "$1" 2>"$CASE/stderr"; }
+has_accounts_field() { grep -qxF -- "$2" <<<"$(accounts_fields "$1")"; }
+accounts_refused_naming() { ! accounts_fields "$1" >/dev/null && grep -qF -- "$2" "$CASE/stderr"; }
+check "reads the host" has_accounts_field 'host=db.example dbname=pandora' ACCOUNTS_HOST=db.example
+check "reads the database" has_accounts_field 'host=db.example dbname=pandora' ACCOUNTS_DBNAME=pandora
+check "takes 5432 for a port it does not name" \
+  has_accounts_field 'host=db.example dbname=pandora' ACCOUNTS_PORT=5432
+check "reads a port" has_accounts_field 'host=db.example port=5433 dbname=pandora' ACCOUNTS_PORT=5433
+check "accepts sslmode disable" \
+  has_accounts_field 'host=db.example dbname=pandora sslmode=disable' ACCOUNTS_HOST=db.example
+check "refuses another sslmode, since the tunnel carries no TLS" \
+  accounts_refused_naming 'host=db.example dbname=pandora sslmode=require' sslmode
+check "refuses a password keyword" \
+  accounts_refused_naming 'host=db.example dbname=pandora password=x' password
+check "refuses a URI" accounts_refused_naming 'postgresql://db.example/pandora' 'keyword form'
+check "refuses a DSN without a host" accounts_refused_naming 'dbname=pandora' host
 
 new_case "the ledger DSN's fields, exported for the PgBouncer template"
 check "exports each field" test "$(
@@ -1733,6 +1761,24 @@ current="deploy-platform.sh"
 check "asks before anything it starts or stops" \
   test "$(grep -nx 'require_reset_for_postgres_18' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)" \
   -lt "$(grep -nx 'create_volume_dirs platform' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)"
+
+echo "==> the public status document"
+
+new_case "a node that deployed apps and the compatibility server"
+"$REAL_MKDIR" -p "$CASE/revisions" "$CASE/state/deploys"
+echo aaaa >"$CASE/revisions/apps"
+echo cccc >"$CASE/revisions/compat"
+status=0
+(FILONE_REVISIONS_DIR="$CASE/revisions" FILONE_STATE_DIR="$CASE/state" \
+  FILONE_NODE=prod/us-east-2 STAGE=prod
+  piri_containers() { :; }
+  docker() { return 1; }
+  publish_node_status) 2>"$CASE/stderr" || status=$?
+check "succeeds" test "$status" -eq 0
+check "lists apps" \
+  test "$(jq -r '.projects.apps.revision' "$CASE/state/filone-node-status.json")" = aaaa
+check "leaves compat out" \
+  test "$(jq -r '.projects | has("compat")' "$CASE/state/filone-node-status.json")" = false
 
 echo
 if [ "$failures" -ne 0 ]; then

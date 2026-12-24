@@ -22,6 +22,8 @@
 # A node without machines/ is one machine, rendered as machine a.
 # A node's apps/import-replicas.yml, which deploy-import.sh adds when
 # IMPORT_SERVICE_REPLICAS is set, is rendered merged over its compose.yml too.
+# A node's compat project, the IST-1 compatibility server, is rendered when it
+# has one.
 #
 # Every node's platform must also be refused without FILONE_MACHINE, since
 # Alloy's config reads it with sys.env, which gives "" for an unset variable,
@@ -66,7 +68,9 @@ render_node() {
     envs+=(--env-file "${node}machines/$machine/machine.env")
   fi
 
-  for project in platform apps; do
+  local projects=(platform apps)
+  [ ! -f "${node}compat/compose.yml" ] || projects+=(compat)
+  for project in "${projects[@]}"; do
     args=(--project-directory "${node}$project" -f "${node}$project/compose.yml"
       "${envs[@]}" --env-file "${node}$project/versions.env")
     if [ "$project" = platform ] && [ -d "${node}machines" ] &&
@@ -81,6 +85,8 @@ render_node() {
         FILONE_MACHINE="$machine" render "$label platform without Postgres" \
           "${args[@]}" -f "${node}platform/without-postgres.yml" --profile alloy --profile caddy
       fi
+    elif [ "$project" = compat ]; then
+      FILONE_MACHINE="$machine" render "$label compat" "${args[@]}"
     else
       FILONE_MACHINE="$machine" render "$label apps" "${args[@]}"
       if [ -f "${node}apps/import-replicas.yml" ]; then
