@@ -180,6 +180,14 @@ Certificate activity for a FilOne hostname on staging:
 {service_name="appliance-staging-eu-central-3-caddy"} | json | logger =~ "tls.*|http.acme_client" |= "s3.eu-central-3.staging.filonecontent.com"
 ```
 
+A certificate Caddy failed to obtain or renew. Caddy logs each failed attempt at `error`, with the
+site in `identifier`, and retries with a backoff for up to 30 days, so one line is not yet a problem;
+[Caddy's certificates](#caddys-certificates) says what is:
+
+```logql
+{service_name=~"appliance-.*-caddy"} | json | level="error" | logger =~ "tls.(obtain|renew).*|tls.cache.maintenance" | line_format "{{.identifier}} {{.msg}} {{.error}}"
+```
+
 Warnings and errors from Caddy on every node:
 
 ```logql
@@ -205,8 +213,11 @@ built on them works on one node only.
 
 Metric names are the node exporter's `node_*` family, cAdvisor's `container_*` family on staging
 and prod,
-Caddy's `caddy_http_*` family, `deploy_last_success_timestamp`,
-`openbao_snapshot_last_success_timestamp`, `postgres_wal_position_bytes`,
+Caddy's `caddy_http_*` family, `caddy_site_tls_*` ([Caddy's certificates](#caddys-certificates)),
+`deploy_last_success_timestamp`, `filone_active_role` on a machine with the active role switched on
+([The active role](#the-active-role)),
+`openbao_snapshot_last_success_timestamp`, `openbao_seal_token_renew_*` ([The OpenBao seal
+token](#the-openbao-seal-token)), `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
 WAL archive](#the-postgres-wal-archive)), and `zfs_pool_*` on a node with a ZFS pool. Every series carries the four
 labels above plus `instance`, which is the node name (`<node>/piri-<n>` on Piri's own and container series,
@@ -411,6 +422,94 @@ sum by (host) (rate(caddy_http_request_duration_seconds_count{node="staging/eu-c
 /
 sum by (host) (rate(caddy_http_request_duration_seconds_count{node="staging/eu-central-3", host=~"piri-[0-9]+.eu-central-3.staging.fil-forge.com|s3.eu-central-3.staging.filonecontent.com"}[5m]))
 ```
+
+### Caddy's certificates
+
+Caddy gets and renews the certificate of each site itself, over ACME. If it cannot, it keeps
+serving the old certificate until that expires, so nothing else on this page shows the failure
+until clients start to get TLS errors. `scripts/host/report-caddy-certs.sh` writes three families to
+`caddy_certs.prom` in the textfile collector every fifteen minutes, from
+`filone-caddy-certs.timer`, which the [runbook](RUNBOOK.md) enables on each machine that runs Caddy:
+
+| Metric | Value |
+|---|---|
+| `caddy_site_tls_probe_success{host}` | 1 when Caddy answered a handshake for the host with a certificate that names it, else 0 |
+| `caddy_site_tls_not_before_timestamp_seconds{host}` | when the certificate Caddy served became valid, as Unix time |
+| `caddy_site_tls_not_after_timestamp_seconds{host}` | when it expires, as Unix time |
+
+The script reads the certificate Caddy serves, by connecting to Caddy's own listener on the
+machine's loopback with each site as the server name, so it sees what a client of that machine
+would, including on a machine whose public ports are closed to everything but its peer. It does not
+verify the chain. The hosts are the `https://<host> {` blocks of the checkout's Caddy configuration for the
+machine, `platform/config/caddy/Caddyfile`, or `host-caddy.caddy` where `node.conf` sets
+`FILONE_HOST_CADDY=true`. A machine with neither file gets no `caddy_certs.prom`. A failed handshake
+is `caddy_site_tls_probe_success 0` and no dates, and the run still succeeds. Alloy adds the
+`filone_machine` label.
+
+On staging's machine `a`, the file lists only the sites in `host-caddy.caddy`, so it leaves out Guppy's and
+Curio's, which the same host Caddy serves and which are not FilOne's to page about.
+
+Staging's machine `b` runs Caddy in the platform project, so it reads the node's `Caddyfile`, the
+same seven sites as machine `a`'s. Its Caddy gets certificates only through the HTTP-01 challenges
+`a` forwards to it. Until the first is issued, the report says `caddy_site_tls_probe_success 0` for
+each site, with no dates, and "Caddy does not serve a certificate for a site" fires after its 30
+minutes. The probe to `127.0.0.1:443` is not affected by the peer firewall, which drops only
+forwarded connections from addresses that are not peers.
+
+Caddy starts renewing a certificate when a third of its lifetime is left, which is about 30 days
+for a 90-day certificate. CertMagic, the library Caddy uses, sets that as
+`DefaultRenewalWindowRatio = 1.0 / 3.0` and checks every ten minutes (`DefaultRenewCheckInterval`),
+both in [`maintain.go`](https://github.com/caddyserver/certmagic/blob/master/maintain.go). Its
+`certNeedsRenewal` in
+[`certificates.go`](https://github.com/caddyserver/certmagic/blob/master/certificates.go) renews on
+the time the CA's ACME Renewal Information selects, if the CA offers any, and otherwise, or as a
+backstop, once the ratio is reached, so renewal never starts later than the ratio says. After a
+failure Caddy retries
+[with at most a day between attempts and for up to 30
+days](https://github.com/caddyserver/website/blob/master/src/docs/markdown/automatic-https.md).
+Those are the `master` branches, not the release the platform's `CADDY_IMAGE` pins, and the
+host Caddy on staging is another release again.
+
+A certificate with a quarter of its lifetime left, 22.5 days of 90, is a twelfth of its lifetime
+past the point where Caddy should have started renewing it, which is 7.5 days of 90, with a retry
+at least daily meanwhile. A healthy renewal happens within minutes of that point, so the margin
+keeps the alert quiet for those, and still leaves three weeks to act. It uses a fraction of the
+certificate's own lifetime and not a day count, so it stays right if the CA's certificates get
+shorter:
+
+```promql
+caddy_site_tls_not_after_timestamp_seconds - time()
+  < 0.25 * (caddy_site_tls_not_after_timestamp_seconds - caddy_site_tls_not_before_timestamp_seconds)
+```
+
+A site Caddy does not serve a certificate for, which is a first issuance that has not worked, a
+Caddy that is down, or a certificate that does not name the site:
+
+```promql
+caddy_site_tls_probe_success == 0
+```
+
+When the report stops, its last file stays in place and the series with it, so its age is the
+signal, as for the import service's certificates:
+
+```promql
+time() - node_textfile_mtime_seconds{file=~".*/caddy_certs[.]prom"} > 60 * 60
+```
+
+Each run logs to the journal of `filone-caddy-certs.service`, including each site it could not read.
+Prod ships that journal to Loki; staging does not, so there read it on the machine with `journalctl`:
+
+```logql
+{node="prod/us-east-2", unit="filone-caddy-certs.service"}
+```
+
+There is no alert on Caddy's own ACME error lines. Each failed attempt logs one, and Caddy's
+documentation has it retry within moments and then over days, so most of those lines come from
+renewals that fix themselves. A rule on them would page for those, where the expiry alert waits
+until a renewal has been failing for a week and still leaves three weeks to act. On
+staging the host Caddy's log is also every other site on that host, Guppy's and Curio's, whose
+failures are not FilOne's to page about. When the alert does fire, the query under
+[Caddy](#caddy) shows why.
 
 ### Piri
 
@@ -733,6 +832,7 @@ phases are the ones `scripts/host/reconcile.sh` sets as it goes:
 | `checkout` | the uncommitted-changes check, the fetch or the reset |
 | `units` | installing the systemd units, or reloading the staging host's Caddy |
 | `peer-link` | loading the OpenBao peer firewall table, or installing the peers' pins |
+| `active-role` | taking back the active role the machine held, when no other machine was promoted |
 | `plan` | working out which projects changed |
 | `token` | renewing the OpenBao tokens |
 | `platform` | the platform deploy |
@@ -764,6 +864,29 @@ cluster keeps serving meanwhile. The line goes with the guard, a week after the 
 ```logql
 {node="staging/eu-central-3", unit="filone-reconcile.service"} |= "Postgres moves to the PostgreSQL 18 cluster"
 ```
+
+### The active role
+
+`filone_active_role` is 1 on the machine that holds the node's active role and runs the apps, and 0
+on a machine that does not. Every reconcile pass writes it, but only on a machine whose
+`/etc/fil-one/node.conf` sets `FILONE_ACTIVE_ROLE=true`; other machines publish nothing
+([docs/decisions/2026-12-active-role.md](decisions/2026-12-active-role.md)). A node with the switch
+on should have exactly one machine at 1. None means nothing serves S3; two means both may run the
+apps:
+
+```promql
+sum by (node) (filone_active_role) != 1
+```
+
+Which machine holds it:
+
+```promql
+filone_active_role == 1
+```
+
+A machine at 0 has its apps stopped on purpose, so "Appliance container is not running" has to
+leave out the apps containers of a machine at 0. That rule change, and an alert on the query above,
+are in fil-forge/infra-central.
 
 ### The OpenBao snapshot stamp
 
@@ -869,6 +992,31 @@ gauges, is how that shows. Each run logs to the journal of `filone-openbao-firew
 
 ```logql
 {unit="filone-openbao-firewall-report.service"}
+```
+
+### The OpenBao seal token
+
+Each machine's OpenBao unseals through the transit key at central, with a seal token of its own.
+OpenBao renews the token itself while it runs, and `filone-seal-token-renew.timer` renews it daily
+from the host, for the days the container is stopped (`scripts/host/renew-seal-token.sh`). Central
+refusing that renewal does not stop the machine, but its next restart cannot
+unseal. Every run therefore reports its outcome to `seal_token_renew.prom` in the textfile
+collector, and Alloy adds the `filone_machine` label:
+
+| Metric | Value |
+|---|---|
+| `openbao_seal_token_renew_success` | 1 when the last run renewed the token, else 0: central refused it, could not be reached, or the machine has no seal token |
+| `openbao_seal_token_renew_last_success_timestamp_seconds` | when a run last renewed it, as Unix time. A run that fails keeps the previous value, and a machine that has never renewed reports none |
+
+infra-central alerts on a failed run and on a last success more than two days old, for a timer that
+has stopped, since the collector keeps re-exporting the last file. A machine whose timer was never
+enabled sends no file, and nothing alerts on that. The reason for a failure is in the journal of
+`filone-seal-token-renew.service`, and `systemctl start filone-seal-token-renew.service` runs the
+renewal again:
+
+```promql
+openbao_seal_token_renew_success == 0
+time() - openbao_seal_token_renew_last_success_timestamp_seconds > 2 * 86400
 ```
 
 ### The entry point

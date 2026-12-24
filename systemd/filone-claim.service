@@ -1,0 +1,17 @@
+[Unit]
+# Takes the active role when filone-active.target starts and gives it up when it
+# stops, at a clean shutdown too. The claim checks the disk and opens the apps
+# gate; the release closes the gate, then stops the apps.
+Description=FilOne claim of the active role
+PartOf=filone-active.target
+# Ordered after Docker without requiring it, so a restart of Docker does not
+# give up the role.
+After=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/fil-one/node.conf
+ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/active-role.sh claim
+ExecStop=/bin/bash ${FILONE_CHECKOUT}/scripts/host/active-role.sh release
+TimeoutStopSec=5min

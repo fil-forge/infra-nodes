@@ -84,6 +84,7 @@ machine_setting() {
   esac
 }
 take_deploy_lock() { echo "take deploy lock" >>"$STUB_STATE/calls"; }
+sync_openbao_permit() { echo "sync permit, machine a votes: $(cat "$STUB_STATE/votes-a")" >>"$STUB_STATE/calls"; }
 bao_is_active() { [ "$(cat "$STUB_STATE/active")" = self ]; }
 bao_leader_address() {
   case "$(cat "$STUB_STATE/active")" in
@@ -268,6 +269,7 @@ check "succeeds" succeeded
 check "promotes machine b, steps down, then demotes this machine" \
   changed "$PROMOTE;$STEP_DOWN;$DEMOTE_SELF;"
 check "leaves machine b the only voter" voters "false true"
+check "records this machine's permit once it no longer votes" called "sync permit, machine a votes: false"
 check "holds the deploy lock" called "take deploy lock"
 check "says machine b leads" said "machine b leads the node's OpenBao as its only voter"
 show_output_on_failure "$before"

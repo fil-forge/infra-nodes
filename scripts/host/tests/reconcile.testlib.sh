@@ -95,10 +95,10 @@ if [ "$1" = inspect ] && [[ " $* " == *"{{.State.Health.Status}}"* ]]; then
 fi
 [ "$1" != restart ] || [ ! -e "$STUB_STATE/docker-restart-fails" ] || exit 1
 # Every container that exists is running, OpenBao's included, so a pass renews
-# its tokens. The projects define no service and `docker ps` lists nothing, so
+# its tokens, unless a file openbao-stopped exists. The projects define no service and `docker ps` lists nothing, so
 # no service counts as stopped.
 if [ "$1" = inspect ] && [[ " $* " == *" -f {{.State.Running}} "* ]]; then
-  echo true
+  if [ "${*: -1}" = filone-openbao ] && [ -e "$STUB_STATE/openbao-stopped" ]; then echo false; else echo true; fi
   exit 0
 fi
 if [ "$1" = compose ] && [[ " $* " == *" config "*"--format json"* ]]; then
@@ -158,11 +158,21 @@ STUB
 [ "${*: -1}" = / ] && echo 1 || echo 2
 STUB
 
-  # Nothing is enabled, so no snapshot is ever requested.
+  # Nothing is enabled, so no snapshot is ever requested, and no target runs
+  # unless a file target-running exists. Enabling a unit succeeds, and the first
+  # start of filone-gates.service, which --now or a Docker restart brings on,
+  # deletes the gates as the unit does.
   cat >"$bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "systemctl $*" >>"$STUB_STATE/calls"
-exit 1
+case "$*" in
+  "is-active --quiet filone-active.target") [ -e "$STUB_STATE/target-running" ] ;;
+  "enable --quiet --now filone-gates.service")
+    [ -e "$STUB_STATE/gates-unit-ran" ] || rm -rf "$GATE_DIR"
+    touch "$STUB_STATE/gates-unit-ran" ;;
+  enable*) ;;
+  *) exit 1 ;;
+esac
 STUB
 
   # The real install, without the root ownership a test run cannot set.
@@ -225,6 +235,11 @@ write_deploy_stub() {
     printf '[ ! -e "$STUB_STATE/term-%s" ] || kill -TERM "$PPID"\n' "$name"
     # shellcheck disable=SC2016 # expanded by the stub, not here
     printf '[ ! -e "$STUB_STATE/fail-%s" ] || exit 1\n' "$name"
+    if [ "$name" = active-role.sh ]; then
+      # reclaim takes the role while a file takes-role exists.
+      # shellcheck disable=SC2016 # expanded by the stub, not here
+      echo '[ ! -e "$STUB_STATE/takes-role" ] || touch "$STUB_STATE/target-running"'
+    fi
     if [ "$name" = deploy-apps.sh ]; then
       # shellcheck disable=SC2016 # expanded by the stub, not here
       echo '[ -f "$STUB_STATE/bao/ingot/hilt_proof" ] ||
@@ -271,6 +286,7 @@ ENV
   write_deploy_stub import-firewall.sh
   write_deploy_stub openbao-firewall.sh
   write_deploy_stub openbao-peer-cert.sh
+  write_deploy_stub active-role.sh
   touch "$ORIGIN_WORK/systemd/.keep"
   git -C "$ORIGIN_WORK" init --quiet -b main
   git -C "$ORIGIN_WORK" add -A
@@ -315,7 +331,7 @@ run_reconcile() {
   rm -rf "$COPY"
   cp -R "$SRC" "$COPY"
   : >"$STUB_STATE/deploys"
-  PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" FILONE_RECONCILE_COPY="$COPY" \
+  PATH="$BIN:$PATH" STUB_STATE="$STUB_STATE" GATE_DIR="$ROOT/run/fil-one/gate" FILONE_RECONCILE_COPY="$COPY" \
     bash "$COPY/reconcile.sh" >"$CASE/output" 2>&1 || status=$?
 }
 

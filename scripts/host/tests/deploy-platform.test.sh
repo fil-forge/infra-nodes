@@ -71,6 +71,8 @@ filone_init() {
   FILONE_STATE_DIR="$STUB_STATE"
 }
 take_deploy_lock() { :; }
+openbao_may_run() { [ "${IDLE:-0}" -eq 0 ]; }
+ensure_openbao_gate() { echo "ensure openbao gate" >>"$STUB_STATE/calls"; }
 require_reset_for_postgres_18() {
   echo "postgres 18 check" >>"$STUB_STATE/calls"
   [ "$STUB_POSTGRES_18_REFUSED" -eq 0 ] ||
@@ -289,7 +291,17 @@ check "says why" said "has not become active within 90 seconds"
 BAO_NOT_ACTIVE=0
 PEER_LINK=0
 
+export IDLE=1
+deploy "an idle machine" openbao 0 0
+check "fails" test "$status" -ne 0
+check "says why" said "this machine is idle"
+check "starts nothing" not_called "up .*"
+check "stops no app" not_called "stop apps"
+IDLE=0
+
 deploy "off the peer link, OpenBao changed" openbao 0 0
+check "opens OpenBao's gate before it starts OpenBao" \
+  before "ensure openbao gate" "up -d --no-recreate openbao"
 check "does not wait for OpenBao to be active" not_called "wait for bao active"
 check "succeeds" test "$status" -eq 0
 
