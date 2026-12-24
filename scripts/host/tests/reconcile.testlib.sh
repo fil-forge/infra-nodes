@@ -150,6 +150,12 @@ esac
 STUB
 
   printf '#!/usr/bin/env bash\necho 0\n' >"$bin/id"
+
+  cat >"$bin/appliancectl" <<'STUB'
+#!/usr/bin/env bash
+echo "appliancectl $*" >>"$STUB_STATE/calls"
+[ ! -e "$STUB_STATE/fail-appliancectl" ]
+STUB
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/flock"
 
   # is_mounted compares a directory's device with the root's.

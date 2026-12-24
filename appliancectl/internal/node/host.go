@@ -162,6 +162,10 @@ func (h *Host) Printf(format string, args ...any) { fmt.Fprintf(h.Out, format+"\
 
 func (h *Host) path(absolute string) string { return h.Root + absolute }
 
+// Path is where an absolute path of the machine is: the path itself outside
+// tests.
+func (h *Host) Path(absolute string) string { return h.path(absolute) }
+
 // Pause waits some seconds.
 func (h *Host) Pause(n int) { h.Sleep(time.Duration(n) * time.Second) }
 

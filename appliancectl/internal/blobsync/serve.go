@@ -1,0 +1,100 @@
+package blobsync
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
+)
+
+// A Piri's two flatfs stores under the data directory: its blobs and its IPNI
+// adverts. Nothing else in a Piri's directory is served: its config and
+// keystore hold secrets, and its allow-new-proof-set marker would let the other
+// machine's Piri create a proof set.
+var storePattern = regexp.MustCompile(`^piri(-[0-9]+)?/(pdp/datastore|ipni)/$`)
+
+// Seconds of silence after which rsync gives up, on both machines.
+const timeout = "120"
+
+// The short options a pull's rsync sends, and the capabilities it lists after
+// "e.".
+var flagsPattern = regexp.MustCompile(`^-[WtrR]+e\.[A-Za-z]+$`)
+
+var errNotAPull = errors.New("this key only answers a blob-sync pull")
+
+// requestedStores are the stores a pull asked to read, from the command line
+// its rsync sent. The line has to be a pull's word for word up to the paths: an
+// option such as --files-from would have rsync read any file under the data
+// directory.
+func requestedStores(command string) ([]string, error) {
+	fields := strings.Fields(command)
+	if len(fields) < 7 || !slices.Equal(fields[:3], []string{"rsync", "--server", "--sender"}) ||
+		!flagsPattern.MatchString(fields[3]) || !slices.Equal(fields[4:6], []string{"--timeout=" + timeout, "."}) {
+		return nil, errNotAPull
+	}
+	stores := fields[6:]
+	for _, store := range stores {
+		if !storePattern.MatchString(store) {
+			return nil, fmt.Errorf("%s is not a blob store of a Piri; %w", store, errNotAPull)
+		}
+	}
+	return stores, nil
+}
+
+// Serve is what sshd runs for the other machine's key, whatever command that
+// machine sent: it hands rsync the stores it asked for, read-only. It answers
+// only on the machine that ran the apps last, so blobs never flow from a copy.
+//
+// Nothing but rsync may write to stdout, which carries its protocol.
+func Serve(h *node.Host) error {
+	if err := h.Init(); err != nil {
+		return err
+	}
+	command := os.Getenv("SSH_ORIGINAL_COMMAND")
+	stores, err := requestedStores(command)
+	if err != nil {
+		return err
+	}
+	_, reason, err := partner(h)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return errors.New("refusing to serve blobs: " + reason)
+	}
+	ran, err := ranAppsLast(h)
+	if err != nil {
+		return err
+	}
+	if !ran {
+		return errors.New("refusing to serve blobs: this machine did not run the apps last, so its blobs are a copy")
+	}
+	if exists(seedingMarker(h)) {
+		return fmt.Errorf("refusing to serve blobs: this machine never finished its first copy of them. %s says what to do", runbook)
+	}
+	data := h.DataDir()
+	if !h.IsMounted(data) {
+		return fmt.Errorf("refusing to serve blobs: the data directory %s is not mounted", data)
+	}
+	for _, store := range stores {
+		// flatfs writes SHARDING when it first opens a store. A directory without
+		// one is empty because its store is gone, and a mirror of it would empty
+		// the copy.
+		if info, err := os.Stat(filepath.Join(data, store, "SHARDING")); err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to serve blobs: %s holds no SHARDING file, so Piri has not opened it as a store", strings.TrimSuffix(store, "/"))
+		}
+	}
+	// rrsync allows only the options a read needs and keeps every path inside
+	// the directory.
+	r := h.Exec(node.Command{Name: "rrsync", Args: []string{"-ro", data},
+		Env: []string{"SSH_ORIGINAL_COMMAND=" + command}, Stdin: h.In, Stream: true})
+	if !r.OK() {
+		return fmt.Errorf("rrsync ended with status %d", r.Code)
+	}
+	return nil
+}

@@ -16,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/activerole"
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/blobsync"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/openbaorole"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/postgresrole"
@@ -36,6 +37,8 @@ const usage = `Usage:
   appliancectl postgres rejoin <letter of the machine to follow>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
+  appliancectl blob-sync keygen
+  appliancectl blob-sync install | serve
   appliancectl version
   appliancectl --help
 `
@@ -74,6 +77,10 @@ func parse(h *node.Host, args []string) func() error {
 	switch args[0] {
 	case "active-role":
 		if command, ok := activerole.Commands[args[1]]; ok && len(rest) == 0 {
+			return func() error { return command(h) }
+		}
+	case "blob-sync":
+		if command, ok := blobsync.Commands[args[1]]; ok && len(rest) == 0 {
 			return func() error { return command(h) }
 		}
 	case "openbao":
