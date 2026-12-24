@@ -82,6 +82,11 @@ services:
       # usually comes from RAM rather than the pool.
       - -c
       - shared_buffers=8GB
+      # Ingot's pool of 60 and a pool of 16 for each Piri (their DSNs) fit
+      # seven Piris with about 25 connections to spare. The default 100 fits
+      # one.
+      - -c
+      - max_connections=200
       - -c
       - archive_mode=${POSTGRES_ARCHIVE_MODE:?versions.env sets POSTGRES_ARCHIVE_MODE}
       - -c
@@ -127,7 +132,7 @@ services:
     shm_size: 2gb
     # Twice shared_buffers. The ARC holds the pool's pages outside this
     # limit, so it covers shared_buffers, /dev/shm and the backends: 8 + 2 GiB
-    # and 100 backends at the 4 MB work_mem default. Staging's 32g also holds
+    # and 200 backends at the 4 MB work_mem default. Staging's 32g also holds
     # page cache from its ext4 disk (#377). 16 GiB of the host's 499 GiB
     # counts against the ARC cap; docs/decisions/2026-11-prod-us-east-2.md has
     # the sum.
