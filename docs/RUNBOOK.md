@@ -505,6 +505,9 @@ The Postgres replication watcher, on staging's machine a, gets one more of the s
 `service = "filone-postgres-sync"`. It logs each switch between synchronous and asynchronous
 replication, and nothing on a run that changes nothing.
 
+The blob sync's unit gets one more, `loki.source.journal "filone_blob_sync"` for
+`filone-blob-sync.service`, with `service = "filone-blob-sync"`. It logs why a pass failed.
+
 The host Caddy's runtime log is `/root/storacha/logs/caddy/caddy.log`. Caddy writes and rolls
 that file itself, through a `log` block in the global options of `/root/storacha/caddy/Caddyfile`,
 the same way the host's access logs roll:
@@ -1282,8 +1285,9 @@ new image on one machine before the other, and
 the certificate the machines pin, and says what the pin alert means.
 [Switch staging's entry point between its machines](runbook/switch-staging-entry-point.md) routes
 staging's clients to machine b and back.
-[Sync the Piri blobs to the standby](runbook/sync-piri-blobs.md) sets up the keys the machines pull
-each other's Piri blobs with.
+[Sync the Piri blobs to the standby](runbook/sync-piri-blobs.md) keeps a copy of the Piri blobs on
+the machine that does not run the apps, and says what to do with it at a switchover and after a
+failover.
 
 [Seed a machine's Postgres as a standby](runbook/seed-postgres-standby.md) copies the active
 machine's Postgres cluster to the standby and starts it streaming.
