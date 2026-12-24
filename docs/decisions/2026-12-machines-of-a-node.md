@@ -163,9 +163,11 @@ machine's address on Servers.com's private network, which routes between the two
     it to asynchronous replication at once and keeps it there, so stopping the standby stalls no
     write. The hold ends by itself, so a forgotten one does not leave the node asynchronous for
     good ([sc-1546](https://app.shortcut.com/filone/story/1546)). Postgres applies a switch when
-    its checkpointer next looks, which a checkpoint in progress delays, so `hold` answers only once
-    no commit still waits. The watcher's own fallback does not check that: its report can say
-    asynchronous a little before the last waiting commit returns.
+    its checkpointer next looks, which a checkpoint in progress delays, and until then a new commit
+    still waits though none may be waiting now. So `hold` asks for a checkpoint after the switch
+    and answers once it ends: the checkpointer applies the setting before it starts one. The
+    watcher's own fallback does not wait for that: its report can say asynchronous a little before
+    commits stop waiting.
 
 A primary that has fallen back commits alone, and what it writes then is not on the standby. The
 metric and its alert report it, and so does the switch's line in the journal

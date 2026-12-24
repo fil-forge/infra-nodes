@@ -380,19 +380,26 @@ else
   rm -f "$PROM"
 fi
 
-# A hold answers only once it holds. The switch above has succeeded by now,
-# and Postgres applies it when its checkpointer next looks, which a checkpoint
-# in progress delays: commits wait for the standby until then.
+# A hold answers only once it holds. Postgres applies a changed setting when
+# its checkpointer next looks, which a checkpoint in progress delays, and until
+# then a new commit waits for the standby, though none may be waiting now. So
+# two things are checked. A new session sees the setting cleared: Postgres has
+# read it and told the checkpointer. Then a checkpoint asked for now ends only
+# once the checkpointer has been round its loop, where it applies the setting
+# before anything else. The lock is given up first: from here this only waits,
+# and the timer's runs should not queue behind a long checkpoint. Docker is
+# called without postgres_docker's limit, which is shorter than a checkpoint.
 if [ "$command" = hold ]; then
-  waiting=""
-  for _ in $(seq 15); do
-    waiting="$(psql_admin "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'SyncRep'")" ||
-      die "could not ask Postgres whether commits still wait for the standby: do not stop it yet"
-    [ "${waiting:-0}" -ne 0 ] || break
-    sleep 1
-  done
-  [ "${waiting:-0}" -eq 0 ] ||
-    die "the hold is stored, but $waiting commit(s) still wait for the standby: Postgres has not applied
-       the switch yet, which a checkpoint in progress can delay. Do not stop the standby; run this again."
+  exec 8>&-
+  seen="$(psql_admin "SHOW synchronous_standby_names")" ||
+    die "could not ask Postgres which setting it has read, so the switch is not confirmed: do not
+       stop the standby yet. The hold is stored; run this again."
+  [ -z "$seen" ] ||
+    die "Postgres has not read the cleared setting yet, it still says '$seen': do not stop the
+       standby. The hold is stored; run this again."
+  docker exec -e PGOPTIONS='-c statement_timeout=120s' "$container" \
+    timeout 130 psql -X -U admin -d admin -v ON_ERROR_STOP=1 -qAt -c CHECKPOINT >/dev/null ||
+    die "could not confirm that Postgres has applied the switch: the checkpoint that shows it did not
+       finish within two minutes. Do not stop the standby yet. The hold is stored; run this again."
   echo "Synchronous replication is on hold for $hold_minutes minutes: the primary commits alone, so its standby can be stopped. '$(basename "$0") release' ends the hold sooner."
 fi

@@ -89,18 +89,20 @@ case "$*" in
     # What Postgres sends with every connection after its C library changed.
     [ ! -e "$STUB_STATE/warns" ] || echo 'WARNING:  database "admin" has a collation version mismatch' >&2
     cat "$STUB_STATE/answer" ;;
-  # How many commits wait for the standby: the case's commits-waiting file, or
-  # none.
-  *"wait_event = 'SyncRep'"*)
+  # What a new session sees the setting as: the case's seen-setting file, or
+  # nothing, as once Postgres has read a cleared setting.
+  *"SHOW synchronous_standby_names"*)
     echo "docker ${*: -1}" >>"$STUB_STATE/calls"
-    cat "$STUB_STATE/commits-waiting" 2>/dev/null || echo 0 ;;
+    cat "$STUB_STATE/seen-setting" 2>/dev/null || true ;;
+  # The checkpoint a hold asks for, which checkpoint-fails keeps from finishing.
+  *CHECKPOINT)
+    echo "docker ${*: -1}" >>"$STUB_STATE/calls"
+    [ ! -e "$STUB_STATE/checkpoint-fails" ] ;;
   *)
     echo "docker ${*: -1}" >>"$STUB_STATE/calls"
     [ ! -e "$STUB_STATE/statement-fails" ] ;;
 esac
 STUB
-# shellcheck disable=SC2016 # expanded by the stub, not here
-printf '#!/usr/bin/env bash\necho "sleep $*" >>"$STUB_STATE/calls"\n' >"$BIN/sleep"
 # flock is logged. A case's lock-busy file makes it fail, as when another run
 # holds the lock for longer than this one waits.
 cat >"$BIN/flock" <<'STUB'
@@ -632,22 +634,51 @@ check "and never that the standby can be stopped" not said "its standby can be s
 show_output_on_failure "$before"
 
 before=$failures
-setup "a hold, while Postgres has not yet released the commits that wait"
+setup "a hold, which Postgres applies only when its checkpointer next looks"
 watch
 forget_calls
-echo 3 >"$STUB_STATE/commits-waiting"
 watch hold 20
-check "switches" cleared
-check "asks Postgres whether commits still wait" called "wait_event = 'SyncRep'"
-check "more than once, in case Postgres is about to release them" \
-  test "$(grep -c "wait_event = 'SyncRep'" "$STUB_STATE/calls")" -gt 1
+check "succeeds" succeeded
+check "asks for a checkpoint, which ends only after the checkpointer has applied the switch" \
+  called "^docker CHECKPOINT$"
+check "after the reload, never before" test "$(grep -n '^reload postgres$' "$STUB_STATE/calls" | tail -1 | cut -d: -f1)" \
+  -lt "$(grep -n '^docker CHECKPOINT$' "$STUB_STATE/calls" | cut -d: -f1)"
+check "and only then says the standby can be stopped" said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold whose checkpoint does not finish"
+watch
+touch "$STUB_STATE/checkpoint-fails"
+watch hold 20
 check "fails" failed
-check "says how many commits still wait" said "3 commit(s) still wait for the standby"
+check "says the switch is not confirmed" said "could not confirm that Postgres has applied the switch"
 check "and never that the standby can be stopped" not said "its standby can be stopped"
-rm "$STUB_STATE/commits-waiting"
+check "keeps the hold, so the watcher does not switch back meanwhile" test -n "$(held_until)"
+rm "$STUB_STATE/checkpoint-fails"
 watch hold 20
-check "a second run, once they are released, succeeds" succeeded
+check "a second run, once a checkpoint finishes, succeeds" succeeded
 check "and says the standby can be stopped" said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold, while a new session still sees the old setting"
+watch
+echo machine_b >"$STUB_STATE/seen-setting"
+watch hold 20
+check "fails" failed
+check "says Postgres has not read the cleared setting" said "has not read the cleared setting"
+check "asks for no checkpoint, which would prove nothing yet" not called "^docker CHECKPOINT$"
+check "and never says the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold on a primary that is asynchronous already, whose last switch may not be applied yet"
+standby "" streaming report-1
+watch
+forget_calls
+watch hold 5
+check "confirms with a checkpoint all the same" called "^docker CHECKPOINT$"
 show_output_on_failure "$before"
 
 before=$failures

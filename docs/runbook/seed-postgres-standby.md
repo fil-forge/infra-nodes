@@ -104,7 +104,10 @@ the primary, for longer than the work takes:
 scripts/host/postgres-sync.sh hold 30
 ```
 
-The primary commits alone at once and stays that way for 30 minutes, whatever the standby does.
+The command returns once Postgres has applied the switch, which it confirms with a checkpoint, so
+it can take as long as one does. From then the primary commits alone and stays that way for 30
+minutes, whatever the standby does. If it fails, do not stop the standby: the hold is stored, and
+running it again confirms it.
 `scripts/host/postgres-sync.sh release` ends the hold sooner. After either, the primary waits for
 the standby again once it has been healthy for 30 seconds. While the hold lasts, "Postgres primary
 commits without its standby" fires: the writes made then are on the primary alone.
