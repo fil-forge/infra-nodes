@@ -137,6 +137,7 @@ claim() {
   sync_openbao_permit
   require_claimable
   start_gated_openbao
+  fence_blob_sync
   record_claim
   open_gate "$FILONE_APPS_GATE"
   echo "opened the apps gate; reconcile starts the apps"
