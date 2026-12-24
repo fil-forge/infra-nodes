@@ -1,0 +1,232 @@
+package blobsync
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
+)
+
+const claimService = "filone-claim.service"
+
+var (
+	transferredPattern = regexp.MustCompile(`(?m)^Total transferred file size: ([0-9]+) bytes`)
+	piriDirPattern     = regexp.MustCompile(`^piri(-[0-9]+)?$`)
+)
+
+func promFile(h *node.Host) string {
+	return filepath.Join(h.ControlDir, "state", "metrics", "piri_blob_sync.prom")
+}
+
+// forget removes this machine's report: it is not the one that pulls.
+func forget(h *node.Host) error {
+	if err := os.Remove(promFile(h)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// runsApps reports whether this machine runs the apps or is about to: it holds
+// the role, its apps gate is open, or its claim is starting or stopping them.
+func runsApps(h *node.Host) (bool, error) {
+	active, err := h.IsActive()
+	if err != nil || active || node.IsOpen(h.AppsGate()) {
+		return true, err
+	}
+	// The target is inactive while the claim takes the role, and already
+	// inactive again while the claim's release is still stopping the apps.
+	state := h.Exec(node.Command{Name: "systemctl", Args: []string{"is-active", claimService}}).Stdout
+	return strings.TrimSpace(state) != "inactive" && strings.TrimSpace(state) != "failed", nil
+}
+
+// Pull is one pass: it makes this machine's copy of every Piri's blob stores
+// what the other machine's are, and reports how fresh the copy is. The timer
+// runs it on both machines, and it acts only on the one that does not run the
+// apps. It starts no container and opens no gate.
+func Pull(h *node.Host) error {
+	if err := h.Init(); err != nil {
+		return err
+	}
+	peer, reason, err := partner(h)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return forget(h)
+	}
+	// Held to the end of the pass.
+	lock, err := takeLock(h)
+	if err != nil {
+		return err
+	}
+	if lock == nil {
+		return fmt.Errorf("another pass, or a claim of the active role, holds %s", h.Path(lockFile))
+	}
+	defer lock.Close()
+	runs, err := runsApps(h)
+	if err != nil {
+		return err
+	}
+	if runs {
+		return forget(h)
+	}
+
+	p := pass{h: h, lock: lock, start: h.Now(), exit: -1}
+	err = p.run(peer)
+	if p.idle {
+		return forget(h)
+	}
+	if reportErr := p.report(); err == nil {
+		err = reportErr
+	}
+	return err
+}
+
+type pass struct {
+	h        *node.Host
+	lock     *os.File
+	start    time.Time
+	exit     int // rsync's, or -1 when the pass ended before rsync ran
+	received int64
+	// idle is a pass with nothing to pull: this machine's blobs are the node's.
+	idle bool
+}
+
+// peerState asks the other machine what it is, through its serve command.
+func peerState(h *node.Host, peer node.Peer, ssh []string) (string, error) {
+	r := h.Exec(node.Command{Name: "ssh", Args: append(slices.Clone(ssh), "root@"+peer.Address, "state")})
+	state := strings.TrimSpace(r.Stdout)
+	if !r.OK() || !slices.Contains([]string{stateActive, stateRanLast, stateCopy}, state) {
+		return "", fmt.Errorf("could not ask machine %s whether it holds the active role: %s",
+			peer.Letter, strings.TrimSpace(r.Stdout+r.Stderr))
+	}
+	return state, nil
+}
+
+func (p *pass) run(peer node.Peer) error {
+	h := p.h
+	r := h.Exec(node.Command{Name: "docker", Args: []string{"ps", "--format", "{{.Names}}"}})
+	if !r.OK() {
+		return fmt.Errorf("could not list the running containers: %s", strings.TrimSpace(r.Stderr))
+	}
+	for _, name := range strings.Fields(r.Stdout) {
+		if piriDirPattern.MatchString(strings.TrimPrefix(name, "filone-")) {
+			return fmt.Errorf("%s is running on a machine without the active role; a pass would delete blobs under it", name)
+		}
+	}
+	data := h.DataDir()
+	if !h.IsMounted(data) {
+		return fmt.Errorf("the data directory %s is not mounted; a pass would fill the root disk", data)
+	}
+	key, known := h.Path(keyFile), h.Path(knownHostsFile)
+	if !exists(key) {
+		return fmt.Errorf("this machine has no key to pull with; 'appliancectl blob-sync keygen' makes one")
+	}
+	if !exists(known) {
+		return fmt.Errorf("this machine does not know machine %[1]s's SSH host key; reconcile installs it once machine %[1]s has committed it", peer.Letter)
+	}
+	ssh := []string{"-F", "/dev/null", "-i", key,
+		"-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known, "-o", "GlobalKnownHostsFile=/dev/null",
+		"-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"}
+
+	// A machine that gave up the role holds the node's blobs until the other
+	// machine takes it. It becomes a copy only then, and by this pass.
+	ran, err := ranAppsLast(h)
+	if err != nil {
+		return err
+	}
+	if ran {
+		switch state, err := peerState(h, peer, ssh); {
+		case err != nil:
+			return err
+		case state == stateCopy:
+			p.idle = true
+			return nil
+		case state == stateRanLast:
+			return fmt.Errorf(`both machines say they ran the apps last, so neither pulls: one of them holds blobs that are nowhere else.
+       %s says how to settle it`, runbook)
+		}
+	}
+
+	dirs, err := h.PiriDataDirs()
+	if err != nil {
+		return err
+	}
+	// The other machine keeps its data elsewhere, so the stores are named from
+	// the data directory, which is where its serve command starts.
+	var sources []string
+	from := "root@" + peer.Address
+	for _, dir := range dirs {
+		name, inside := strings.CutPrefix(dir, data+"/")
+		if !inside || !piriDirPattern.MatchString(name) {
+			return fmt.Errorf("a Piri keeps its data in %s, outside this machine's data directory %s or not named for a Piri", dir, data)
+		}
+		sources = append(sources, from+":"+name+"/pdp/datastore/", ":"+name+"/ipni/")
+		from = ""
+	}
+
+	if !exists(pulledStamp(h)) {
+		if err := node.WriteDurably(seedingMarker(h), "", 0o644, nil); err != nil {
+			return err
+		}
+	}
+
+	// -R keeps each store at its path under the data directory. --whole-file:
+	// a blob never changes, so there is no delta to look for. --delete-before,
+	// so that the space a deleted blob held is there for the new ones. .temp is
+	// where flatfs writes a blob before it renames it into place.
+	args := []string{"-rtR", "--whole-file", "--delete-before", "--exclude=.temp/", "--timeout=" + timeout,
+		"--stats", "--no-human-readable", "-e", "ssh " + strings.Join(ssh, " ")}
+	args = append(append(args, sources...), data+"/")
+	// rsync holds the lock too, so that it lasts as long as rsync does, whatever
+	// becomes of this process.
+	r = h.Exec(node.Command{Name: "rsync", Args: args, Env: []string{"LC_ALL=C"}, ExtraFiles: []*os.File{p.lock}})
+	p.exit = r.Code
+	if match := transferredPattern.FindStringSubmatch(r.Stdout); match != nil {
+		p.received, _ = strconv.ParseInt(match[1], 10, 64)
+	}
+	// 24: files that were listed had gone when rsync came to send them, as when
+	// Piri deletes blobs during a pass.
+	if r.Code != 0 && r.Code != 24 {
+		fmt.Fprint(h.Err, r.Stderr)
+		return fmt.Errorf("rsync ended with status %d, so the copy is not known to be complete", r.Code)
+	}
+	// The copy holds every blob the other machine had when the pass started.
+	stamp := p.start.UTC().Format(time.RFC3339) + "\n"
+	if err := node.WriteDurably(pulledStamp(h), stamp, 0o644, nil); err != nil {
+		return err
+	}
+	if err := os.Remove(seedingMarker(h)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// report writes the pass for Alloy's textfile collector. Alloy adds the node and
+// machine labels.
+func (p *pass) report() error {
+	end := p.h.Now()
+	var b strings.Builder
+	gauge := func(name, help string, value int64) {
+		fmt.Fprintf(&b, "# HELP %[1]s %[2]s\n# TYPE %[1]s gauge\n%[1]s %[3]d\n", name, help, value)
+	}
+	// A copy that is seeding again is complete up to nothing.
+	if content, err := os.ReadFile(pulledStamp(p.h)); err == nil && !exists(seedingMarker(p.h)) {
+		if until, err := time.Parse(time.RFC3339, strings.TrimSpace(string(content))); err == nil {
+			gauge("piri_blob_sync_complete_until_timestamp_seconds",
+				"Unix time this machine's copy of the Piri blobs is complete up to: the start of its last pass that succeeded.", until.Unix())
+		}
+	}
+	gauge("piri_blob_sync_last_pass_timestamp_seconds", "Unix time the last pass ended.", end.Unix())
+	gauge("piri_blob_sync_last_pass_exit_code", "rsync's exit status in the last pass, or -1 when the pass ended before rsync ran.", int64(p.exit))
+	gauge("piri_blob_sync_pass_duration_seconds", "How long the last pass took.", int64(end.Sub(p.start).Seconds()))
+	gauge("piri_blob_sync_pass_received_bytes", "Bytes of the files the last pass copied.", p.received)
+	return node.WriteDurably(promFile(p.h), b.String(), 0o644, nil)
+}

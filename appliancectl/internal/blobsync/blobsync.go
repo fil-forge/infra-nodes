@@ -17,6 +17,7 @@ var Commands = map[string]func(*node.Host) error{
 	"keygen":  Keygen,
 	"install": Install,
 	"serve":   Serve,
+	"pull":    Pull,
 }
 
 const runbook = "docs/runbook/sync-piri-blobs.md"

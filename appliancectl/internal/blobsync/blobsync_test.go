@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,7 +35,21 @@ type machine struct {
 	unmounted    bool   // the data directory is on the root disk
 	sshd         string // what sshd -T prints
 	original     string // SSH_ORIGINAL_COMMAND
+
+	claim        string // filone-claim.service's state
+	compose      string // the apps project, as docker compose config prints it
+	containers   string // the running containers' names, a line each
+	rsyncExit    int
+	timerEnabled bool
+	// What the other machine answers when asked what it is; "" is no answer.
+	peerState string
+	// What rsync found when it ran: whether the seeding marker was there.
+	seedingAtRsync bool
 }
+
+// noon is when a test's first clock reading is. Each reading is seven seconds
+// after the one before.
+var noon = time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 
 const (
 	peerKey = "ssh-ed25519 AAAAPEERKEY"
@@ -44,8 +59,15 @@ const (
 var addresses = map[string]string{"a": "192.0.2.10", "b": "192.0.2.20"}
 
 func newMachine(t *testing.T, own string) *machine {
-	m := &machine{t: t, own: own, root: t.TempDir(), roleEnforced: true,
+	m := &machine{t: t, own: own, root: t.TempDir(), roleEnforced: true, claim: "inactive",
 		sshd: "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\n"}
+	// piri-0's source is as compose prints one that starts with a variable: with
+	// the project directory in front. piri-1's is a plain path.
+	m.compose = fmt.Sprintf(`{"services": {
+		"ingot": {"volumes": [{"type": "bind", "source": "/var/lib/fil-one/ingot", "target": "/data"}]},
+		"piri-1": {"volumes": [{"type": "bind", "source": "%s/piri-1", "target": "/data/piri"}]},
+		"piri-0": {"volumes": [{"type": "bind", "source": "%s/${FILONE_DATA_DIR}/piri-0", "target": "/data/piri"}]}}}`,
+		m.path("data"), m.path("checkout/nodes/staging/test/apps"))
 	m.write("checkout/nodes/staging/test/node.env", "FILONE_NODE=staging/test\n")
 	for letter, address := range addresses {
 		m.write(m.machineFile(letter, "machine.env"), fmt.Sprintf(
@@ -68,7 +90,11 @@ func newMachine(t *testing.T, own string) *machine {
 	h.Euid = func() int { return 0 }
 	h.Chown = func(string, int, int) error { return nil }
 	h.Sleep = func(time.Duration) {}
-	h.Now = func() time.Time { return time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC) }
+	readings := 0
+	h.Now = func() time.Time {
+		readings++
+		return noon.Add(time.Duration(readings-1) * 7 * time.Second)
+	}
 	h.Device = func(path string) (uint64, error) {
 		if path == "/" || m.unmounted && path == m.path("data") {
 			return 1, nil
@@ -115,7 +141,7 @@ func (m *machine) read(name string) string {
 func (m *machine) at(name string, minutesAgo int) {
 	m.t.Helper()
 	m.write("control/"+name, "")
-	when := m.host.Now().Add(-time.Duration(minutesAgo) * time.Minute)
+	when := noon.Add(-time.Duration(minutesAgo) * time.Minute)
 	if err := os.Chtimes(m.path("control/"+name), when, when); err != nil {
 		m.t.Fatal(err)
 	}
@@ -128,6 +154,38 @@ func fails(code int, message string) node.Result { return node.Result{Code: code
 func (m *machine) answer(command node.Command) node.Result {
 	line := strings.Join(append([]string{filepath.Base(command.Name)}, command.Args...), " ")
 	switch {
+	case line == "systemctl is-active filone-claim.service":
+		return node.Result{Stdout: m.claim + "\n", Code: 3}
+	case strings.HasPrefix(line, "systemctl enable "):
+		m.calls = append(m.calls, line)
+		return ok("")
+	case strings.HasPrefix(line, "docker compose ") && strings.HasSuffix(line, " config --no-interpolate --format json"):
+		return ok(m.compose)
+	case line == "docker ps --format {{.Names}}":
+		return ok(m.containers)
+	case strings.HasPrefix(line, "ssh "):
+		want := "ssh -F /dev/null -i " + m.path("etc/fil-one/blob-sync-key") + sshOptions(m) + " root@192.0.2.10 state"
+		if line != want {
+			m.t.Errorf("asked the peer with\n%s\nnot\n%s", line, want)
+		}
+		if m.peerState == "" {
+			return fails(255, "ssh: connect to host 192.0.2.10 port 22: Connection timed out")
+		}
+		return ok(m.peerState + "\n")
+	case strings.HasPrefix(line, "rsync "):
+		m.calls = append(m.calls, line)
+		// The lock, so that it lasts as long as rsync does.
+		if len(command.ExtraFiles) != 1 || command.ExtraFiles[0].Name() != m.path("run/fil-one/blob-sync.lock") {
+			m.t.Errorf("rsync ran without the pass's lock")
+		}
+		// The statistics are read in English.
+		if !slices.Contains(command.Env, "LC_ALL=C") {
+			m.t.Errorf("rsync ran without LC_ALL=C: %q", command.Env)
+		}
+		_, err := os.Stat(m.path("control/blob-sync-seeding"))
+		m.seedingAtRsync = err == nil
+		return node.Result{Code: m.rsyncExit, Stderr: "rsync's own words\n",
+			Stdout: "Number of files: 10\nTotal transferred file size: 1234 bytes\n"}
 	case line == "sshd -T":
 		return ok(m.sshd)
 	case strings.HasPrefix(line, "rrsync "):
@@ -152,6 +210,18 @@ func (s systemd) IsActive(unit string) bool {
 		s.t.Errorf("asked whether %s is active", unit)
 	}
 	return s.active
+}
+
+func (s systemd) IsEnabled(unit string) bool {
+	if unit != timer {
+		s.t.Errorf("asked whether %s is enabled", unit)
+	}
+	return s.timerEnabled
+}
+
+func (s systemd) DisableNow(unit string) error {
+	s.calls = append(s.calls, "systemctl disable --now "+unit)
+	return nil
 }
 
 func (m *machine) run(command func(*node.Host) error) error {
@@ -438,6 +508,8 @@ func TestInstallSaysWhenThisMachineHasNoKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.says("'appliancectl blob-sync keygen' makes this machine's key")
+	// Every pass would fail.
+	m.made()
 }
 
 // --- serve -------------------------------------------------------------------
@@ -525,6 +597,323 @@ func TestServeRefuses(t *testing.T) {
 			m.made()
 			if m.out.Len() != 0 {
 				t.Errorf("wrote to stdout: %q", m.out.String())
+			}
+		})
+	}
+}
+
+// --- pull --------------------------------------------------------------------
+
+const (
+	prom    = "control/state/metrics/piri_blob_sync.prom"
+	pulled  = "control/blob-sync-pulled"
+	seeding = "control/blob-sync-seeding"
+)
+
+// trusted is a machine that has its key and its peer's host key.
+func trusted(t *testing.T, own string) *machine {
+	m := newMachine(t, own)
+	m.write("etc/fil-one/blob-sync-key", "PRIVATE\n")
+	m.write(knownHosts, "192.0.2.10 ssh-ed25519 AAAAAHOST\n")
+	return m
+}
+
+// rsync is the pass machine b runs against machine a, with these options
+// between --whole-file and --exclude.
+func (m *machine) rsync(mode string) string {
+	return "rsync -rtR --whole-file " + mode + "--exclude=.temp/ --timeout=120 --stats --no-human-readable" +
+		" -e ssh -F /dev/null -i " + m.path("etc/fil-one/blob-sync-key") + sshOptions(m) +
+		" root@192.0.2.10:piri-0/pdp/datastore/ :piri-0/ipni/ :piri-1/pdp/datastore/ :piri-1/ipni/ " +
+		m.path("data") + "/"
+}
+
+func sshOptions(m *machine) string {
+	return " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" +
+		" -o UserKnownHostsFile=" + m.path(knownHosts) + " -o GlobalKnownHostsFile=/dev/null" +
+		" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
+}
+
+// samples are the series of the metrics file, without the comments.
+func (m *machine) samples() string {
+	var lines []string
+	for _, line := range strings.Split(m.read(prom), "\n") {
+		if line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *machine) hasFile(name string, want bool) {
+	m.t.Helper()
+	if _, err := os.Stat(m.path(name)); (err == nil) != want {
+		m.t.Errorf("%s exists: %t, and should be %t", name, err == nil, want)
+	}
+}
+
+func TestPullMirrorsEveryPirisStoresAndReportsTheCopyAsCompleteUpToItsStart(t *testing.T) {
+	m := trusted(t, "b")
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	m.made(m.rsync("--delete-before "))
+	want := fmt.Sprintf(`piri_blob_sync_complete_until_timestamp_seconds %d
+piri_blob_sync_last_pass_timestamp_seconds %d
+piri_blob_sync_last_pass_exit_code 0
+piri_blob_sync_pass_duration_seconds 7
+piri_blob_sync_pass_received_bytes 1234`, noon.Unix(), noon.Unix()+7)
+	if got := m.samples(); got != want {
+		t.Errorf("reported\n%s\nnot\n%s", got, want)
+	}
+	if info, err := os.Stat(m.path(prom)); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("the metrics file's mode is %v (%v), not 0644", info.Mode().Perm(), err)
+	}
+}
+
+func TestPullCountsVanishedSourceFilesAsSuccess(t *testing.T) {
+	m := trusted(t, "b")
+	// 24: files rsync listed were gone when it came to send them, as when Piri
+	// deletes blobs during a pass.
+	m.rsyncExit = 24
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	m.hasFile(pulled, true)
+}
+
+func TestPullMarksACopyAsSeedingUntilItsFirstPassSucceeds(t *testing.T) {
+	m := trusted(t, "b")
+	// 23: some files could not be transferred.
+	m.rsyncExit = 23
+	m.refuses(m.run(Pull), "rsync ended with status 23")
+	if !m.seedingAtRsync {
+		t.Error("rsync ran before the copy was marked as seeding")
+	}
+	m.hasFile(seeding, true)
+	m.hasFile(pulled, false)
+
+	m.rsyncExit = 0
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	m.hasFile(seeding, false)
+	m.hasFile(pulled, true)
+}
+
+func TestPullThatFailsKeepsWhatTheCopyWasCompleteUpTo(t *testing.T) {
+	for name, exit := range map[string]int{
+		"rsync could not transfer some files": 23,
+		"ssh could not connect":               255,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := trusted(t, "b")
+			m.write(pulled, "2026-12-24T11:00:00Z\n")
+			m.rsyncExit = exit
+			m.refuses(m.run(Pull), fmt.Sprintf("rsync ended with status %d", exit))
+			m.says("rsync's own words")
+			if got := m.read(pulled); got != "2026-12-24T11:00:00Z\n" {
+				t.Errorf("the stamp changed to %q", got)
+			}
+			m.hasFile(seeding, false)
+			want := fmt.Sprintf(`piri_blob_sync_complete_until_timestamp_seconds %d
+piri_blob_sync_last_pass_timestamp_seconds %d
+piri_blob_sync_last_pass_exit_code %d
+piri_blob_sync_pass_duration_seconds 7
+piri_blob_sync_pass_received_bytes 1234`, noon.Unix()-3600, noon.Unix()+7, exit)
+			if got := m.samples(); got != want {
+				t.Errorf("reported\n%s\nnot\n%s", got, want)
+			}
+		})
+	}
+}
+
+// gaveUpTheRole is a machine that ran the apps last: it claimed the role, no
+// longer holds it, and has not pulled since.
+func gaveUpTheRole(t *testing.T) *machine {
+	m := trusted(t, "b")
+	m.at("active-role-claimed", 5)
+	return m
+}
+
+func TestPullMirrorsOnAMachineThatGaveUpTheRoleOnceItsPeerHoldsIt(t *testing.T) {
+	m := gaveUpTheRole(t)
+	m.peerState = "active"
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	m.made(m.rsync("--delete-before "))
+}
+
+func TestPullLeavesTheBlobsOfAMachineThatGaveUpTheRoleAloneWhileItsPeerIsACopy(t *testing.T) {
+	m := gaveUpTheRole(t)
+	m.peerState = "copy"
+	m.write(prom, "piri_blob_sync_last_pass_exit_code 0\n")
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	m.made()
+	m.hasFile(prom, false)
+	// It still serves: its peer's last pass before taking the role needs it to.
+	m.hasFile(seeding, false)
+}
+
+func TestPullRefusesOnAMachineThatGaveUpTheRole(t *testing.T) {
+	for name, test := range map[string]struct{ state, message string }{
+		// Neither may delete: one of them holds blobs that are nowhere else.
+		"while its peer says it ran the apps last too":    {"ran-last", "both machines say they ran the apps last"},
+		"while its peer gives no answer":                  {"", "could not ask machine a"},
+		"while its peer gives an answer it does not know": {"primary", "could not ask machine a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := gaveUpTheRole(t)
+			m.peerState = test.state
+			m.refuses(m.run(Pull), test.message)
+			m.made()
+			m.hasFile(seeding, false)
+		})
+	}
+}
+
+func TestPullLeavesOutWhatACopyThatIsSeedingWasCompleteUpTo(t *testing.T) {
+	m := trusted(t, "b")
+	// As after a reseed: the stores were emptied, and the stamp is from before.
+	m.write(pulled, "2026-12-24T11:00:00Z\n")
+	m.write(seeding, "")
+	m.rsyncExit = 23
+	m.refuses(m.run(Pull), "rsync ended with status 23")
+	if got := m.samples(); strings.Contains(got, "complete_until") {
+		t.Errorf("reported\n%s", got)
+	}
+}
+
+func TestPullLeavesAMachineThatRunsTheAppsAlone(t *testing.T) {
+	for name, change := range map[string]func(*machine){
+		"the machine that holds the role":            func(m *machine) { m.active = true },
+		"a machine whose claim is starting":          func(m *machine) { m.claim = "activating" },
+		"a machine whose claim is stopping the apps": func(m *machine) { m.claim = "deactivating" },
+		"a machine whose apps gate is open":          func(m *machine) { m.write("run/fil-one/gate/apps", "") },
+		"a machine without the role switch":          func(m *machine) { m.roleEnforced = false },
+		"a node whose Piris keep blobs in object storage": func(m *machine) {
+			m.write("checkout/nodes/staging/test/node.env", "FILONE_NODE=staging/test\nPIRI_S3_ENDPOINT=\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := trusted(t, "b")
+			m.write(prom, "piri_blob_sync_last_pass_exit_code 0\n")
+			change(m)
+			if err := m.run(Pull); err != nil {
+				t.Fatal(err)
+			}
+			m.made()
+			m.hasFile(prom, false)
+			m.hasFile(seeding, false)
+		})
+	}
+}
+
+func TestPullRefusesWhileAnotherPassOrAClaimHoldsTheLock(t *testing.T) {
+	m := trusted(t, "b")
+	m.write("run/fil-one/blob-sync.lock", "")
+	other, err := os.Open(m.path("run/fil-one/blob-sync.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	m.refuses(m.run(Pull), "another pass, or a claim of the active role, holds")
+	m.made()
+	m.hasFile(seeding, false)
+}
+
+func TestPullRefuses(t *testing.T) {
+	for name, test := range map[string]struct {
+		change  func(*machine)
+		message string
+	}{
+		// The pass would delete under it.
+		"a machine where a Piri runs without the role": {func(m *machine) { m.containers = "filone-openbao\nfilone-piri-1\n" },
+			"filone-piri-1 is running"},
+		"an unmounted data directory": {func(m *machine) { m.unmounted = true }, "is not mounted"},
+		"a machine without its key": {func(m *machine) { os.Remove(m.path("etc/fil-one/blob-sync-key")) },
+			"appliancectl blob-sync keygen"},
+		"a machine that does not know its peer's host key": {func(m *machine) { os.Remove(m.path(knownHosts)) },
+			"has committed"},
+		// Machine a's path, on machine b.
+		"a Piri whose data is outside this machine's data directory": {func(m *machine) {
+			m.compose = `{"services": {"piri-0": {"volumes": [{"type": "bind", "source": "/mnt/data/fil-one/data/piri-0", "target": "/data/piri"}]}}}`
+		}, "/mnt/data/fil-one/data/piri-0, outside"},
+		"a Piri whose data path names another variable": {func(m *machine) {
+			m.compose = `{"services": {"piri-0": {"volumes": [{"type": "bind", "source": "${PIRI_ROOT}/piri-0", "target": "/data/piri"}]}}}`
+		}, "PIRI_ROOT"},
+		"a node that defines no Piri": {func(m *machine) { m.compose = `{"services": {}}` }, "defines no Piri"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := trusted(t, "b")
+			test.change(m)
+			m.refuses(m.run(Pull), test.message)
+			m.made()
+			m.hasFile(seeding, false)
+			if got := m.samples(); !strings.Contains(got, "piri_blob_sync_last_pass_exit_code -1") {
+				t.Errorf("reported\n%s\nwithout an exit code of -1", got)
+			}
+		})
+	}
+}
+
+// --- the timer -----------------------------------------------------------------
+
+func TestInstallEnablesTheTimerOnBothMachinesOfANodeThatSyncs(t *testing.T) {
+	m := trusted(t, "b")
+	if err := m.run(Install); err != nil {
+		t.Fatal(err)
+	}
+	m.made("systemctl enable --quiet --now filone-blob-sync.timer")
+
+	m.calls, m.timerEnabled = nil, true
+	if err := m.run(Install); err != nil {
+		t.Fatal(err)
+	}
+	m.made()
+}
+
+func TestInstallDisablesTheTimerAndRemovesTheReportWhereBlobsAreNotSynced(t *testing.T) {
+	m := newMachine(t, "b")
+	m.roleEnforced, m.timerEnabled = false, true
+	m.write(prom, "piri_blob_sync_last_pass_exit_code 0\n")
+	if err := m.run(Install); err != nil {
+		t.Fatal(err)
+	}
+	m.made("systemctl disable --now filone-blob-sync.timer")
+	m.hasFile(prom, false)
+}
+
+// --- what a machine is ---------------------------------------------------------
+
+func TestServeTellsItsPeerWhatThisMachineIs(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*machine)
+		state  string
+	}{
+		"the machine that holds the role":                      {func(m *machine) { m.active = true }, "active"},
+		"a machine that claimed the role since it last pulled": {func(m *machine) { m.at("active-role-claimed", 5) }, "ran-last"},
+		"a machine that pulled since it last claimed the role": {func(m *machine) {
+			m.at("active-role-claimed", 10)
+			m.at("blob-sync-pulled", 5)
+		}, "copy"},
+		"a machine that never held the role": {func(*machine) {}, "copy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMachine(t, "a")
+			m.original = "state"
+			test.change(m)
+			if err := m.run(Serve); err != nil {
+				t.Fatal(err)
+			}
+			m.made()
+			if got := m.out.String(); got != test.state+"\n" {
+				t.Errorf("answered %q, not %q", got, test.state+"\n")
 			}
 		})
 	}

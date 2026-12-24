@@ -1,0 +1,26 @@
+[Unit]
+# One pass of the blob sync: on a machine that does not run the apps, pull the
+# Piri blob stores from the node's other machine. Started by
+# filone-blob-sync.timer, which appliancectl blob-sync install enables on both
+# machines of a node that syncs. On the machine that runs the apps a pass does
+# nothing. docs/runbook/sync-piri-blobs.md says how it is operated.
+Description=FilOne node Piri blob sync
+# It asks Docker which containers run.
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/appliancectl blob-sync pull
+# A first copy takes hours, so a pass has no time limit of its own. rsync gives
+# up on a peer that is silent for two minutes.
+TimeoutStartSec=infinity
+# The claim of the active role stops a pass before it opens the apps gate, and
+# then waits thirty seconds for the pass's lock.
+TimeoutStopSec=20
+# A pass every ten seconds would otherwise put systemd's own "Starting" and
+# "Finished" lines in the journal, some seventeen thousand a day. LogLevelMax
+# drops what is below notice, those lines among them, and SyslogLevel logs what
+# a pass prints at notice. A pass that succeeds prints nothing, and a failure is
+# logged above notice.
+LogLevelMax=notice
+SyslogLevel=notice

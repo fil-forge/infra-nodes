@@ -217,6 +217,7 @@ Caddy's `caddy_http_*` family, `caddy_site_tls_*` ([Caddy's certificates](#caddy
 `deploy_last_success_timestamp`, `filone_active_role` on a machine with the active role switched on
 ([The active role](#the-active-role)),
 `filone_appliancectl_*` ([appliancectl](#appliancectl)),
+`piri_blob_sync_*` on a standby ([The blob sync](#the-blob-sync)),
 `openbao_snapshot_last_success_timestamp`, `openbao_seal_token_renew_*` ([The OpenBao seal
 token](#the-openbao-seal-token)), `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
@@ -961,6 +962,40 @@ boot to that of `filone-openbao-firewall.service`. Staging's machine a ships bot
 
 ```logql
 {service_name="appliance-staging-eu-central-3-host", unit=~"filone-openbao-(peer|firewall).service"}
+```
+
+### The blob sync
+
+On a node of two machines whose Piris keep their blobs on local disk, the machine that does not run
+the apps pulls them from the other, from `filone-blob-sync.timer`, ten seconds after each pass
+ends. [Sync the Piri blobs to the standby](runbook/sync-piri-blobs.md) says how it works. Every
+pass writes `piri_blob_sync.prom` to the textfile collector. A machine that runs the apps, or that
+gave up the role and still holds the node's blobs, removes its file, so only a copy has these series.
+
+| Metric | Value |
+|---|---|
+| `piri_blob_sync_complete_until_timestamp_seconds` | the start of the machine's last pass that succeeded, as Unix time: its copy holds every blob older than that. Missing until a first pass has succeeded |
+| `piri_blob_sync_last_pass_timestamp_seconds` | when the last pass ended, successful or not |
+| `piri_blob_sync_last_pass_exit_code` | rsync's exit status in the last pass: 0 and 24 are success, and -1 is a pass that stopped before rsync ran. The runbook lists the others |
+| `piri_blob_sync_pass_duration_seconds` | how long the last pass took |
+| `piri_blob_sync_pass_received_bytes` | the bytes of the files the last pass copied |
+
+How far behind a standby's copy is, and a standby whose copy has never been complete:
+
+```promql
+time() - piri_blob_sync_complete_until_timestamp_seconds
+piri_blob_sync_last_pass_timestamp_seconds unless on (node, filone_machine) piri_blob_sync_complete_until_timestamp_seconds
+```
+
+A timer that stopped leaves its file in place, so the first query grows then too. A machine whose
+timer never ran has no series: reconcile enables the timer on every pass, and says in its own log
+why it did not.
+
+A pass that succeeds logs nothing. A failure logs to the journal of `filone-blob-sync.service`.
+Staging's machine a ships it through the journal source the [runbook](RUNBOOK.md) lists:
+
+```logql
+{service_name="appliance-staging-eu-central-3-host", unit="filone-blob-sync.service"}
 ```
 
 ### The OpenBao seal token
