@@ -94,6 +94,13 @@ case "$*" in
     [ ! -e "$STUB_STATE/statement-fails" ] ;;
 esac
 STUB
+# flock is logged. A case's lock-busy file makes it fail, as when another run
+# holds the lock for longer than this one waits.
+cat >"$BIN/flock" <<'STUB'
+#!/usr/bin/env bash
+echo "flock $*" >>"$STUB_STATE/calls"
+[ ! -e "$STUB_STATE/lock-busy" ]
+STUB
 chmod +x "$BIN"/*
 
 # --- Cases -------------------------------------------------------------------
@@ -629,6 +636,33 @@ watch hold 60
 check "fails, though a hold is stored: it ends sooner than was asked for" failed
 check "says the standby must not be stopped" said "is not on hold: do not stop the standby"
 show_output_on_failure "$before"
+
+before=$failures
+setup "a run, which no other run may overlap"
+forget_calls
+watch
+check "takes the lock" called '^flock -w 10 8$'
+check "before it reads what Postgres says" test "$(grep -n '^flock' "$STUB_STATE/calls" | head -1 | cut -d: -f1)" \
+  -lt "$(grep -n '^docker read' "$STUB_STATE/calls" | head -1 | cut -d: -f1)"
+show_output_on_failure "$before"
+
+# description | the arguments
+while IFS='|' read -r description arguments; do
+  before=$failures
+  setup "$description, while another run holds the lock"
+  touch "$STUB_STATE/lock-busy"
+  # shellcheck disable=SC2086 # the arguments, one a word
+  watch $arguments
+  check "fails" failed
+  check "says it changed nothing" said "so this one changed nothing"
+  check "asks Postgres nothing" not called "docker"
+  check "holds nothing" test -z "$(held_until)"
+  show_output_on_failure "$before"
+done <<'CASES'
+a hold|hold 20
+a release|release
+the watcher's run|
+CASES
 
 before=$failures
 setup "a hold on a standby"

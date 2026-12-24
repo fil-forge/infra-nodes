@@ -134,6 +134,17 @@ done
 [[ "$wanted" != *,* ]] || wanted="FIRST 1 ($wanted)"
 [ -n "$peer_list" ] || peer_list="''"
 
+# One run at a time, from the read below to the change: the timer's run and a
+# hold each read the setting, decide and change it, and a run that decided
+# before a hold must not restore synchronous mode after the hold has answered.
+# The lock is beside the counts' directory, which a standby removes.
+lock="$FILONE_POSTGRES_SYNC_DIR.lock"
+install -d -m 0700 "$(dirname "$lock")"
+exec 8>"$lock"
+flock -w 10 8 ||
+  die "another run has held $lock for 10s, so this one changed nothing.
+       'fuser -v $lock' names the process holding it."
+
 psql_admin() { # psql_admin <statement>
   postgres_docker exec -e PGOPTIONS='-c statement_timeout=5s' "$container" \
     timeout 10 psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F '|' -c "$1"
