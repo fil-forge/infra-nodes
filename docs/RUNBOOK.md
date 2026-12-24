@@ -1282,6 +1282,8 @@ new image on one machine before the other, and
 the certificate the machines pin, and says what the pin alert means.
 [Switch staging's entry point between its machines](runbook/switch-staging-entry-point.md) routes
 staging's clients to machine b and back.
+[Sync the Piri blobs to the standby](runbook/sync-piri-blobs.md) sets up the keys the machines pull
+each other's Piri blobs with.
 
 [Seed a machine's Postgres as a standby](runbook/seed-postgres-standby.md) copies the active
 machine's Postgres cluster to the standby and starts it streaming.

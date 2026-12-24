@@ -14,10 +14,13 @@ more than they run commands in order. It is a port of four scripts in `scripts/h
 binary alone, so [moving the Postgres primary](runbook/move-postgres-primary.md) needs a machine
 that has installed it.
 
+`appliancectl blob-sync` has no script either. Reconcile and sshd call it, so
+[syncing the Piri blobs](runbook/sync-piri-blobs.md) needs both machines to have installed it.
+
 **The scripts are still what runs.** Each machine installs `appliancectl` by itself, and nothing
-calls it yet: the runbooks, the systemd units and reconcile call the scripts. Those move to the
-binary, and the scripts are deleted, once every machine has it. Until then a change to one of the
-scripts needs the same change in `appliancectl/`.
+calls it for those four yet: the runbooks, the systemd units and reconcile call the scripts. Those
+move to the binary, and the scripts are deleted, once every machine has it. Until then a change to
+one of the scripts needs the same change in `appliancectl/`.
 
 The binary still runs `join-openbao.sh`, `openbao-firewall.sh` and `seed-postgres-standby.sh` from
 the checkout. The rules it shares with the bash scripts, such as what the OpenBao permit and the
