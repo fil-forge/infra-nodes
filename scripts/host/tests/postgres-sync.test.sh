@@ -89,11 +89,18 @@ case "$*" in
     # What Postgres sends with every connection after its C library changed.
     [ ! -e "$STUB_STATE/warns" ] || echo 'WARNING:  database "admin" has a collation version mismatch' >&2
     cat "$STUB_STATE/answer" ;;
+  # How many commits wait for the standby: the case's commits-waiting file, or
+  # none.
+  *"wait_event = 'SyncRep'"*)
+    echo "docker ${*: -1}" >>"$STUB_STATE/calls"
+    cat "$STUB_STATE/commits-waiting" 2>/dev/null || echo 0 ;;
   *)
     echo "docker ${*: -1}" >>"$STUB_STATE/calls"
     [ ! -e "$STUB_STATE/statement-fails" ] ;;
 esac
 STUB
+# shellcheck disable=SC2016 # expanded by the stub, not here
+printf '#!/usr/bin/env bash\necho "sleep $*" >>"$STUB_STATE/calls"\n' >"$BIN/sleep"
 # flock is logged. A case's lock-busy file makes it fail, as when another run
 # holds the lock for longer than this one waits.
 cat >"$BIN/flock" <<'STUB'
@@ -612,6 +619,35 @@ standby machine_b streaming report-2
 at 10
 watch
 check "is cleared again by the watcher's next run" cleared
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold whose switch fails"
+watch
+touch "$STUB_STATE/reload-fails"
+watch hold 20
+check "fails" failed
+check "says commits still wait" said "commits still wait for the standby"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold, while Postgres has not yet released the commits that wait"
+watch
+forget_calls
+echo 3 >"$STUB_STATE/commits-waiting"
+watch hold 20
+check "switches" cleared
+check "asks Postgres whether commits still wait" called "wait_event = 'SyncRep'"
+check "more than once, in case Postgres is about to release them" \
+  test "$(grep -c "wait_event = 'SyncRep'" "$STUB_STATE/calls")" -gt 1
+check "fails" failed
+check "says how many commits still wait" said "3 commit(s) still wait for the standby"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+rm "$STUB_STATE/commits-waiting"
+watch hold 20
+check "a second run, once they are released, succeeds" succeeded
+check "and says the standby can be stopped" said "its standby can be stopped"
 show_output_on_failure "$before"
 
 before=$failures

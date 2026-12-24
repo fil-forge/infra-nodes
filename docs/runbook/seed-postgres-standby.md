@@ -115,7 +115,9 @@ The primary keeps the WAL a missing standby still needs, up to `max_slot_wal_kee
 that was away for longer cannot catch up by streaming: its log says the requested WAL segment has
 been removed, and its slot on the primary is lost. Seed it again:
 
-1. The primary is asynchronous already, since its standby is away. On the standby, stop reconcile,
+1. The primary is asynchronous already, since its standby is away. If it is not, because the
+   standby went away within the last minute, put a hold on it first: the copy streams under the
+   standby's name, and the primary's commits would wait on it. On the standby, stop reconcile,
    which would start a stopped Postgres again, then stop Postgres and move its cluster aside. Move it within the volume it is on, so nothing is copied: on
    staging's machine `b` that is `/mnt/dbstorage`. Delete it once the new one streams.
 

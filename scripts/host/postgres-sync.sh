@@ -304,7 +304,6 @@ case "$command" in
     # what the answer below promises.
     [ "$(read_count hold-until)" = "$((now + hold_minutes * 60))" ] ||
       die "could not store the hold in $FILONE_POSTGRES_SYNC_DIR, so synchronous replication is not on hold: do not stop the standby"
-    echo "Synchronous replication is on hold for $hold_minutes minutes: the primary commits alone, so its standby can be stopped. '$(basename "$0") release' ends the hold sooner."
     ;;
   release)
     forget_count hold-until
@@ -379,4 +378,21 @@ if [ "$watching" -eq 1 ]; then
   write_report "${report[@]}"
 else
   rm -f "$PROM"
+fi
+
+# A hold answers only once it holds. The switch above has succeeded by now,
+# and Postgres applies it when its checkpointer next looks, which a checkpoint
+# in progress delays: commits wait for the standby until then.
+if [ "$command" = hold ]; then
+  waiting=""
+  for _ in $(seq 15); do
+    waiting="$(psql_admin "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'SyncRep'")" ||
+      die "could not ask Postgres whether commits still wait for the standby: do not stop it yet"
+    [ "${waiting:-0}" -ne 0 ] || break
+    sleep 1
+  done
+  [ "${waiting:-0}" -eq 0 ] ||
+    die "the hold is stored, but $waiting commit(s) still wait for the standby: Postgres has not applied
+       the switch yet, which a checkpoint in progress can delay. Do not stop the standby; run this again."
+  echo "Synchronous replication is on hold for $hold_minutes minutes: the primary commits alone, so its standby can be stopped. '$(basename "$0") release' ends the hold sooner."
 fi
