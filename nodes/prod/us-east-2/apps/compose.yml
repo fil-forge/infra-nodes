@@ -61,6 +61,12 @@ x-piri-base: &piri-base
     # with every slot busy, and the blobs due for hashing kept growing. Piri was
     # using about 24 of its 48 CPUs and the host had about 40% of its CPU idle.
     PIRI_PDP_AGGREGATION_COMMP_MAX_TASKS: 24
+    # Staged blobs copied to their permanent key at once, up from Piri's
+    # default of 64. On 2026-12-24 a copy inside the backing store took 9 to 10
+    # seconds, so 64 slots copied about 6.9 blobs a second while 8.6 arrived,
+    # and about 33,000 blobs were waiting. A blob is not hashed until it is
+    # copied. A Piri image older than fil-forge/piri#322 ignores it.
+    PIRI_PDP_AGGREGATION_SETTLE_MAX_TASKS: 128
     # Parts of one upload sent to the backing store at once, up from Piri's
     # default of 4. An upload can hold this many 16 MiB parts in memory, so 8
     # adds up to 64 MiB per upload in flight. A Piri image older than
