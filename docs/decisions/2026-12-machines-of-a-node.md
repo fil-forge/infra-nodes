@@ -165,7 +165,9 @@ machine's address on Servers.com's private network, which routes between the two
     good ([sc-1546](https://app.shortcut.com/filone/story/1546)). Postgres applies a switch when
     its checkpointer next looks, which a checkpoint in progress delays, and until then a new commit
     still waits though none may be waiting now. So `hold` asks for a checkpoint after the switch
-    and answers once it ends: the checkpointer applies the setting before it starts one. The
+    and answers once it ends: the checkpointer applies the setting before it starts one. It waits
+    without the lock, so that the watcher keeps running, and looks again under it before it
+    answers: a hold shorter than the checkpoint has run out by then, and is refused. The
     watcher's own fallback does not wait for that: its report can say asynchronous a little before
     commits stop waiting.
 

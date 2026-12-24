@@ -401,5 +401,22 @@ if [ "$command" = hold ]; then
     timeout 130 psql -X -U admin -d admin -v ON_ERROR_STOP=1 -qAt -c CHECKPOINT >/dev/null ||
     die "could not confirm that Postgres has applied the switch: the checkpoint that shows it did not
        finish within two minutes. Do not stop the standby yet. The hold is stored; run this again."
+  # The wait can outlast a short hold, and the lock was given up for it: a run
+  # of the timer may have ended the hold and restored synchronous mode
+  # meanwhile. Under the lock again, so that none does between this look and
+  # the answer.
+  exec 8>"$lock"
+  flock -w 10 8 ||
+    die "another run has held $lock for 10s, so the hold could not be checked again: do not stop the
+       standby. Run this again."
+  held_until=$((now + hold_minutes * 60))
+  { [ "$(read_count hold-until)" = "$held_until" ] && [ "$(date +%s)" -lt "$held_until" ]; } ||
+    die "the hold ended while its switch was being confirmed, so synchronous replication may be back:
+       do not stop the standby. Run this again, with a hold longer than a checkpoint takes."
+  seen="$(psql_admin "SHOW synchronous_standby_names")" ||
+    die "could not ask Postgres which setting it has now: do not stop the standby. Run this again."
+  [ -z "$seen" ] ||
+    die "synchronous replication is back, the setting says '$seen': do not stop the standby. The
+       watcher clears it again within seconds; run this again."
   echo "Synchronous replication is on hold for $hold_minutes minutes: the primary commits alone, so its standby can be stopped. '$(basename "$0") release' ends the hold sooner."
 fi

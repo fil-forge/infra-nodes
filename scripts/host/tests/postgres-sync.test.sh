@@ -95,8 +95,11 @@ case "$*" in
     echo "docker ${*: -1}" >>"$STUB_STATE/calls"
     cat "$STUB_STATE/seen-setting" 2>/dev/null || true ;;
   # The checkpoint a hold asks for, which checkpoint-fails keeps from finishing.
+  # A case's during-checkpoint file is what happens while the checkpoint runs.
   *CHECKPOINT)
     echo "docker ${*: -1}" >>"$STUB_STATE/calls"
+    # shellcheck disable=SC1091 # written by the case
+    [ ! -e "$STUB_STATE/during-checkpoint" ] || . "$STUB_STATE/during-checkpoint"
     [ ! -e "$STUB_STATE/checkpoint-fails" ] ;;
   *)
     echo "docker ${*: -1}" >>"$STUB_STATE/calls"
@@ -659,6 +662,51 @@ rm "$STUB_STATE/checkpoint-fails"
 watch hold 20
 check "a second run, once a checkpoint finishes, succeeds" succeeded
 check "and says the standby can be stopped" said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold that runs out while its checkpoint is awaited"
+watch
+# The checkpoint takes 90 seconds; the hold lasts 60.
+echo "echo $((T0 + 90)) >\"\$STUB_STATE/now\"" >"$STUB_STATE/during-checkpoint"
+watch hold 1
+check "fails" failed
+check "says the hold ended meanwhile" said "the hold ended while its switch was being confirmed"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold that the watcher's run ended while its checkpoint was awaited"
+watch
+# What the timer's run does once a hold has run out: it forgets the hold and
+# restores synchronous mode.
+echo "rm -f \"\$STUB_STATE/run/hold-until\"; echo machine_b >\"\$STUB_STATE/seen-setting\"" \
+  >"$STUB_STATE/during-checkpoint"
+watch hold 20
+check "fails" failed
+check "says the hold ended meanwhile" said "the hold ended while its switch was being confirmed"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold whose setting someone turned back on while its checkpoint was awaited"
+watch
+echo "echo machine_b >\"\$STUB_STATE/seen-setting\"" >"$STUB_STATE/during-checkpoint"
+watch hold 20
+check "fails" failed
+check "says synchronous replication is back" said "synchronous replication is back"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold, which gives up the lock while it waits for the checkpoint"
+watch
+forget_calls
+watch hold 20
+check "takes it again before it answers, so no run of the timer changes anything in between" \
+  test "$(grep -c '^flock -w 10 8$' "$STUB_STATE/calls")" -eq 2
+check "after the checkpoint" test "$(grep -n '^docker CHECKPOINT$' "$STUB_STATE/calls" | cut -d: -f1)" \
+  -lt "$(grep -n '^flock -w 10 8$' "$STUB_STATE/calls" | tail -1 | cut -d: -f1)"
 show_output_on_failure "$before"
 
 before=$failures
