@@ -289,6 +289,10 @@ fi
 case "$command" in
   hold)
     write_count hold-until $((now + hold_minutes * 60))
+    # A count that is not stored only costs the watcher a run. This one is
+    # what the answer below promises.
+    [ "$(read_count hold-until)" = "$((now + hold_minutes * 60))" ] ||
+      die "could not store the hold in $FILONE_POSTGRES_SYNC_DIR, so synchronous replication is not on hold: do not stop the standby"
     echo "Synchronous replication is on hold for $hold_minutes minutes: the primary commits alone, so its standby can be stopped. '$(basename "$0") release' ends the hold sooner."
     ;;
   release)

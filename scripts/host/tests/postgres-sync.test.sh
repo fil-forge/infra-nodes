@@ -608,6 +608,29 @@ check "is cleared again by the watcher's next run" cleared
 show_output_on_failure "$before"
 
 before=$failures
+setup "a hold whose end cannot be stored"
+watch
+forget_calls
+# A directory where the count's file is written, so the write fails.
+mkdir -p "$STUB_STATE/run/hold-until.new"
+watch hold 20
+check "fails" failed
+check "says the standby must not be stopped" said "is not on hold: do not stop the standby"
+check "does not say the hold is on" not said "on hold for 20 minutes"
+check "leaves synchronous mode as it was" changed_nothing
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold whose end cannot be stored, over an earlier hold"
+watch hold 5
+mkdir -p "$STUB_STATE/run/hold-until.new"
+at 10
+watch hold 60
+check "fails, though a hold is stored: it ends sooner than was asked for" failed
+check "says the standby must not be stopped" said "is not on hold: do not stop the standby"
+show_output_on_failure "$before"
+
+before=$failures
 setup "a hold on a standby"
 answer t machine_b "" "" f "" "" "$CAP"
 watch hold 20
