@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 	h := node.New()
 	h.Root = root
 	h.Euid = func() int { return 0 }
+	h.Chown = func(string, int, int) error { return nil }
 	h.Device = func(path string) (uint64, error) {
 		if path == "/" {
 			return 1, nil
