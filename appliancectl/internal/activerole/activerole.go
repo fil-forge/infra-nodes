@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/blobsync"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
 
@@ -139,6 +140,9 @@ func Claim(h *node.Host) error {
 		return err
 	}
 	if err := startGatedOpenBao(h); err != nil {
+		return err
+	}
+	if err := blobsync.Fence(h); err != nil {
 		return err
 	}
 	if err := h.RecordClaim(); err != nil {
