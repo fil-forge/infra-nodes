@@ -50,6 +50,7 @@ before=$failures
 run_reconcile
 check "exits zero" succeeded
 check "tried before any deploy" test "$(cat "$STUB_STATE/appliancectl")" = 0
+check "installs no blob sync keys on a node without machines" test -z "$(grep '^appliancectl' "$STUB_STATE/calls")"
 check "warns" said "WARNING: appliancectl was not updated"
 check "deploys the platform" deployed deploy-platform.sh
 check "deploys the apps" deployed deploy-apps.sh

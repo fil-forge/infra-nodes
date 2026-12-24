@@ -275,6 +275,26 @@ check "says why" said "the OpenBao peer firewall table could not be loaded"
 check "stamps no reconcile pass" eval '! stamped reconcile'
 show_output_on_failure "$before"
 
+new_case "a machine of a node with machines"
+as_machine a true
+deployed_at_head
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "installs the blob sync's keys" grep -qxF "appliancectl blob-sync install" "$STUB_STATE/calls"
+show_output_on_failure "$before"
+
+new_case "a machine whose blob sync keys cannot be installed"
+as_machine a true
+deployed_at_head
+touch "$STUB_STATE/fail-appliancectl"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "warns" said "WARNING: the blob sync's keys could not be installed"
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
 new_case "a node with machines, FILONE_MACHINE left out"
 as_machine "" true
 before=$failures
