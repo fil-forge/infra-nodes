@@ -162,6 +162,10 @@ ipni directories what the other machine's are, deleting what that machine no
 longer has, and writes piri_blob_sync.prom for Alloy. It starts no container
 and opens no gate.
 
+A pass leaves 50 GiB free on the data directory's disk. Under that it copies
+nothing and only deletes what the other machine deleted, and a pass that
+reaches it while copying is stopped.
+
 It exits 0 when the copy is complete, and when this machine has nothing to
 pull: it runs the apps, or it gave up the role and the other machine has not
 taken it, which it asks that machine before each pass. It fails while another

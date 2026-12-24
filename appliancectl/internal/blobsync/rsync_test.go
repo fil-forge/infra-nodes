@@ -193,6 +193,21 @@ func TestPassWithRsync(t *testing.T) {
 		}
 		holds(mirrored)
 	})
+	t.Run("under the reserve a pass deletes what the peer deleted and copies nothing", func(t *testing.T) {
+		os.Remove(a.path("data/piri-0/pdp/datastore/AB/blob-1.data"))
+		a.write("data/piri-0/pdp/datastore/IJ/blob-4.data", "fourth blob")
+		b.free = []uint64{49}
+		b.refuses(b.run(Pull), "under the reserve")
+		delete(mirrored, "piri-0/pdp/datastore/AB/blob-1.data")
+		holds(mirrored)
+
+		b.free = nil
+		if err := b.run(Pull); err != nil {
+			t.Fatalf("%v\n%s", err, b.errs.String())
+		}
+		mirrored["piri-0/pdp/datastore/IJ/blob-4.data"] = "fourth blob"
+		holds(mirrored)
+	})
 	t.Run("the key reads nothing but the stores", func(t *testing.T) {
 		pull := []string{"-rtR", "--whole-file", "--delete-before", "--timeout=120"}
 		for _, test := range []struct {

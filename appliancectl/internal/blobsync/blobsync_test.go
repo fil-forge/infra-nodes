@@ -46,6 +46,11 @@ type machine struct {
 	timerEnabled bool
 	// What the other machine answers when asked what it is; "" is no answer.
 	peerState string
+	// The data directory's free space at each reading, in GiB; the last one
+	// stays. A machine with none set has room.
+	free []uint64
+	// rsync runs until it is stopped.
+	rsyncHangs bool
 	// What rsync found when it ran: whether the seeding marker was there, and
 	// the report's series.
 	seedingAtRsync bool
@@ -111,6 +116,19 @@ func newMachine(t *testing.T, own string) *machine {
 			return run(command) // reads the configuration
 		}
 		return m.answer(command)
+	}
+	h.FreeBytes = func(path string) (uint64, error) {
+		if path != m.path("data") {
+			t.Errorf("asked for the free space of %s", path)
+		}
+		if len(m.free) == 0 {
+			return 1 << 50, nil
+		}
+		free := m.free[0]
+		if len(m.free) > 1 {
+			m.free = m.free[1:]
+		}
+		return free << 30, nil
 	}
 	m.host = h
 	return m
@@ -183,6 +201,14 @@ func (m *machine) answer(command node.Command) node.Result {
 		_, err := os.Stat(m.path("control/blob-sync-seeding"))
 		m.seedingAtRsync = err == nil
 		m.reportAtRsync = m.samples()
+		if m.rsyncHangs {
+			select {
+			case <-command.Context.Done():
+				return fails(-1, "")
+			case <-time.After(10 * time.Second):
+				m.t.Error("rsync was not stopped")
+			}
+		}
 		return node.Result{Code: m.rsyncExit, Stderr: "rsync's own words\n",
 			Stdout: "Number of files: 10\nTotal transferred file size: 1234 bytes\n"}
 	case line == "sshd -T":
@@ -1018,5 +1044,46 @@ func TestPullReportsACopyAsSeedingBeforeItsFirstTransferStarts(t *testing.T) {
 	// A first copy takes hours, and a pass a claim stops never reports.
 	if m.reportAtRsync != "piri_blob_sync_seeding 1" {
 		t.Errorf("while rsync ran the report held\n%q", m.reportAtRsync)
+	}
+}
+
+// --- the reserve ---------------------------------------------------------------
+
+func TestPullOnlyDeletesWhileTheDiskIsUnderItsReserve(t *testing.T) {
+	m := trusted(t, "b")
+	m.write(pulled, "2026-12-24T11:00:00Z\n")
+	// Under the reserve of 50 GiB before and after the deletions.
+	m.free = []uint64{49}
+	m.refuses(m.run(Pull), "49 GiB free, under the reserve of 50 GiB")
+	// --existing and --ignore-existing together copy nothing.
+	m.made(m.rsync("--delete-before --existing --ignore-existing "))
+	if got := m.read(pulled); got != "2026-12-24T11:00:00Z\n" {
+		t.Errorf("the stamp changed to %q", got)
+	}
+	if got := m.samples(); !strings.Contains(got, "piri_blob_sync_last_pass_exit_code -1") {
+		t.Errorf("reported\n%s\nwithout an exit code of -1", got)
+	}
+}
+
+func TestPullCopiesAgainOnceItsDeletionsMadeRoom(t *testing.T) {
+	m := trusted(t, "b")
+	m.free = []uint64{49, 80}
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	m.made(m.rsync("--delete-before --existing --ignore-existing "), m.rsync("--delete-before "))
+	m.hasFile(pulled, true)
+}
+
+func TestPullStopsRsyncWhenTheDiskFallsUnderItsReserve(t *testing.T) {
+	m := trusted(t, "b")
+	m.write(pulled, "2026-12-24T11:00:00Z\n")
+	// Room at the start, and none at the first look during the pass.
+	m.free = []uint64{80, 49}
+	m.rsyncHangs = true
+	m.refuses(m.run(Pull), "stopped the pass")
+	m.made(m.rsync("--delete-before "))
+	if got := m.read(pulled); got != "2026-12-24T11:00:00Z\n" {
+		t.Errorf("the stamp changed to %q", got)
 	}
 }

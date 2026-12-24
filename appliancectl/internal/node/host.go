@@ -52,6 +52,8 @@ type Host struct {
 	Chown  func(path string, uid, gid int) error
 	Sleep  func(time.Duration)
 	Now    func() time.Time
+	// FreeBytes is the space left on the filesystem a path is on.
+	FreeBytes func(path string) (uint64, error)
 
 	// BaoToken is what calls to OpenBao run under. The host token when empty.
 	BaoToken string
@@ -73,18 +75,19 @@ type Host struct {
 func New() *Host {
 	return &Host{
 		In: os.Stdin, Out: os.Stdout, Err: os.Stderr,
-		Run:      runCommand,
-		Docker:   newDocker(),
-		Systemd:  newSystemd(),
-		Dial:     (&net.Dialer{}).DialContext,
-		Euid:     os.Geteuid,
-		Device:   device,
-		Chown:    os.Chown,
-		Sleep:    time.Sleep,
-		Now:      time.Now,
-		BaoToken: os.Getenv("BAO_TOKEN"),
-		env:      os.Environ(),
-		limits:   defaultBaoLimits,
+		Run:       runCommand,
+		Docker:    newDocker(),
+		Systemd:   newSystemd(),
+		Dial:      (&net.Dialer{}).DialContext,
+		Euid:      os.Geteuid,
+		Device:    device,
+		Chown:     os.Chown,
+		Sleep:     time.Sleep,
+		Now:       time.Now,
+		FreeBytes: freeBytes,
+		BaoToken:  os.Getenv("BAO_TOKEN"),
+		env:       os.Environ(),
+		limits:    defaultBaoLimits,
 	}
 }
 
@@ -98,6 +101,8 @@ type Command struct {
 	Stream bool
 	// ExtraFiles stay open in the program, from descriptor 3 on.
 	ExtraFiles []*os.File
+	// Context, when set, stops the program with SIGTERM once it is done.
+	Context context.Context
 
 	stdout, stderr io.Writer
 	base           []string
@@ -115,6 +120,10 @@ func (r Result) OK() bool { return r.Code == 0 }
 func runCommand(c Command) Result {
 	var stdout, stderr strings.Builder
 	cmd := exec.Command(c.Name, c.Args...)
+	if c.Context != nil {
+		cmd = exec.CommandContext(c.Context, c.Name, c.Args...)
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	}
 	cmd.Env = append(append([]string{}, c.base...), c.Env...)
 	cmd.Stdin = c.Stdin
 	cmd.ExtraFiles = c.ExtraFiles
@@ -165,6 +174,14 @@ func detail(r Result) string {
 		return ": " + text
 	}
 	return ""
+}
+
+func freeBytes(path string) (uint64, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		return 0, err
+	}
+	return uint64(stat.Bavail) * uint64(stat.Bsize), nil
 }
 
 func device(path string) (uint64, error) {
