@@ -61,6 +61,11 @@ x-piri-base: &piri-base
     # with every slot busy, and the blobs due for hashing kept growing. Piri was
     # using about 24 of its 48 CPUs and the host had about 40% of its CPU idle.
     PIRI_PDP_AGGREGATION_COMMP_MAX_TASKS: 24
+    # Parts of one upload sent to the backing store at once, up from Piri's
+    # default of 4. An upload can hold this many 16 MiB parts in memory, so 8
+    # adds up to 64 MiB per upload in flight. A Piri image older than
+    # fil-forge/piri#319 ignores it.
+    PIRI_REPO_S3_UPLOAD_PART_CONCURRENCY: 8
     # The Go heap's soft limit, about 90% of mem_limit below; change both
     # together. With GOGC at its default of 100 and no limit, the heap grows
     # to twice the live data before each collection: during an import on
