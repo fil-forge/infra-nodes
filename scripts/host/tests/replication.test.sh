@@ -104,6 +104,8 @@ cat >"$BIN/systemctl" <<'STUB'
 echo "systemctl $*" >>"$STUB_STATE/calls"
 case "$1" in
   is-enabled) [ -e "$STUB_STATE/timer-enabled" ] ;;
+  is-active) [ -e "$STUB_STATE/timer-enabled" ] && [ ! -e "$STUB_STATE/timer-stopped" ] ;;
+  start) [ ! -e "$STUB_STATE/start-fails" ] ;;
   enable) [ ! -e "$STUB_STATE/enable-fails" ] && touch "$STUB_STATE/timer-enabled" ;;
   disable) rm -f "$STUB_STATE/timer-enabled" ;;
 esac
@@ -442,6 +444,22 @@ FILONE_POSTGRES=false
 run sync_postgres_sync_timer
 check "disables it" called "^systemctl disable --now $timer$"
 check "says why" said "publishes no Postgres to a peer"
+check "after one last run, which clears a setting that would keep commits waiting" \
+  test "$(grep -n "^systemctl start filone-postgres-sync.service$" "$STUB_STATE/calls" | cut -d: -f1)" \
+  -lt "$(grep -n "^systemctl disable --now $timer$" "$STUB_STATE/calls" | cut -d: -f1)"
+
+setup "the watcher's timer, when its last run fails on a machine that stops watching"
+touch "$STUB_STATE/timer-enabled" "$STUB_STATE/start-fails"
+FILONE_POSTGRES=false
+run sync_postgres_sync_timer
+check "warns that the setting may still be there" said "WARNING: the watcher's last run failed"
+check "keeps the timer, so the next pass tries again" not called "systemctl disable"
+check "and does not fail its caller" succeeded
+
+setup "the watcher's timer, enabled and stopped by hand"
+touch "$STUB_STATE/timer-enabled" "$STUB_STATE/timer-stopped"
+run sync_postgres_sync_timer
+check "is started again" called "^systemctl enable --now $timer$"
 
 setup "the watcher's timer, on a machine that publishes no Postgres"
 POSTGRES_ADDRESS=""

@@ -227,6 +227,7 @@ ensure_postgres_replication_access() {
 #   LAG_BYTES  how far behind a standby still counts as caught up: one WAL
 #              segment.
 FILONE_POSTGRES_SYNC_TIMER=filone-postgres-sync.timer
+FILONE_POSTGRES_SYNC_SERVICE=filone-postgres-sync.service
 FILONE_POSTGRES_SYNC_DIR=/run/fil-one/postgres-sync
 FILONE_POSTGRES_SYNC_SILENCE=30
 FILONE_POSTGRES_SYNC_SETTLE=30
@@ -260,6 +261,14 @@ postgres_peer_names() {
 sync_postgres_sync_timer() {
   if ! postgres_peer_link || ! machine_runs_postgres; then
     if systemctl is-enabled --quiet "$FILONE_POSTGRES_SYNC_TIMER" 2>/dev/null; then
+      # One last run first. On such a machine the watcher clears a setting that
+      # names a standby, and nothing would clear it once the timer is gone:
+      # its commits would wait for good.
+      if ! systemctl start "$FILONE_POSTGRES_SYNC_SERVICE" >/dev/null; then
+        echo "  WARNING: the watcher's last run failed, so synchronous_standby_names may still name a
+           standby; $FILONE_POSTGRES_SYNC_TIMER stays enabled and the next pass tries again"
+        return 0
+      fi
       if systemctl disable --now "$FILONE_POSTGRES_SYNC_TIMER" >/dev/null; then
         echo "  $FILONE_POSTGRES_SYNC_TIMER disabled: this machine publishes no Postgres to a peer"
       else
@@ -268,7 +277,12 @@ sync_postgres_sync_timer() {
     fi
     return 0
   fi
-  ! systemctl is-enabled --quiet "$FILONE_POSTGRES_SYNC_TIMER" 2>/dev/null || return 0
+  # Enabled and running. One stopped by hand is started again: with it stopped,
+  # commits wait for good on a standby that goes away.
+  if systemctl is-enabled --quiet "$FILONE_POSTGRES_SYNC_TIMER" 2>/dev/null &&
+    systemctl is-active --quiet "$FILONE_POSTGRES_SYNC_TIMER" 2>/dev/null; then
+    return 0
+  fi
   # The unit may not be on the box yet when this runs by hand, before a
   # reconcile pass has installed the checkout's units.
   sync_systemd_units

@@ -431,22 +431,102 @@ check "asks nothing" not called "docker"
 check "keeps the report it had, which goes stale" test -s "$STUB_STATE/$prom"
 show_output_on_failure "$before"
 
+# A machine that should have no standby: nothing watches its Postgres from the
+# next pass on, so a setting left behind would keep its commits waiting for good.
 # description | what the case changes
 while IFS='|' read -r description change; do
   before=$failures
-  setup "$description"
+  setup "$description, its primary still waiting for a standby"
   watch
   eval "$change"
+  no_standby machine_b
   forget_calls
   watch
   check "succeeds" succeeded
-  check "asks nothing" not called "docker"
+  check "clears the setting, so no commit waits for a standby nobody watches" cleared
+  check "says so" said "cleared, and the primary now commits alone"
   check "removes its report" test ! -e "$STUB_STATE/$prom"
+  show_output_on_failure "$before"
+
+  before=$failures
+  setup "$description, its primary asynchronous"
+  watch
+  eval "$change"
+  standby "" streaming report-1
+  forget_calls
+  watch_at 60 report-2
+  check "succeeds" succeeded
+  check "changes nothing, though a standby is healthy" changed_nothing
+  check "removes its report" test ! -e "$STUB_STATE/$prom"
+  show_output_on_failure "$before"
+
+  before=$failures
+  setup "$description, its Postgres a standby"
+  eval "$change"
+  answer t machine_b "" "" f "" "" "$CAP"
+  watch
+  check "succeeds" succeeded
+  check "changes nothing" changed_nothing
+  check "writes no report" test ! -e "$STUB_STATE/$prom"
+  show_output_on_failure "$before"
+
+  before=$failures
+  setup "$description, with no Postgres running"
+  eval "$change"
+  rm "$STUB_STATE/container"
+  watch
+  check "succeeds" succeeded
+  check "asks nothing" not called "docker"
   show_output_on_failure "$before"
 done <<'CASES'
 a machine that publishes no Postgres to its peers|STUB_LINK=0
 a machine whose node.conf turns Postgres off|STUB_POSTGRES=0
 CASES
+
+before=$failures
+setup "a clock set back while the standby is silent"
+watch
+forget_calls
+# The same report as before, at a time before the one it was first seen at.
+watch_at -600 report-1
+check "does not fall back at once" changed_nothing
+watch_at -590 report-1
+watch_at -565 report-1
+check "falls back once the standby has been silent for the set time since the step" cleared
+show_output_on_failure "$before"
+
+before=$failures
+setup "a clock set back while the primary waits for its standby to settle"
+standby "" streaming report-1
+watch
+forget_calls
+watch_at -600 report-2
+watch_at -580 report-3
+check "does not restore early" changed_nothing
+watch_at -569 report-4
+check "restores once the standby has been healthy for the set time since the step" restored
+show_output_on_failure "$before"
+
+two="FIRST 1 (machine_b, machine_c)"
+before=$failures
+setup "a node with two standbys, in sync"
+STUB_PEERS="machine_b machine_c"
+standby "$two" streaming report-1
+forget_calls
+watch
+check "leaves the setting, which names the first of them that is connected" changed_nothing
+show_output_on_failure "$before"
+
+before=$failures
+setup "a node with two standbys, asynchronous, one of them healthy for the set time"
+STUB_PEERS="machine_b machine_c"
+standby "" streaming report-1
+watch
+forget_calls
+watch_at 31 report-2
+check "waits for the first of them that is connected" \
+  called "^docker ALTER SYSTEM SET synchronous_standby_names = 'FIRST 1 \(machine_b, machine_c\)'$"
+show_output_on_failure "$before"
 
 before=$failures
 setup "an argument"

@@ -154,6 +154,11 @@ machine's address on Servers.com's private network, which routes between the two
   - **A setting that names anything but the node's standby is cleared at once.** A standby's cluster
     is a copy of its primary's, setting included, so a promoted machine starts out waiting for its
     own name.
+  - **A machine that stops being watched has the setting cleared first.** The setting outlives a
+    restart, so one left on a machine taken off the peer link, or whose `node.conf` turns Postgres
+    off, would keep every commit waiting once its standby went away. Reconcile gives the watcher
+    one last run before it disables the timer. Removing the watcher from the repository is the one
+    case no run can cover: clear `synchronous_standby_names` on the primary before that merges.
 
 A primary that has fallen back commits alone, and what it writes then is not on the standby. The
 metric and its alert say so, which is how an operator knows before a promotion

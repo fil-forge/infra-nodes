@@ -49,9 +49,10 @@
 #                                                switched, since its last boot
 #
 # A standby reports the first alone. A machine that publishes no Postgres to
-# its peers, or whose node.conf turns Postgres off, gets no file. While
-# Postgres is stopped or does not answer, the file keeps its last values and
-# goes stale.
+# its peers, or whose node.conf turns Postgres off, gets no file, and a
+# Postgres still running on it has the setting cleared: reconcile gives the
+# watcher one last run before it disables the timer. While Postgres is stopped
+# or does not answer, the file keeps its last values and goes stale.
 #
 # Runs from filone-postgres-sync.timer every five seconds, which reconcile
 # enables where it applies. It prints a line only when it switches. Run it by
@@ -79,19 +80,26 @@ filone_init
 # Wherever a Postgres may run on the peer link, whatever this machine's role:
 # a machine that came back from a reboot without the active role still runs
 # the Postgres Docker started, with the setting it had.
+#
+# A machine that publishes no Postgres to its peers, or whose node.conf turns
+# Postgres off, should have no standby to wait for. A Postgres that still runs
+# on one gets the same look with no standby to name, which clears a setting
+# left from before: nothing watches it once reconcile has disabled the timer.
 PROM="$FILONE_METRICS_DIR/postgres_replication.prom"
-if ! postgres_peer_link || ! machine_runs_postgres; then
-  rm -f "$PROM"
-  exit 0
-fi
+watching=1
+{ postgres_peer_link && machine_runs_postgres; } || watching=0
 
 container="$(postgres_container)" || die "could not ask Docker for the Postgres container"
-[ -n "$container" ] || exit 0
+if [ -z "$container" ]; then
+  [ "$watching" -eq 1 ] || rm -f "$PROM"
+  exit 0
+fi
 
 # What synchronous_standby_names should say while the standby is healthy: one
 # standby by its name, the first that is connected of several, and nothing on
 # a node with no other machine. The same names as SQL string literals.
-peers="$(postgres_peer_names)"
+peers=""
+[ "$watching" -eq 0 ] || peers="$(postgres_peer_names)"
 wanted="" peer_list=""
 for peer in $peers; do
   wanted+="${wanted:+, }$peer"
@@ -153,7 +161,11 @@ if [ "$in_recovery" = t ]; then
   # The counts are a primary's. One left from before this machine was
   # replaced must not count once it is promoted.
   rm -rf "$FILONE_POSTGRES_SYNC_DIR"
-  write_report "$(gauge postgres_replication_primary 0 "$primary_help")"
+  if [ "$watching" -eq 1 ]; then
+    write_report "$(gauge postgres_replication_primary 0 "$primary_help")"
+  else
+    rm -f "$PROM"
+  fi
   exit 0
 fi
 [ "$in_recovery" = f ] || die "Postgres did not say whether it is in recovery: '$in_recovery'"
@@ -180,6 +192,15 @@ write_count() { # write_count <name> <value>...
     echo "WARNING: could not write $file" >&2
 }
 forget_count() { rm -f "$FILONE_POSTGRES_SYNC_DIR/$1"; }
+# A count that says since when something has held. One later than now was
+# stored before the clock was set back: it reads as no count and starts again,
+# or a silent standby would count as fresh for as long as the step was.
+read_since() { # read_since <name>
+  local since
+  since="$(read_count "$1")"
+  [ -z "$since" ] || [ "$since" -le "$now" ] || since=""
+  printf '%s' "$since"
+}
 
 # Since when the standby's last report has stood: the time of the first run
 # that saw this report. The file's second line is the report itself.
@@ -187,7 +208,7 @@ reply_since=""
 if [ -n "$reply" ]; then
   seen=""
   { seen="$(sed -n 2p "$FILONE_POSTGRES_SYNC_DIR/reply")"; } 2>/dev/null || true
-  [ "$seen" != "$reply" ] || reply_since="$(read_count reply)"
+  [ "$seen" != "$reply" ] || reply_since="$(read_since reply)"
   if [ -z "$reply_since" ]; then
     reply_since="$now"
     write_count reply "$now" "$reply"
@@ -210,7 +231,7 @@ unavailable_since=""
 if [ "$available" -eq 1 ]; then
   forget_count unavailable-since
 else
-  unavailable_since="$(read_count unavailable-since)"
+  unavailable_since="$(read_since unavailable-since)"
   if [ -z "$unavailable_since" ]; then
     unavailable_since="$now"
     [ "$state" != streaming ] || [ "$replays" != t ] || [ -z "$reply_since" ] ||
@@ -222,7 +243,7 @@ healthy_since=""
 if [ "$healthy" -eq 0 ]; then
   forget_count healthy-since
 else
-  healthy_since="$(read_count healthy-since)"
+  healthy_since="$(read_since healthy-since)"
   if [ -z "$healthy_since" ]; then
     healthy_since="$now"
     write_count healthy-since "$now"
@@ -280,4 +301,8 @@ report=(
 switched="$(read_count last-switch)"
 [ -z "$switched" ] || report+=("$(gauge postgres_replication_last_switch_timestamp_seconds "$switched" \
   "When this machine last switched between synchronous and asynchronous replication, Unix time.")")
-write_report "${report[@]}"
+if [ "$watching" -eq 1 ]; then
+  write_report "${report[@]}"
+else
+  rm -f "$PROM"
+fi
