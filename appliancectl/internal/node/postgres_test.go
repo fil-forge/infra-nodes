@@ -161,7 +161,7 @@ func postgresHost(t *testing.T, server *postgresServer, network, address string)
 const anySocket = "/run/fil-one/postgres/.s.PGSQL.5432"
 
 func TestQueryAsksPostgresOverItsSocketAsAdmin(t *testing.T) {
-	server := &postgresServer{rows: [][][]byte{{[]byte("t"), []byte("0/5000060"), nil}, {[]byte("f"), nil, nil}}}
+	server := &postgresServer{asksFor: true, password: "unset", rows: [][][]byte{{[]byte("t"), []byte("0/5000060"), nil}, {[]byte("f"), nil, nil}}}
 	h, wait := postgresHost(t, server, "unix", anySocket)
 	row, err := h.Postgres.Query("SELECT any", time.Minute)
 	if want := []string{"t", "0/5000060", ""}; err != nil || !reflect.DeepEqual(row, want) {
@@ -171,8 +171,8 @@ func TestQueryAsksPostgresOverItsSocketAsAdmin(t *testing.T) {
 	if want := map[string]string{"user": "admin", "database": "admin", "application_name": "appliancectl"}; !reflect.DeepEqual(server.startup, want) {
 		t.Errorf("connected with %v, want %v", server.startup, want)
 	}
-	if server.statement != "SELECT any" {
-		t.Errorf("asked %q", server.statement)
+	if server.password != "" || server.statement != "SELECT any" {
+		t.Errorf("sent a password: %t, asked %q", server.password != "", server.statement)
 	}
 }
 
