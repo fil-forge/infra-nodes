@@ -10,11 +10,30 @@ Each machine installs `appliancectl` by itself on a reconcile pass
 ([how it reaches a machine](../appliancectl.md#how-it-reaches-a-machine)). `appliancectl version`
 says whether this one has.
 
-The commands ask Postgres over [its socket on the host](../../README.md#postgress-socket), so the
-machine's platform has to have deployed since the socket was added. Until then a command that has to
-ask Postgres refuses and changes nothing: it says that it cannot connect to the socket, or that the
-container does not bind it. `scripts/host/deploy-platform.sh` recreates the container with it. Like
-any platform change, that stops the apps and restarts Postgres, once on each machine.
+The commands ask Postgres over [its socket on the host](../../README.md#postgress-socket), which its
+container has once the platform has deployed with it. Before that, a command that has to ask a
+running Postgres refuses and changes nothing, saying that it cannot connect to the socket. On the
+primary and on a standby that streams, `scripts/host/deploy-platform.sh` recreates the container
+with it. Like any platform change, that stops the apps and restarts Postgres, once on each machine.
+On a machine whose Postgres is stopped, `rejoin` makes the container anew itself, without starting
+it.
+
+## Do not deploy a machine that stepped down
+
+A platform deploy starts a stopped Postgres, and a reconcile pass deploys the platform when it finds
+one. The cluster of a machine that stepped down, or that was replaced, has no `standby.signal` until
+`rejoin` writes it, so a deploy brings it up **as a primary on the old timeline**. The node then has
+two Postgres servers that take writes, and that cluster can no longer follow the new primary in
+place: `rejoin` moves it aside and copies the whole cluster.
+
+So keep passes out from before `step-down` until `rejoin` has finished:
+
+```sh
+systemctl stop filone-reconcile.timer
+flock /run/fil-one/deploy.lock systemctl stop filone-reconcile.service
+```
+
+`systemctl start filone-reconcile.timer` turns them on again.
 
 The commands cover Postgres alone. OpenBao moves first, with its own scripts, and the apps follow
 with `active-role.sh` ([the active role record](../decisions/2026-12-active-role.md)).
@@ -27,9 +46,12 @@ steps below move it from machine `a` to machine `b`.
 
 1. [Switch over OpenBao](switch-over-openbao.md) to `b`.
 
-2. On `a`, give up the active role, which stops the apps, then stop Postgres:
+2. On `a`, [keep reconcile passes out](#do-not-deploy-a-machine-that-stepped-down), give up the active
+   role, which stops the apps, then stop Postgres:
 
    ```sh
+   systemctl stop filone-reconcile.timer
+   flock /run/fil-one/deploy.lock systemctl stop filone-reconcile.service
    scripts/host/active-role.sh stand-down
    appliancectl postgres step-down
    ```
@@ -50,6 +72,7 @@ steps below move it from machine `a` to machine `b`.
 
    ```sh
    appliancectl postgres rejoin b
+   systemctl start filone-reconcile.timer
    ```
 
    A cluster that stepped down cleanly follows the new primary in place, within seconds. The
@@ -66,7 +89,7 @@ The node is without a standby from step 2 until step 4.
   primary stopped. Start the old primary's Postgres again, let the standby catch up, and step down
   once more.
 - **To go back before the promotion:** on `a`, `docker start filone-platform-postgres-1` and
-  `scripts/host/active-role.sh resume`.
+  `scripts/host/active-role.sh resume`, then start `filone-reconcile.timer`.
 
 ## After the primary is lost
 
@@ -115,6 +138,9 @@ until it is brought back as the standby, below.
 - **"this machine's OpenBao does not lead the node"**: step 3 has not run, or did not finish.
 - **"did not finish the promotion within 60 seconds"**: Postgres is still replaying what it had
   received. Run the command again; it goes on from where Postgres is.
+- **"it is not known whether it did"**: Postgres did not answer within 90 seconds, or the connection
+  broke. It may have promoted, or may still do so. Run the command again: on a Postgres that is the
+  primary it only clears the inherited setting.
 
 ## Bring the old primary back as the standby
 
@@ -153,6 +179,10 @@ holds the active role. The steps below bring machine `a` back after `b` was prom
 
 - **"has not been promoted"**: `b`'s Postgres is still a standby of this cluster. Promote it first,
   or start this machine's Postgres again with `docker start filone-platform-postgres-1`.
+- **"Do not deploy it before that"**: the Postgres container predates the socket, and so does the
+  checkout. Nothing was started. Update the checkout without deploying it, then run `rejoin` again.
+- **"could not make the Postgres container anew"**: `docker compose` says why above it. Nothing was
+  started. Fix that and run `rejoin` again.
 - **"the primary is here"**: a standby still streams from this machine. Nothing was replaced.
 - **The copy failed**: the old cluster is where the command said. Fix what the seed reported and run
   `scripts/host/seed-postgres-standby.sh b`.

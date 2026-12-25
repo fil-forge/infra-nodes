@@ -148,11 +148,12 @@ CGO_ENABLED=0 GOOS=linux go test -tags systemdlive -c -o node.test ./internal/no
 ```
 
 `scripts/dev/test-appliancectl-postgres.sh` runs the Postgres commands against two real Postgres
-servers, a primary and a standby that streams from it, with Docker, systemd and OpenBao replaced. It
-also shows that the socket refuses every user but root and Postgres's own. The tests are in
-`internal/postgresrole/postgresrole_live_test.go`, behind the build tag `postgreslive`. The script
-needs Docker with the images `postgres:18` and `ubuntu:24.04`, runs the tests in a Linux container,
-and removes what it creates:
+servers, a primary and a standby that streams from it, with systemd and OpenBao replaced. They go
+through a whole planned move, in which the commands stop, read and start the primary's container
+themselves. It also shows that the socket refuses every user but root and Postgres's own. The tests
+are in `internal/postgresrole/postgresrole_live_test.go`, behind the build tag `postgreslive`. The
+script needs Docker with the images `postgres:18` and `ubuntu:24.04`, runs the tests in a Linux
+container that has Docker's socket, and removes what it creates:
 
 ```bash
 scripts/dev/test-appliancectl-postgres.sh
