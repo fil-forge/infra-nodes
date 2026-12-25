@@ -139,7 +139,8 @@ have is gone. To keep those blobs, copy them off before the machine reaches the 
 ## When the copy is behind
 
 The alert fires when a standby's copy is more than fifteen minutes behind, or has never been
-complete. A first copy fires it for as long as it takes. On the machine that pulls:
+complete. A first copy fires it for as long as it takes: the machine reports
+`piri_blob_sync_seeding 1` from before its first transfer starts. On the machine that pulls:
 
 ```sh
 journalctl -u filone-blob-sync.service -n 50

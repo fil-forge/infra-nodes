@@ -974,7 +974,8 @@ gave up the role and still holds the node's blobs, removes its file, so only a c
 
 | Metric | Value |
 |---|---|
-| `piri_blob_sync_complete_until_timestamp_seconds` | the start of the machine's last pass that succeeded, as Unix time: its copy holds every blob older than that. Missing until a first pass has succeeded |
+| `piri_blob_sync_complete_until_timestamp_seconds` | the start of the machine's last pass that succeeded, as Unix time: its copy holds every blob older than that. Missing while the copy is seeding |
+| `piri_blob_sync_seeding` | 1 while the machine's copy has never been complete, or is being built again; else 0. Written before the first transfer starts, which can take hours |
 | `piri_blob_sync_last_pass_timestamp_seconds` | when the last pass ended, successful or not |
 | `piri_blob_sync_last_pass_exit_code` | rsync's exit status in the last pass: 0 and 24 are success, and -1 is a pass that stopped before rsync ran. The runbook lists the others |
 | `piri_blob_sync_pass_duration_seconds` | how long the last pass took |
@@ -984,7 +985,7 @@ How far behind a standby's copy is, and a standby whose copy has never been comp
 
 ```promql
 time() - piri_blob_sync_complete_until_timestamp_seconds
-piri_blob_sync_last_pass_timestamp_seconds unless on (node, filone_machine) piri_blob_sync_complete_until_timestamp_seconds
+piri_blob_sync_seeding == 1
 ```
 
 A timer that stopped leaves its file in place, so the first query grows then too. A machine whose

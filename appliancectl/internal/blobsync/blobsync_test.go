@@ -43,8 +43,10 @@ type machine struct {
 	timerEnabled bool
 	// What the other machine answers when asked what it is; "" is no answer.
 	peerState string
-	// What rsync found when it ran: whether the seeding marker was there.
+	// What rsync found when it ran: whether the seeding marker was there, and
+	// the report's series.
 	seedingAtRsync bool
+	reportAtRsync  string
 }
 
 // noon is when a test's first clock reading is. Each reading is seven seconds
@@ -184,6 +186,7 @@ func (m *machine) answer(command node.Command) node.Result {
 		}
 		_, err := os.Stat(m.path("control/blob-sync-seeding"))
 		m.seedingAtRsync = err == nil
+		m.reportAtRsync = m.samples()
 		return node.Result{Code: m.rsyncExit, Stderr: "rsync's own words\n",
 			Stdout: "Number of files: 10\nTotal transferred file size: 1234 bytes\n"}
 	case line == "sshd -T":
@@ -658,6 +661,7 @@ func TestPullMirrorsEveryPirisStoresAndReportsTheCopyAsCompleteUpToItsStart(t *t
 	}
 	m.made(m.rsync("--delete-before "))
 	want := fmt.Sprintf(`piri_blob_sync_complete_until_timestamp_seconds %d
+piri_blob_sync_seeding 0
 piri_blob_sync_last_pass_timestamp_seconds %d
 piri_blob_sync_last_pass_exit_code 0
 piri_blob_sync_pass_duration_seconds 7
@@ -716,6 +720,7 @@ func TestPullThatFailsKeepsWhatTheCopyWasCompleteUpTo(t *testing.T) {
 			}
 			m.hasFile(seeding, false)
 			want := fmt.Sprintf(`piri_blob_sync_complete_until_timestamp_seconds %d
+piri_blob_sync_seeding 0
 piri_blob_sync_last_pass_timestamp_seconds %d
 piri_blob_sync_last_pass_exit_code %d
 piri_blob_sync_pass_duration_seconds 7
@@ -781,7 +786,7 @@ func TestPullLeavesOutWhatACopyThatIsSeedingWasCompleteUpTo(t *testing.T) {
 	m.write(seeding, "")
 	m.rsyncExit = 23
 	m.refuses(m.run(Pull), "rsync ended with status 23")
-	if got := m.samples(); strings.Contains(got, "complete_until") {
+	if got := m.samples(); strings.Contains(got, "complete_until") || !strings.Contains(got, "piri_blob_sync_seeding 1\n") {
 		t.Errorf("reported\n%s", got)
 	}
 }
@@ -927,5 +932,16 @@ func TestServeTellsItsPeerWhatThisMachineIs(t *testing.T) {
 				t.Errorf("answered %q, not %q", got, test.state+"\n")
 			}
 		})
+	}
+}
+
+func TestPullReportsACopyAsSeedingBeforeItsFirstTransferStarts(t *testing.T) {
+	m := trusted(t, "b")
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	// A first copy takes hours, and a pass a claim stops never reports.
+	if m.reportAtRsync != "piri_blob_sync_seeding 1" {
+		t.Errorf("while rsync ran the report held\n%q", m.reportAtRsync)
 	}
 }

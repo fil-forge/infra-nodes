@@ -182,6 +182,13 @@ func (p *pass) run(peer node.Peer) error {
 			return err
 		}
 	}
+	// A first copy takes hours and a pass that a claim stops never reports, so
+	// a copy that is seeding says so before its transfer starts.
+	if isSeeding(h) {
+		if err := node.WriteDurably(promFile(h), gauge("piri_blob_sync_seeding", seedingHelp, 1), 0o644, nil); err != nil {
+			return err
+		}
+	}
 
 	// -R keeps each store at its path under the data directory. --whole-file:
 	// a blob never changes, so there is no delta to look for. --delete-before,
@@ -214,24 +221,34 @@ func (p *pass) run(peer node.Peer) error {
 	return nil
 }
 
+const seedingHelp = "1 while this machine's copy of the Piri blobs has never been complete, or is being built again."
+
+// isSeeding reports whether this machine's copy has never been complete: no pass
+// has succeeded, or the copy is marked as being built again.
+func isSeeding(h *node.Host) bool { return !exists(pulledStamp(h)) || exists(seedingMarker(h)) }
+
+func gauge(name, help string, value int64) string {
+	return fmt.Sprintf("# HELP %[1]s %[2]s\n# TYPE %[1]s gauge\n%[1]s %[3]d\n", name, help, value)
+}
+
 // report writes the pass for Alloy's textfile collector. Alloy adds the node and
 // machine labels.
 func (p *pass) report() error {
 	end := p.h.Now()
 	var b strings.Builder
-	gauge := func(name, help string, value int64) {
-		fmt.Fprintf(&b, "# HELP %[1]s %[2]s\n# TYPE %[1]s gauge\n%[1]s %[3]d\n", name, help, value)
-	}
-	// A copy that is seeding again is complete up to nothing.
-	if content, err := os.ReadFile(pulledStamp(p.h)); err == nil && !exists(seedingMarker(p.h)) {
+	seeding := int64(0)
+	if isSeeding(p.h) {
+		seeding = 1
+	} else if content, err := os.ReadFile(pulledStamp(p.h)); err == nil {
 		if until, err := time.Parse(time.RFC3339, strings.TrimSpace(string(content))); err == nil {
-			gauge("piri_blob_sync_complete_until_timestamp_seconds",
-				"Unix time this machine's copy of the Piri blobs is complete up to: the start of its last pass that succeeded.", until.Unix())
+			b.WriteString(gauge("piri_blob_sync_complete_until_timestamp_seconds",
+				"Unix time this machine's copy of the Piri blobs is complete up to: the start of its last pass that succeeded.", until.Unix()))
 		}
 	}
-	gauge("piri_blob_sync_last_pass_timestamp_seconds", "Unix time the last pass ended.", end.Unix())
-	gauge("piri_blob_sync_last_pass_exit_code", "rsync's exit status in the last pass, or -1 when the pass ended before rsync ran.", int64(p.exit))
-	gauge("piri_blob_sync_pass_duration_seconds", "How long the last pass took.", int64(end.Sub(p.start).Seconds()))
-	gauge("piri_blob_sync_pass_received_bytes", "Bytes of the files the last pass copied.", p.received)
+	b.WriteString(gauge("piri_blob_sync_seeding", seedingHelp, seeding))
+	b.WriteString(gauge("piri_blob_sync_last_pass_timestamp_seconds", "Unix time the last pass ended.", end.Unix()))
+	b.WriteString(gauge("piri_blob_sync_last_pass_exit_code", "rsync's exit status in the last pass, or -1 when the pass ended before rsync ran.", int64(p.exit)))
+	b.WriteString(gauge("piri_blob_sync_pass_duration_seconds", "How long the last pass took.", int64(end.Sub(p.start).Seconds())))
+	b.WriteString(gauge("piri_blob_sync_pass_received_bytes", "Bytes of the files the last pass copied.", p.received))
 	return node.WriteDurably(promFile(p.h), b.String(), 0o644, nil)
 }
