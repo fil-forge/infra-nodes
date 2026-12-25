@@ -36,6 +36,7 @@ type machine struct {
 	row         []string // what Postgres answers
 	postgresErr error
 	asked       bool // Postgres was asked anything
+	claims      bool // the machine takes the role while the checks run
 	sealed      bool
 	baoDown     bool
 	lookup      string // what OpenBao says about the host token; "" refuses it
@@ -221,11 +222,27 @@ type postgres struct {
 
 func (p postgres) Query(statement string, _ time.Duration) ([]string, error) {
 	p.asked = true
+	if p.claims {
+		p.active = true
+	}
 	p.wait("postgres")
 	if statement != "SELECT pg_is_in_recovery(), (SELECT status FROM pg_stat_wal_receiver)" {
 		return nil, fmt.Errorf("unexpected statement: %s", statement)
 	}
 	return p.row, p.postgresErr
+}
+
+// A claim can complete while the checks run.
+func TestCheckLeavesNoReportOnAMachineThatTookTheRoleMeanwhile(t *testing.T) {
+	m := newMachine(t)
+	m.write(report, "filone_standby_ready 1\n")
+	m.sealed, m.claims = true, true
+	if err := m.check(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(m.path(report)); !m.asked || !os.IsNotExist(err) || m.out.Len() != 0 {
+		t.Errorf("ran the checks: %t, report: %v, printed %q", m.asked, err, m.out.String())
+	}
 }
 
 type docker struct {
