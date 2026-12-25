@@ -52,6 +52,7 @@ func newBaoConfig(address string, limit time.Duration) (*api.Config, *http.Trans
 	}
 	config.Address, config.Timeout, config.MaxRetries = address, limit, 0
 	transport := config.HttpClient.Transport.(*http.Transport)
+	transport.Proxy = nil
 	transport.DisableKeepAlives = true
 	return config, transport, nil
 }
@@ -63,7 +64,6 @@ func (h *Host) baoAnonymous() (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport.Proxy = nil
 	transport.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
 		// A standby that cannot forward a write redirects it to the leader. That is
 		// no answer of this machine's.

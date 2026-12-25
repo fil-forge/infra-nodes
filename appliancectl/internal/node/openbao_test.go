@@ -25,6 +25,25 @@ const (
 	peerAddress = "192.0.2.20" // a documentation address (RFC 5737)
 )
 
+// Every test runs with a proxy in the environment, set before the first request
+// because net/http reads it once. newTestHost fails a test that connects to it.
+func TestMain(m *testing.M) {
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy"} {
+		os.Setenv(name, "http://192.0.2.99:3128")
+	}
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
+		os.Unsetenv(name)
+	}
+	os.Exit(m.Run())
+}
+
+func TestPeerIsAskedDirectlyWithAProxyInTheEnvironment(t *testing.T) {
+	h, peer := newPeer(t, answer(map[string]string{"/v1/sys/leader": leading}))
+	if !h.PeerLeads(peer) {
+		t.Error("did not reach the peer")
+	}
+}
+
 // newTestHost is machine a. Its connections of a network, "unix" or "tcp", reach
 // the listener given for it.
 func newTestHost(t *testing.T, listeners map[string]net.Listener) (*Host, Peer) {
