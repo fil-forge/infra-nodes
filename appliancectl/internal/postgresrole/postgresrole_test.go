@@ -933,8 +933,9 @@ func TestRejoin(t *testing.T) {
 		m, f, _ := aReplacedPrimary(t)
 		f.receiver, f.losesDocker = "", true
 		err := Rejoin(m, []string{"a"})
-		if err == nil || !strings.Contains(err.Error(), "Docker does not answer") {
-			t.Errorf("error = %v, want one that says Docker does not answer", err)
+		const says = "whether the Postgres that does not stream still runs, so nothing was moved: could not ask Docker for the Postgres container: Docker does not answer"
+		if err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("error = %v, want one that says %q", err, says)
 		}
 		wantCalls(t, f,
 			"take deploy lock",
