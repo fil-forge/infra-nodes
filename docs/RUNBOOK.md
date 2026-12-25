@@ -1271,6 +1271,9 @@ the certificate the machines pin, and says what the pin alert means.
 [Switch staging's entry point between its machines](runbook/switch-staging-entry-point.md) routes
 staging's clients to machine b and back.
 
+[Seed a machine's Postgres as a standby](runbook/seed-postgres-standby.md) copies the active
+machine's Postgres cluster to the standby and starts it streaming.
+
 When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
 the standby's OpenBao the leader.
 [Rejoin the machine that led before](runbook/rejoin-openbao.md) then brings that machine back as a

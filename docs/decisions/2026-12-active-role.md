@@ -107,8 +107,12 @@ On two bare-metal servers, with stand-ins for Ingot, Piri and central:
 
 ## What is not here yet
 
-- A gate for Postgres. A replaced machine still starts its old Postgres as a primary; its apps stay
-  stopped, so nothing writes to it. The gate comes with replication to the standby.
+- A gate for Postgres. A deploy starts Postgres only on the machine that holds the role and on one
+  whose cluster holds `standby.signal`
+  ([the machines record](2026-12-machines-of-a-node.md#what-lives-where)), so it starts neither an
+  empty cluster nor a replaced one. Docker still starts a replaced machine's old Postgres as a
+  primary at boot; its apps stay stopped, so nothing writes to it. The gate comes with promotion
+  ([sc-1545](https://app.shortcut.com/filone/story/1545)).
 - A machine that keeps running while it is cut off from its peer. Only powering it off before a
   promotion protects against two active machines then.
 - The standby's single-writer timers, `provision-apps.sh --standby`, and the cleanup of Ingot's and
