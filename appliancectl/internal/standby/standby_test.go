@@ -272,6 +272,14 @@ func (m *machine) runAppsAfterPull(pulledAgo time.Duration) {
 	m.age("control/active-role-claimed", -time.Hour)
 }
 
+// rejoinAfterRunningApps makes this machine's OpenBao a non-voter again, and
+// then the other machine silent.
+func (m *machine) rejoinAfterRunningApps(pulledAgo time.Duration) {
+	m.runAppsAfterPull(pulledAgo)
+	m.write("control/openbao-non-voter", "any text\n")
+	m.unreachable = []string{"192.0.2.10:8210"}
+}
+
 func (m *machine) wait(who string) {
 	if m.hangs == who {
 		<-m.release
@@ -549,6 +557,9 @@ func TestCheckPassesWith(t *testing.T) {
 			m.runAppsAfterPull(time.Hour)
 			m.unreachable = []string{"192.0.2.10:8210"}
 		},
+		"a fresh copy on a standby whose peer gives no answer": func(m *machine) {
+			m.rejoinAfterRunningApps(14 * time.Minute)
+		},
 		"a fresh copy, though it ran the apps before the peer was promoted": func(m *machine) { m.runAppsAfterPull(14 * time.Minute) },
 		"free space at the reserve of the blob sync":                        func(m *machine) { m.free = 50 },
 	} {
@@ -678,6 +689,9 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 			m.runAppsAfterPull(time.Minute)
 			m.write("control/blob-sync-seeding", "")
 		}, "machine a holds the role, and this machine has not pulled from it since it last ran the apps"},
+		"blobs of its own on a machine that rejoined, beside a silent peer": {"blob_copy", func(m *machine) {
+			m.rejoinAfterRunningApps(time.Hour)
+		}, "this machine's OpenBao is a non-voter, so it is a standby again, and it has not pulled from machine a since it last ran the apps"},
 		"blobs of its own, never a copy, that a peer has replaced": {"blob_copy", func(m *machine) {
 			m.runAppsAfterPull(0)
 			m.remove(pulled)
