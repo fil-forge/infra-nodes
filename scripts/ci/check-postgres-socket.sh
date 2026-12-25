@@ -8,13 +8,20 @@
 # Whoever connects to the socket in /run/fil-one/postgres is admin without a
 # password. So the platform's Postgres has to create it with
 # unix_socket_permissions=0700, and no other service may bind it, its directory
-# or a directory above that. The one exception is a bind of the whole host,
+# or a directory above that, as a bind, as a volume over a host directory, or by
+# taking the mounts of Postgres or of a container named outside the project. The one exception is a bind of the whole host,
 # which Alloy has beside Docker's own socket: that is root's reach already.
 set -euo pipefail
 
 bad="$(jq -r '
   "/run/fil-one/postgres" as $dir
-  | .name as $project
+  # Whether a host path is the directory, in it or above it. /var/run is a link
+  # to /run on the hosts.
+  | def exposes: sub("/+$"; "") | sub("^/var/run(?=/|$)"; "/run") as $path
+      | ($path + "/" | startswith($dir + "/")) or ($dir | startswith($path + "/"));
+  ((.volumes // {} | to_entries[] | select(.value.driver_opts.device // "" | . != "" and exposes)
+    | "volume \(.key): is \(.value.driver_opts.device), which holds the Postgres socket"),
+  (.name as $project
   | .services // {} | to_entries[] | .key as $service | .value
   | ($project == "filone-platform" and $service == "postgres") as $is_postgres
   | (.volumes // []) as $volumes
@@ -30,12 +37,11 @@ bad="$(jq -r '
         else "\($service): needs a bind of \($dir) at /var/run/postgresql" end)
     else
       ($volumes[] | select(.type == "bind") | .source as $source
-        | select($source != "/" and
-            (($source + "/" | startswith($dir + "/")) or ($dir | startswith($source + "/"))))
+        | select($source != "/" and ($source | exposes))
         | "binds \($source)"),
-      ((.volumes_from // [])[] | select(split(":")[0] == "postgres") | "takes the mounts of \(.)")
+      ((.volumes_from // [])[] | select(startswith("container:") or split(":")[0] == "postgres") | "takes the mounts of \(.)")
       | "\($service): \(.), which gives it the Postgres socket"
-    end
+    end))
 ')"
 
 [ -z "$bad" ] && exit 0
