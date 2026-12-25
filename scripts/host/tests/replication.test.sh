@@ -63,9 +63,9 @@ not() { ! "$@"; }
 BIN="$WORK/bin"
 mkdir -p "$BIN"
 
-# `exec ... sh -c <script>` is the pg_hba.conf edit: it runs here, with PGDATA
-# the case's own directory. `kill` is the reload, which fails while
-# reload-fails is there.
+# `exec ... sh -c <script>` with a `kill -HUP` is the reload, which fails while
+# reload-fails is there. Any other is the pg_hba.conf edit: it runs here, with
+# PGDATA the case's own directory.
 cat >"$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >>"$STUB_STATE/calls"
@@ -74,8 +74,10 @@ case "$1" in
   exec)
     while [ "$#" -gt 0 ] && [ "$1" != sh ]; do shift; done
     [ "${1:-}" = sh ] || exit 2
-    PGDATA="$STUB_STATE/pgdata" sh "$2" "$3" ;;
-  kill) [ ! -e "$STUB_STATE/reload-fails" ] ;;
+    case "$3" in
+      *"kill -HUP"*) [ ! -e "$STUB_STATE/reload-fails" ] ;;
+      *) PGDATA="$STUB_STATE/pgdata" sh "$2" "$3" ;;
+    esac ;;
   *) exit 2 ;;
 esac
 STUB
@@ -178,6 +180,8 @@ called() { grep -qE -- "$1" "$STUB_STATE/calls"; }
 count_calls() { [ "$(grep -cE -- "$1" "$STUB_STATE/calls")" -eq "$2" ]; }
 holds() { [ "$(cat "$1" 2>/dev/null)" = "$2" ]; }
 tls="control/postgres-tls"
+# The reload: a signal sent from inside the container.
+reload="^docker exec cid-postgres sh -c kill -HUP"
 hba_line() { grep -qxF -- "$1" "$STUB_STATE/pgdata/pg_hba.conf"; }
 hba_lines() { [ "$(wc -l <"$STUB_STATE/pgdata/pg_hba.conf")" -eq "$1" ]; }
 
@@ -188,11 +192,14 @@ check "copies the key" holds "$STUB_STATE/$tls/server.key" key-a
 check "gives the key to Postgres's user alone" called "^install -m 0600 -o 999 -g 999 .*/openbao.key "
 check "copies the certificate" holds "$STUB_STATE/$tls/server.crt" certificate-a
 check "copies the peers' pins" holds "$STUB_STATE/$tls/peers.crt" certificate-b
-check "reloads Postgres, which reads them again" called "^docker kill -s HUP cid-postgres$"
+check "reloads Postgres, which reads them again" called "$reload"
+# Docker takes any `docker kill` for a stop by hand, and restart: unless-stopped
+# then leaves a Postgres that crashes down.
+check "with a signal Docker does not take for a stop by hand" not called "^docker kill"
 : >"$STUB_STATE/calls"
 run install_postgres_tls
 check "a second run copies nothing" not called "^install -m"
-check "and reloads nothing" not called "^docker kill"
+check "and reloads nothing" not called "$reload"
 
 setup "a rotated certificate"
 run install_postgres_tls
@@ -200,7 +207,7 @@ run install_postgres_tls
 echo certificate-a-new >"$FILONE_CONTROL_DIR/openbao-tls/openbao.crt"
 run install_postgres_tls
 check "is copied" holds "$STUB_STATE/$tls/server.crt" certificate-a-new
-check "and Postgres reloads" called "^docker kill -s HUP"
+check "and Postgres reloads" called "$reload"
 
 setup "a certificate copied while Postgres cannot be reloaded"
 touch "$STUB_STATE/reload-fails"
@@ -210,17 +217,34 @@ check "says Postgres serves the old one" said "still serves the key and certific
 rm "$STUB_STATE/reload-fails"
 : >"$STUB_STATE/calls"
 run install_postgres_tls
-check "the next run reloads, though it copies nothing" called "^docker kill -s HUP"
+check "the next run reloads, though it copies nothing" called "$reload"
 check "and succeeds" succeeded
 : >"$STUB_STATE/calls"
 run install_postgres_tls
-check "after which no run reloads" not called "^docker kill"
+check "after which no run reloads" not called "$reload"
+
+setup "a run killed between a copy and its reload"
+run install_postgres_tls
+echo certificate-a-new >"$FILONE_CONTROL_DIR/openbao-tls/openbao.crt"
+# Ends the run as a kill would, once the copy is in place.
+# shellcheck disable=SC2329 # called by install_postgres_tls, in run's subshell
+mv() {
+  command mv "$@"
+  exit 137
+}
+run install_postgres_tls
+unset -f mv
+check "leaves the copy in place" holds "$STUB_STATE/$tls/server.crt" certificate-a-new
+: >"$STUB_STATE/calls"
+run install_postgres_tls
+check "and the next run reloads, though it copies nothing" called "$reload"
+check "and succeeds" succeeded
 
 setup "the key and certificate before Postgres has started"
 rm "$STUB_STATE/container"
 run install_postgres_tls
 check "are copied" holds "$STUB_STATE/$tls/server.key" key-a
-check "with no reload" not called "^docker kill"
+check "with no reload" not called "$reload"
 check "succeeds" succeeded
 
 setup "a machine with no key on the OpenBao peer link"
@@ -256,11 +280,11 @@ check "admits the other machine to replicate, over TLS only" \
 check "admits this machine, which is the standby after a failover" \
   hba_line "hostssl replication replicator $POSTGRES_A/32 scram-sha-256"
 check "keeps the lines it found" hba_line "host all all all scram-sha-256"
-check "reloads Postgres" called "^docker kill -s HUP cid-postgres$"
+check "reloads Postgres" called "$reload"
 : >"$STUB_STATE/calls"
 run ensure_postgres_replication_access
 check "a second run adds nothing" hba_lines 3
-check "and reloads all the same, in case an earlier reload failed" called "^docker kill -s HUP"
+check "and reloads all the same, in case an earlier reload failed" called "$reload"
 
 setup "the pg_hba.conf of a machine without the active role"
 ACTIVE=0

@@ -22,15 +22,18 @@ postgres_tls_dir() {
 
 # Have the running Postgres read its configuration files again: pg_hba.conf,
 # and the key and certificate. By signal, which needs no connection, so it
-# works while Postgres is starting or has none to spare. Fails when Docker
-# cannot deliver it; a file Postgres then refuses is in Postgres's own log.
-# Does nothing when Postgres is not running, since it reads them all when it
-# starts.
+# works while Postgres is starting or has none to spare. Sent from inside the
+# container, to the postmaster postmaster.pid names: Docker takes any
+# `docker kill` for a stop by hand, and restart: unless-stopped then leaves a
+# Postgres that crashes down. Fails when the signal cannot be sent; a file
+# Postgres then refuses is in Postgres's own log. Does nothing when Postgres is
+# not running, since it reads them all when it starts.
 reload_postgres() {
   local container
   container="$(postgres_container)" || return 1
   [ -n "$container" ] || return 0
-  postgres_docker kill -s HUP "$container" >/dev/null
+  # shellcheck disable=SC2016 # expanded in the container, where PGDATA is set
+  postgres_docker exec "$container" sh -c 'kill -HUP "$(head -n 1 "$PGDATA/postmaster.pid")"' >/dev/null
 }
 
 # Copy this machine's key and certificate, and its peers' pins, from OpenBao's
@@ -57,18 +60,18 @@ install_postgres_tls() {
   copy_postgres_tls_file "$source/openbao.key" "$target/server.key" 0600
   copy_postgres_tls_file "$source/openbao.crt" "$target/server.crt" 0644
   copy_postgres_tls_file "$source/peers.crt" "$target/peers.crt" 0644
-  if [ "$changed" -eq 1 ]; then
-    echo "  Postgres's key, certificate and peer pins copied to $target"
-    : >"$pending" || die "could not write $pending"
-  fi
+  [ "$changed" -eq 0 ] || echo "  Postgres's key, certificate and peer pins copied to $target"
   [ -e "$pending" ] || return 0
   reload_postgres || die "Postgres did not reload, so it still serves the key and certificate it started with"
   rm -f "$pending"
 }
 
-# Sets the caller's `changed` when the copy differs from its source.
+# Sets the caller's `changed` when the copy differs from its source, and
+# leaves the caller's `pending` marker before it copies, so a run killed after
+# a copy still has its reload made by the next.
 copy_postgres_tls_file() { # copy_postgres_tls_file <source> <target> <mode>
   ! cmp -s "$1" "$2" || return 0
+  : >"$pending" || die "could not write $pending"
   if ! install -m "$3" -o "$FILONE_POSTGRES_UID" -g "$FILONE_POSTGRES_UID" "$1" "$2.new" ||
     ! mv "$2.new" "$2"; then
     die "could not copy $1 to $2"
