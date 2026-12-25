@@ -56,13 +56,20 @@ func Check(h *node.Host) error {
 	if err != nil {
 		return err
 	}
+	var results []result
+	if standby {
+		results = runChecks(h)
+		// A claim of the role can have completed meanwhile.
+		if standby, err = isStandby(h); err != nil {
+			return err
+		}
+	}
 	if !standby {
 		if err := os.Remove(reportFile(h)); !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	results := runChecks(h)
 	for _, r := range results {
 		if !r.ok {
 			h.Printf("%s: %s", r.name, r.reason)
