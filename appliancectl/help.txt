@@ -10,6 +10,7 @@ Usage:
   appliancectl active-role boot | reclaim | claim | release
   appliancectl blob-sync keygen | pull
   appliancectl blob-sync install | serve
+  appliancectl standby check
   appliancectl version
   appliancectl --help
 
@@ -188,3 +189,33 @@ claim records itself in active-role-claimed on the control volume. It refuses
 on a machine whose first copy never finished. It hands out a Piri's
 pdp/datastore and ipni directories and nothing else in the data directory,
 and tells a machine that gave up the role whether this one holds it.
+
+=== standby ===
+
+  appliancectl standby check      report whether this machine could take the
+                                  active role
+
+check is what filone-standby-check.timer runs, every five minutes, on both
+machines of a node. On the one that does not hold the active role it asks
+whether:
+
+  postgres_streaming   Postgres is a standby and streams from the primary
+  openbao_unsealed     OpenBao is unsealed
+  tokens               the host token has over 24 hours left, and the seal
+                       token was renewed less than 48 hours ago
+  images               every image the apps project pins is on this machine
+  certificates         Caddy serves a valid certificate for each hostname, and
+                       OpenBao's peer certificate has not expired
+  storage              the data directory is mounted with 50 GiB free, and its
+                       ZFS pool, if it is on one, is ONLINE
+  blob_copy            the copy of the Piri blobs is complete up to less than
+                       15 minutes ago; left out where blobs are in object storage
+
+It writes standby_readiness.prom for Alloy and prints one line for each check
+that fails. A standby that is not ready is no failure: check exits 0 whenever
+it wrote the report. A check that gives no answer in ten seconds fails, and the
+others still run. It changes nothing else, and needs no lock.
+
+On a machine that is no standby it removes the report and exits 0: one that
+holds the role, one whose node.conf does not set FILONE_ACTIVE_ROLE=true, and
+one of a node without exactly two machines.

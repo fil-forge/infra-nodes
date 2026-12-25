@@ -13,6 +13,11 @@ more than they run commands in order. It is a port of four scripts in `scripts/h
 `appliancectl blob-sync` has no script either. Reconcile and sshd call it, so
 [syncing the Piri blobs](runbook/sync-piri-blobs.md) needs both machines to have installed it.
 
+`appliancectl standby check` has no script. `filone-standby-check.timer` runs it every five minutes
+on both machines of a node, and it reports whether the one without the active role could take it.
+[Standby readiness](observability.md#standby-readiness) lists the checks and the metrics. Reconcile
+enables the timer once `appliancectl --help` lists the command.
+
 **The scripts are still what runs.** Each machine installs `appliancectl` by itself, and nothing
 calls it for those four yet: the runbooks, the systemd units and reconcile call the scripts. Those
 move to the binary, and the scripts are deleted, once every machine has it. Until then a change to
@@ -22,15 +27,16 @@ The binary still runs `join-openbao.sh` and `openbao-firewall.sh` from the check
 shares with the bash scripts, such as what the OpenBao permit and the gates are, are in
 `appliancectl/internal/node` and in `scripts/host/lib.sh` and `lib/openbao.sh`.
 
-## How the commands reach OpenBao, Docker and systemd
+## How the commands reach OpenBao, Postgres, Docker and systemd
 
-The commands use Go clients, so they need no `docker`, `bao`, `curl` or `systemctl` program for the
-calls below:
+The commands use Go clients, so they need no `docker`, `bao`, `psql`, `curl` or `systemctl` program
+for the calls below:
 
 | What | How |
 | --- | --- |
 | This machine's OpenBao | its API on the unix socket `/run/fil-one/bao/api.sock`, which only root and OpenBao's own user can open |
 | A peer's OpenBao | its API over HTTPS on port 8210. The client trusts the certificate in that machine's `openbao.crt` and nothing else, not the system's certificate authorities either |
+| This machine's Postgres | as `admin`, without a password, on the unix socket in `/run/fil-one/postgres`. Until the platform binds that directory into the Postgres container, Postgres does not answer there |
 | Docker | the engine's API on its socket, or at `DOCKER_HOST` when that is set. The client negotiates the API version and needs 1.40 or later |
 | systemd | D-Bus on systemd's own socket, `/run/systemd/private`, or on the system bus when that socket refuses |
 
@@ -44,8 +50,8 @@ no proxy.
 
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
 `node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, the `cp -a` that copies a
-store with its owners, and for the blob sync `ssh`, `rsync`, `rrsync` and `sshd -T`. `blob-sync
-keygen` makes its SSH key itself, without `ssh-keygen`.
+store with its owners, `zpool list` for the health of a ZFS pool, and for the blob sync `ssh`,
+`rsync`, `rrsync` and `sshd -T`. `blob-sync keygen` makes its SSH key itself, without `ssh-keygen`.
 
 ## How it reaches a machine
 

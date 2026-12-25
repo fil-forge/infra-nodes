@@ -126,6 +126,11 @@ func (d stubDocker) ListRunning() ([]string, error) {
 	return strings.Fields(output), err
 }
 
+func (d stubDocker) HasImage(image string) (bool, error) {
+	err := d.call("image", "inspect", image)
+	return err == nil, err
+}
+
 type stubSystemd struct{ stubPrograms }
 
 func (s stubSystemd) call(args ...string) error {
@@ -238,6 +243,9 @@ func TestCommandLine(t *testing.T) {
 		"a command refuses to run without root":           {[]string{"active-role", "status"}, 1, "", "ERROR: must run as root\n"},
 		"an unknown blob-sync command prints the usage":   {[]string{"blob-sync", "push"}, 2, "", usage},
 		"a blob-sync command takes no argument":           {[]string{"blob-sync", "install", "now"}, 2, "", usage},
+		"an unknown standby command prints the usage":     {[]string{"standby", "checks"}, 2, "", usage},
+		"standby check takes no argument":                 {[]string{"standby", "check", "now"}, 2, "", usage},
+		"standby check refuses to run without root":       {[]string{"standby", "check"}, 1, "", "ERROR: must run as root\n"},
 		"a blob-sync command refuses to run without root": {[]string{"blob-sync", "install"}, 1, "", "ERROR: must run as root\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
