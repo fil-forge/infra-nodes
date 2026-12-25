@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http/httptrace"
+	"sync/atomic"
 	"time"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
@@ -38,8 +40,12 @@ func Status(h *node.Host) error {
 	h.Printf("Machine %s of %s, %s", h.Machine, h.Node, formatTime(h.Now()))
 
 	answers := askPeer(h, peer)
-	asked := askAll(h, askWALPositions, askPublicEndpoint, askPostgresPort,
-		func(h *node.Host) (string, error) { return askPeerOpenBao(h, peer) })
+	// Questions with several parts end before the limit, which would drop what
+	// their first parts found.
+	soon := time.Now().Add(limit * 4 / 5)
+	asked := askAll(h, askWALPositions,
+		func(h *node.Host) (string, error) { return askPublicEndpoint(h, soon) }, askPostgresPort,
+		func(h *node.Host) (string, error) { return askPeerOpenBao(h, peer, soon) })
 	wal, public, postgres, openBao := asked[0], asked[1], asked[2], asked[3]
 	results := runChecks(h, answers)
 
@@ -212,14 +218,27 @@ func askWALPositions(h *node.Host) (string, error) {
 	return fmt.Sprintf("WAL received %s, replayed %s, last transaction %s", row[0], row[1], row[2]), nil
 }
 
-// askPublicEndpoint asks which machine answers a client.
-func askPublicEndpoint(h *node.Host) (string, error) {
+// askPublicEndpoint asks which machine answers a client. A server that takes the
+// connection has answered, whatever becomes of the request.
+func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 	host, err := h.FindPiriHostname()
 	if err != nil {
 		return "", err
 	}
-	status, err := readNodeStatus(newPublicClient(h, ""), host)
-	if err != nil {
+	ctx, cancel := context.WithDeadline(context.Background(), by)
+	defer cancel()
+	var connected atomic.Bool // after the TLS handshake
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
+	status, err := readNodeStatus(ctx, newPublicClient(h, ""), host)
+	var other otherAnswer
+	switch {
+	case errors.As(err, &other):
+		return "", err
+	case err != nil && connected.Load():
+		return "", otherAnswer{fmt.Errorf("%s accepts connections and gave no answer", host)}
+	case errors.Is(err, context.DeadlineExceeded):
+		return "", errors.New("no answer")
+	case err != nil:
 		return "", err
 	}
 	if status.Machine == "" {
@@ -250,19 +269,37 @@ func askPostgresPort(h *node.Host) (string, error) {
 	return "answers", dialPeer(h, peers[0].Address, node.PostgresPort)
 }
 
-func askPeerOpenBao(h *node.Host, peer node.Peer) (string, error) {
+// askPeerOpenBao asks whether a peer's OpenBao answers, and as much about its
+// leadership as it says in time.
+func askPeerOpenBao(h *node.Host, peer node.Peer, by time.Time) (string, error) {
 	if err := dialPeer(h, peer.Address, node.OpenBaoAPIPort); err != nil {
 		return "", err
 	}
-	switch h.PeerState(peer) {
-	case node.PeerPromoted:
-		if h.PeerLeads(peer) {
-			return "leads", nil
+	// Room for both, so that a late answer does not keep the goroutine.
+	details := make(chan string, 2)
+	go func() {
+		defer close(details)
+		switch h.PeerState(peer) {
+		case node.PeerPromoted:
+			details <- "leads or votes"
+			if h.PeerLeads(peer) {
+				details <- "leads"
+			}
+		case node.PeerNotPromoted:
+			details <- "does not lead"
 		}
-		return "votes, and does not lead now", nil
-	case node.PeerNotPromoted:
-		return "does not lead", nil
+	}()
+	found := "accepts connections, and did not say whether it leads"
+	late := time.After(time.Until(by))
+	for {
+		select {
+		case detail, more := <-details:
+			if !more {
+				return found, nil
+			}
+			found = detail
+		case <-late:
+			return found, nil
+		}
 	}
-	// It is alive all the same, which is what this is asked for.
-	return "answers, and does not say whether it leads", nil
 }

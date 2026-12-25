@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +68,7 @@ type machine struct {
 	entryPoint  string   // the machine a client reaches
 	peerLeads   string   // what machine a's OpenBao says to whether it leads
 	peerVotes   bool
+	leaderAsked atomic.Int32
 	wal         []string
 
 	hangs   string // which question never gets an answer
@@ -156,6 +158,11 @@ func newMachine(t *testing.T) *machine {
 			http.Error(w, "any text", m.entryStatus)
 			return
 		}
+		if m.hangs == "document" {
+			w.WriteHeader(http.StatusOK)
+			_ = http.NewResponseController(w).Flush()
+			m.wait("document")
+		}
 		if m.entryText != "" {
 			fmt.Fprint(w, m.entryText)
 			return
@@ -194,6 +201,10 @@ func newMachine(t *testing.T) *machine {
 		case network == "tcp" && (address == peerAddress || address == chainHost+":443" || address == registrarHost+":443"):
 			server = public
 		case network == "tcp" && address == piriHost+":443":
+			if m.hangs == "connection to the entry point" {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
 			server = entryPoint
 		case network == "tcp" && (address == "192.0.2.10:8210" || address == "192.0.2.10:5432"):
 			server = peerBao
@@ -338,6 +349,10 @@ func (m *machine) dropPostgresAddress(letter string) {
 func (m *machine) peerBao(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/v1/sys/leader":
+		m.wait("leadership")
+		if m.leaderAsked.Add(1) > 1 {
+			m.wait("leadership asked again")
+		}
 		fmt.Fprint(w, m.peerLeads)
 	case "/v1/sys/storage/raft/configuration":
 		fmt.Fprintf(w, `{"data":{"config":{"servers":[{"node_id":"any-a","voter":%t}]}}}`, m.peerVotes)

@@ -1,6 +1,7 @@
 package standby
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,7 +147,7 @@ func askCommit(h *node.Host, peer node.Peer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	status, err := readNodeStatus(newPublicClient(h, peer.Address), host)
+	status, err := readNodeStatus(context.Background(), newPublicClient(h, peer.Address), host)
 	if err != nil {
 		return "", err
 	}
