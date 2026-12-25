@@ -62,7 +62,7 @@ func readSeries(path string) (map[string]float64, error) {
 }
 
 func checkPostgresStreaming(h *node.Host) (string, error) {
-	row, err := h.Postgres.Query(streamingStatus, limit)
+	row, err := h.Postgres.Query(streamingStatus, node.StatementLimit)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("Postgres does not answer: %w", err)
