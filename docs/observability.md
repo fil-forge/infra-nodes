@@ -1098,7 +1098,8 @@ The file is rewritten on every run, so its age says whether the watcher runs. Wh
 stopped or does not answer, the file keeps its last values and goes stale; a machine that
 publishes no Postgres to its peers has none. Scrapes are a minute apart, so a fallback that lasts
 less than that can pass between two of them; the switch's line in the journal, below, is the full
-record.
+record. A primary that fails within a minute of falling back may have sent neither, so a last
+value of 1 does not prove that the standby holds every commit.
 
 A primary that commits alone. Writes made now are on one machine only, so do not promote the
 standby without reading [Seed a machine's Postgres as a standby](runbook/seed-postgres-standby.md#when-the-primary-commits-alone)
@@ -1133,7 +1134,7 @@ Each switch is one line in the unit's journal, and a run that changes nothing pr
 ```
 
 infra-central alerts on a primary that commits alone, a stale report, a slot past 80% of its cap,
-and a standby that stays unhealthy.
+and a standby that is far behind its primary.
 
 ### The Postgres WAL archive
 

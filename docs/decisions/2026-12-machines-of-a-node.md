@@ -161,8 +161,11 @@ machine's address on Servers.com's private network, which routes between the two
     case no run can cover: clear `synchronous_standby_names` on the primary before that merges.
 
 A primary that has fallen back commits alone, and what it writes then is not on the standby. The
-metric and its alert say so, which is how an operator knows before a promotion
-([Postgres's replication mode](../observability.md#postgress-replication-mode)).
+metric and its alert report it, and so does the switch's line in the journal
+([Postgres's replication mode](../observability.md#postgress-replication-mode)). Neither is proof
+before a promotion. Scrapes are a minute apart, so a primary that falls back and then fails
+between two of them leaves Central showing synchronous mode, and the promoted standby lacks
+whatever the primary committed alone.
 
 ## Moving the leader
 
