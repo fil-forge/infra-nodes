@@ -14,10 +14,11 @@ local_blob_max_bytes: ${INGOT_LOCAL_BLOB_MAX_BYTES}
 # drives' rate. A blob over the limit keeps no copy, and its reads go to Piri.
 # Without one, on 2026-12-22, copies averaged about 1.4 GB/s and the drives'
 # write delay was over 5 ms a third of the time. At 1 GB/s on 2026-12-23 it
-# stayed under 3 ms almost all day. If 1.25 GB/s holds it over 5 ms, go back
-# to 1 GB/s. The burst is Ingot's default, 1 GiB, under the 40%
-# of zfs_dirty_data_max it must stay below.
-cache_write_rate: 1250000000
+# stayed under 3 ms almost all day. At 1.25 GB/s it was fine for most of a
+# day, then on 2026-12-25 it was 9 to 15 ms for hours at a time and uploads
+# slowed with it. The burst is Ingot's default, 1 GiB, under the 40% of
+# zfs_dirty_data_max it must stay below.
+cache_write_rate: 1000000000
 log_level: info
 # Idle connections Ingot keeps to the Piri for its blob PUTs and retrieval
 # GETs (HTTP/1.1, one connection per transfer in flight), so a transfer reuses
