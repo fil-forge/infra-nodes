@@ -62,6 +62,8 @@ type machine struct {
 	peerCommit  string
 	chainStatus int
 	unreachable []string // addresses nothing answers at
+	entryText   string   // in place of a document
+	entryStatus int      // the HTTP status it answers with in place of a document
 	entryPoint  string   // the machine a client reaches
 	peerLeads   string   // what machine a's OpenBao says to whether it leads
 	peerVotes   bool
@@ -150,6 +152,14 @@ func newMachine(t *testing.T) *machine {
 	public := serve(m.public, addRoot, piriHost, chainHost, registrarHost)
 	entryPoint := serve(func(w http.ResponseWriter, _ *http.Request) {
 		m.wait("entry point")
+		if m.entryStatus != 0 {
+			http.Error(w, "any text", m.entryStatus)
+			return
+		}
+		if m.entryText != "" {
+			fmt.Fprint(w, m.entryText)
+			return
+		}
 		fmt.Fprintf(w, `{"machine":%q}`, m.entryPoint)
 	}, addRoot, piriHost)
 	peerBao := serve(m.peerBao, func(pem string) { m.write("checkout/nodes/staging/test/machines/a/openbao.crt", pem) }, "192.0.2.10")
