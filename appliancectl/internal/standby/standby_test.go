@@ -362,7 +362,15 @@ func TestCheckPassesWith(t *testing.T) {
 			m.age(caddyReport, -30*time.Second)
 			m.recordCopy(-30 * time.Second)
 		},
-		"a blob copy just under 15 minutes behind":   func(m *machine) { m.recordCopy(14 * time.Minute) },
+		"a blob copy just under 15 minutes behind": func(m *machine) { m.recordCopy(14 * time.Minute) },
+		"blobs of its own, since it ran the apps after its last pull": func(m *machine) {
+			m.recordCopy(time.Hour)
+			m.write("control/active-role-claimed", "")
+			claimed := m.now.Add(time.Hour)
+			if err := os.Chtimes(m.path("control/active-role-claimed"), claimed, claimed); err != nil {
+				m.t.Fatal(err)
+			}
+		},
 		"free space at the reserve of the blob sync": func(m *machine) { m.free = 50 },
 	} {
 		t.Run(name, func(t *testing.T) {
