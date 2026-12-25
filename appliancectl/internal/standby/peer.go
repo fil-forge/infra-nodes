@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,7 +79,7 @@ func askPeer(h *node.Host) (peerAnswers, error) {
 	now := h.Now().UTC().Truncate(time.Second)
 	if p.namesErr = answers[0].err; p.namesErr == nil {
 		p.kept.SynchronousStandbyNames = kept{answers[0].text, now}
-		if namesStandby(answers[0].text, standbyName(h)) {
+		if waitsForStandby(answers[0].text, standbyName(h)) {
 			p.kept.NamedThisMachineAt = now
 		}
 	}
@@ -92,18 +93,27 @@ func askPeer(h *node.Host) (peerAnswers, error) {
 func standbyName(h *node.Host) string { return "machine_" + h.Machine }
 
 var (
-	standbyListPattern = regexp.MustCompile(`(?is)^\s*(?:(?:FIRST|ANY)\s+)?\d+\s*\((.*)\)\s*$`)
+	standbyListPattern = regexp.MustCompile(`(?is)^\s*(?:(FIRST|ANY)\s+)?(\d+)\s*\((.*)\)\s*$`)
 	standbyNamePattern = regexp.MustCompile(`"((?:[^"]|"")*)"|([^\s,"]+)`)
 )
 
-// namesStandby reports whether a value of synchronous_standby_names lists a
-// standby: name, "name", a list with commas, n (list), FIRST n (list) or
-// ANY n (list). Postgres takes * for every standby and ignores case.
-func namesStandby(setting, standby string) bool {
+// waitsForStandby reports whether synchronous_standby_names makes every commit
+// wait for a standby. The value is a list of names, which waits for the first;
+// n (list) or FIRST n (list), which waits for the first n; or ANY n (list),
+// which waits for all only when n is their number. Postgres ignores case and
+// takes * for every standby, which on a node of two machines is this one.
+func waitsForStandby(setting, standby string) bool {
+	waited, any := 1, false
 	if list := standbyListPattern.FindStringSubmatch(setting); list != nil {
-		setting = list[1]
+		any = strings.EqualFold(list[1], "ANY")
+		waited, _ = strconv.Atoi(list[2])
+		setting = list[3]
 	}
-	for _, match := range standbyNamePattern.FindAllStringSubmatch(setting, -1) {
+	names := standbyNamePattern.FindAllStringSubmatch(setting, -1)
+	if any && waited < len(names) {
+		return false
+	}
+	for _, match := range names[:min(waited, len(names))] {
 		name := strings.ReplaceAll(match[1], `""`, `"`) + match[2]
 		if name == "*" || strings.EqualFold(name, standby) {
 			return true
@@ -157,12 +167,12 @@ func askCommit(h *node.Host, peer node.Peer) (string, error) {
 // describeNames says what a value of synchronous_standby_names means here.
 func describeNames(h *node.Host, setting string) string {
 	switch {
-	case namesStandby(setting, standbyName(h)):
+	case waitsForStandby(setting, standbyName(h)):
 		return "named this machine"
 	case strings.TrimSpace(setting) == "":
 		return "named no standby"
 	}
-	return fmt.Sprintf("named %s, not this machine", setting)
+	return fmt.Sprintf("gave %s, by which not every commit waits for this machine", setting)
 }
 
 func (p peerAnswers) checkPostgresSynchronous(h *node.Host) (string, error) {
@@ -179,7 +189,7 @@ func (p peerAnswers) checkPostgresSynchronous(h *node.Host) (string, error) {
 	case !isFresh(h.Now(), last.At, answerAge):
 		return "", fmt.Errorf("machine %s's last answer, at %s, is older than 10 minutes and %s; now: %w",
 			p.peer.Letter, formatTime(last.At), named, p.namesErr)
-	case !namesStandby(last.Answer, standbyName(h)):
+	case !waitsForStandby(last.Answer, standbyName(h)):
 		return "", fmt.Errorf("machine %s's last answer, at %s, %s", p.peer.Letter, formatTime(last.At), named)
 	}
 	return fmt.Sprintf("machine %s named this machine at %s", p.peer.Letter, formatTime(last.At)), nil

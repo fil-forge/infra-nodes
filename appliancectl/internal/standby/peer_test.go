@@ -9,30 +9,43 @@ import (
 	"time"
 )
 
-func TestNamesStandbyReadsEveryFormPostgresAccepts(t *testing.T) {
+func TestWaitsForStandbyReadsEveryFormPostgresAccepts(t *testing.T) {
 	for setting, want := range map[string]bool{
 		"":                                 false,
 		"machine_b":                        true,
 		" machine_b ":                      true,
 		`"machine_b"`:                      true,
 		"MACHINE_B":                        true,
-		"*":                                true,
 		"machine_a":                        false,
 		"machine_bb":                       false,
 		`"machine_b x"`:                    false,
 		`"machine_a, machine_b"`:           false,
 		`"a ""machine_b"" c"`:              false,
-		"machine_a, machine_b":             true,
-		`machine_a,"machine_b"`:            true,
+		"*":                                true,
+		"FIRST 1 (*)":                      true,
+		"ANY 1 (*)":                        true,
+		"machine_a, *":                     false,
+		"machine_b, machine_a":             true,
+		"machine_a, machine_b":             false,
+		`machine_a,"machine_b"`:            false,
 		"1 (machine_b)":                    true,
+		"1 (machine_a, machine_b)":         false,
+		"2 (machine_a, machine_b)":         true,
 		"FIRST 1 (machine_b)":              true,
-		"first 1(machine_a, machine_b)":    true,
-		`ANY 2 (machine_a, "machine_b",c)`: true,
-		"ANY 1 (machine_a, machine_c)":     false,
+		"FIRST 1 (other,machine_b)":        false,
+		"FIRST 1 (machine_b,other)":        true,
+		"first 2(machine_a, machine_b)":    true,
+		"FIRST 2 (any, other, machine_b)":  false,
 		"ANY 1 (machine_b)":                true,
+		"ANY 1 (machine_a, machine_b)":     false,
+		"any 1 (machine_b, machine_a)":     false,
+		"ANY 1 (machine_b, machine_a)":     false,
+		`any 2 (machine_a, "machine_b")`:   true,
+		`ANY 2 (machine_a, "machine_b",c)`: false,
+		"ANY 2 (machine_a, machine_c)":     false,
 	} {
-		if got := namesStandby(setting, "machine_b"); got != want {
-			t.Errorf("%q names machine_b: %t, not %t", setting, got, want)
+		if got := waitsForStandby(setting, "machine_b"); got != want {
+			t.Errorf("%q makes every commit wait for machine_b: %t, not %t", setting, got, want)
 		}
 	}
 }

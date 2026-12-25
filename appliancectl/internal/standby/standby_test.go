@@ -707,7 +707,9 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 			"OpenBao has no filone/postgres#replication_password"},
 		"a primary that waits for nobody": {"postgres_synchronous", func(m *machine) { m.names = "" }, "machine a's last answer, at "},
 		"a primary that waits for another": {"postgres_synchronous", func(m *machine) { m.names = "FIRST 1 (machine_c)" },
-			", named FIRST 1 (machine_c), not this machine"},
+			", gave FIRST 1 (machine_c), by which not every commit waits for this machine"},
+		"a primary that waits for this machine or another": {"postgres_synchronous", func(m *machine) { m.names = "ANY 1 (machine_a, machine_b)" },
+			", gave ANY 1 (machine_a, machine_b), by which not every commit waits for this machine"},
 
 		"no revision of its own": {"commit", func(m *machine) { m.remove(reconciled) }, "this machine has recorded no reconcile revision"},
 		"another commit": {"commit", func(m *machine) { m.peerCommit = anotherCommit },
