@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
@@ -34,7 +37,6 @@ type machine struct {
 }
 
 const (
-	ownKey  = "ssh-ed25519 AAAAOWNKEY"
 	peerKey = "ssh-ed25519 AAAAPEERKEY"
 	hostKey = "ssh-ed25519 AAAAHOSTKEY"
 )
@@ -126,16 +128,6 @@ func fails(code int, message string) node.Result { return node.Result{Code: code
 func (m *machine) answer(command node.Command) node.Result {
 	line := strings.Join(append([]string{filepath.Base(command.Name)}, command.Args...), " ")
 	switch {
-	case strings.HasPrefix(line, "ssh-keygen "):
-		m.calls = append(m.calls, line)
-		key := command.Args[len(command.Args)-1]
-		if err := os.WriteFile(key, []byte("PRIVATE\n"), 0o600); err != nil {
-			m.t.Fatal(err)
-		}
-		if err := os.WriteFile(key+".pub", []byte(ownKey+" comment\n"), 0o644); err != nil {
-			m.t.Fatal(err)
-		}
-		return ok("")
 	case line == "sshd -T":
 		return ok(m.sshd)
 	case strings.HasPrefix(line, "rrsync "):
@@ -202,18 +194,59 @@ func TestKeygenMakesAKeyOnlyRootReadsAndPrintsWhatToCommit(t *testing.T) {
 	if err := m.run(Keygen); err != nil {
 		t.Fatal(err)
 	}
-	key := m.path("etc/fil-one/blob-sync-key")
-	m.made("ssh-keygen -q -t ed25519 -N  -C filone-blob-sync-b -f " + key)
-	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0o400 {
-		t.Errorf("the key's mode is %v (%v), not 0400", info.Mode().Perm(), err)
+	m.made()
+	for name, mode := range map[string]os.FileMode{"blob-sync-key": 0o400, "blob-sync-key.pub": 0o644} {
+		if info, err := os.Stat(m.path("etc/fil-one/" + name)); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("%s: %v (%v), and its mode should be %v", name, info, err, mode)
+		}
 	}
-	want := "nodes/staging/test/machines/b/blob-sync.pub\n" + ownKey + "\n" +
+	private := m.read("etc/fil-one/blob-sync-key")
+	key, err := ssh.ParsePrivateKey([]byte(private))
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey())))
+	if got, want := m.read("etc/fil-one/blob-sync-key.pub"), public+" filone-blob-sync-b\n"; got != want {
+		t.Errorf("the public key is %q, not %q", got, want)
+	}
+	want := "nodes/staging/test/machines/b/blob-sync.pub\n" + public + "\n" +
 		"nodes/staging/test/machines/b/ssh_host_ed25519_key.pub\n" + hostKey + "\n"
 	if !strings.Contains(m.out.String(), want) {
 		t.Errorf("printed\n%s\nwithout\n%s", m.out.String(), want)
 	}
-	if strings.Contains(m.out.String()+m.errs.String(), "PRIVATE") {
-		t.Error("printed the private key")
+	for _, line := range strings.Fields(private) {
+		if strings.Contains(m.out.String()+m.errs.String(), line) {
+			t.Fatal("printed a part of the private key")
+		}
+	}
+}
+
+func TestKeygenMakesAKeyThatOpenSSHReads(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("needs ssh-keygen")
+	}
+	m := newMachine(t, "b")
+	if err := m.run(Keygen); err != nil {
+		t.Fatal(err)
+	}
+	// Alone, so that ssh-keygen reads the private key and not the file next to it.
+	alone := filepath.Join(t.TempDir(), "key")
+	if err := os.Rename(m.path("etc/fil-one/blob-sync-key"), alone); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("ssh-keygen", "-y", "-P", "", "-f", alone).CombinedOutput()
+	if want := m.read("etc/fil-one/blob-sync-key.pub"); err != nil || string(out) != want {
+		t.Errorf("ssh-keygen reads the public key %q (%v), not %q", out, err, want)
+	}
+}
+
+func TestKeygenLeavesNoKeyWhosePublicHalfItCouldNotWrite(t *testing.T) {
+	m := newMachine(t, "b")
+	// A directory in the public key's place.
+	m.write("etc/fil-one/blob-sync-key.pub/any", "")
+	m.refuses(m.run(Keygen), "could not write "+m.path("etc/fil-one/blob-sync-key"))
+	if exists(m.path("etc/fil-one/blob-sync-key")) {
+		t.Error("left a private key, which the next run would keep")
 	}
 }
 
@@ -224,7 +257,9 @@ func TestKeygenKeepsAKeyThatExistsAndPrintsItAgain(t *testing.T) {
 	if err := m.run(Keygen); err != nil {
 		t.Fatal(err)
 	}
-	m.made()
+	if got := m.read("etc/fil-one/blob-sync-key"); got != "PRIVATE\n" {
+		t.Error("replaced the key")
+	}
 	m.says("ssh-ed25519 AAAAEARLIER\n")
 }
 
@@ -242,7 +277,9 @@ func TestKeygenRefuses(t *testing.T) {
 			m := newMachine(t, "b")
 			test.change(m)
 			m.refuses(m.run(Keygen), test.message)
-			m.made()
+			if exists(m.path("etc/fil-one/blob-sync-key")) {
+				t.Error("made a key")
+			}
 		})
 	}
 }

@@ -43,8 +43,9 @@ promoted, and 10 seconds for `rejoin` to ask whether the peer leads. The clients
 no proxy.
 
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
-`node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, and the `cp -a` that copies
-a store with its owners.
+`node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, the `cp -a` that copies a
+store with its owners, and for the blob sync `sshd -T` and `rrsync`. `blob-sync keygen` makes its SSH
+key itself, without `ssh-keygen`.
 
 ## How it reaches a machine
 
