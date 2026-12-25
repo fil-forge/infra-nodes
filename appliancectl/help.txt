@@ -213,8 +213,8 @@ whether:
                        15 minutes ago, or this machine ran the apps since it
                        last pulled, its OpenBao votes and the other's was not
                        promoted; left out where blobs are in object storage
-  postgres_synchronous the other machine's Postgres names this one its
-                       synchronous standby
+  postgres_synchronous every commit on the other machine's Postgres waits for
+                       this one, its synchronous standby
   commit               both machines have reconciled to the same commit
   chain_rpc            the chain RPC accepts the node's token from here
   registrar            Central's registrar answers from here
