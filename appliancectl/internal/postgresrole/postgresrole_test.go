@@ -9,11 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
@@ -62,6 +65,9 @@ type fakeHost struct {
 	fail map[string]bool // a call that fails: read, promote, reload, stop, start, seed
 
 	withoutSocket bool // its container was made before the platform bound the socket
+	oldCheckout   bool // the checkout's platform does not bind it either
+	promotesLate  bool // pg_promote promotes after this stopped waiting for it
+	refusal       error
 
 	calls    []string
 	lockSeen bool
@@ -140,6 +146,17 @@ func (f *fakeHost) answer(c node.Command) node.Result {
 		}
 		f.running, f.inRecovery, f.receiver = true, true, "streaming"
 		return node.Result{}
+	case strings.HasPrefix(line, "docker compose ") && !strings.HasSuffix(line, " config --no-interpolate --format json"):
+		if !strings.HasSuffix(line, " --env-file "+f.path("run/fil-one/secrets/openbao.env")+
+			" --env-file "+f.path("run/fil-one/secrets/platform.env")+" up --no-start --no-deps --force-recreate postgres") {
+			f.t.Errorf("ran %s", line)
+		}
+		f.call("recreate container")
+		if f.fail["recreate"] {
+			return node.Result{Code: 1}
+		}
+		f.container, f.withoutSocket = "a-new-postgres-container", f.oldCheckout
+		return node.Result{}
 	case strings.HasPrefix(line, "docker compose "):
 		return node.Result{Stdout: fmt.Sprintf(`{"services":{"postgres":{"volumes":[{"source":%q,"target":"/var/lib/postgresql"}]}}}`, f.path("postgresql"))}
 	}
@@ -165,7 +182,7 @@ func (d docker) ServiceContainer(project, service string, stopped bool) (string,
 
 func (d docker) isPostgres(container string) {
 	d.t.Helper()
-	if container != anyContainerID {
+	if container != d.container {
 		d.t.Errorf("named the container %q", container)
 	}
 }
@@ -272,6 +289,13 @@ func (p postgres) Query(statement string, limit time.Duration) ([]string, error)
 		return []string{map[bool]string{true: "t", false: "f"}[p.pastPosition]}, nil
 	case promotes:
 		p.call("query: %s", statement)
+		if p.refusal != nil {
+			return nil, p.refusal
+		}
+		if p.promotesLate {
+			p.inRecovery = false
+			return nil, fmt.Errorf("timeout: %w", context.DeadlineExceeded)
+		}
 		if p.fail["promote"] {
 			return []string{"f"}, nil
 		}
@@ -341,6 +365,7 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 	}
 	f.conf(true)
 	f.write("etc/fil-one/bao-token", "host-token\n")
+	f.write("etc/fil-one/seal-token", "seal-token\n")
 	f.write("checkout/nodes/staging/test/node.env", "FILONE_NODE=staging/test\n")
 	f.machine("a", "10.0.0.1")
 	f.machine("b", "10.0.0.2")
@@ -452,6 +477,25 @@ func TestPromote(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps /run/fil-one to root", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		dir := f.path("run/fil-one")
+		// As Docker makes it for a container that binds a directory in it.
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Init(); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owner, set := f.owners[dir]; info.Mode().Perm() != 0o700 || !set || owner != [2]int{0, 0} {
+			t.Errorf("mode %s, owner %v, set %t", info.Mode(), owner, set)
+		}
+	})
+
 	t.Run("keeps the directory of Postgres's socket to Postgres and root", func(t *testing.T) {
 		m, f, _ := aStandby(t)
 		if err := os.MkdirAll(f.path("run/fil-one/postgres"), 0o775); err != nil {
@@ -508,6 +552,37 @@ func TestPromote(t *testing.T) {
 			t.Errorf("record = %q", got)
 		}
 	})
+
+	t.Run("does not know the outcome when Postgres does not answer in time, and a second run finds it", func(t *testing.T) {
+		m, f, out := aStandby(t)
+		f.promotesLate = true
+		err := Promote(m, nil)
+		if err == nil || !strings.Contains(err.Error(), "not known whether") || strings.Contains(err.Error(), "refused") {
+			t.Errorf("error = %v", err)
+		}
+		f.calls = nil
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, f, "query: ALTER SYSTEM RESET synchronous_standby_names", "reload")
+		if !strings.Contains(out.String(), "is the primary already") {
+			t.Errorf("output:\n%s", out)
+		}
+	})
+
+	for _, refusal := range []error{
+		&pgconn.PgError{Severity: "ERROR", Message: "recovery is not in progress"},
+		&pgconn.ConnectError{Config: &pgconn.Config{}},
+	} {
+		t.Run(fmt.Sprintf("says that Postgres refused on a %T", refusal), func(t *testing.T) {
+			m, f, _ := aStandby(t)
+			f.refusal = refusal
+			err := Promote(m, nil)
+			if err == nil || !strings.Contains(err.Error(), "Postgres refused the promotion") {
+				t.Errorf("error = %v", err)
+			}
+		})
+	}
 
 	t.Run("fails when the reload fails, and a second run clears the setting", func(t *testing.T) {
 		m, f, _ := aStandby(t)
@@ -652,6 +727,51 @@ func TestStepDown(t *testing.T) {
 	}
 }
 
+func TestStandbySettings(t *testing.T) {
+	const awkward = `any 'pass\word`
+	settings := standbySettings("192.0.2.10", awkward, "machine_b")
+	// The password is quoted for libpq, then the whole for postgresql.conf.
+	want := `primary_conninfo = 'host=192.0.2.10 port=5432 user=replicator password=''any \\''pass\\\\word'' ` +
+		`application_name=machine_b sslmode=verify-ca sslrootcert=/etc/postgres-tls/peers.crt'` + "\nprimary_slot_name = 'machine_b'\n"
+	for name, c := range map[string]struct{ before, kept string }{
+		"no settings yet": {},
+		"another primary's settings": {
+			before: "work_mem = '8MB'\nprimary_conninfo = 'host=192.0.2.99'\nprimary_slot_name='any'\n", kept: "work_mem = '8MB'\n"},
+		"nothing but another primary's": {before: "primary_conninfo = 'host=192.0.2.99'\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := t.TempDir()
+			auto := filepath.Join(cluster, "postgresql.auto.conf")
+			if c.before != "" {
+				if err := os.WriteFile(auto, []byte(c.before), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := exec.Command("/bin/sh", "-c", strings.ReplaceAll(writeStandbySettings, "/cluster", cluster))
+			script.Env = append(os.Environ(), "STANDBY_SETTINGS="+settings)
+			if output, err := script.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			content, err := os.ReadFile(auto)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(content) != c.kept+want {
+				t.Errorf("wrote\n%s\nwant\n%s", content, c.kept+want)
+			}
+			entries, _ := os.ReadDir(cluster)
+			var modes []string
+			for _, entry := range entries {
+				info, _ := entry.Info()
+				modes = append(modes, fmt.Sprint(entry.Name(), " ", info.Mode()))
+			}
+			if want := []string{"postgresql.auto.conf -rw-------", "standby.signal -rw-------"}; !reflect.DeepEqual(modes, want) {
+				t.Errorf("left %q, want %q", modes, want)
+			}
+		})
+	}
+}
+
 func TestRejoin(t *testing.T) {
 	clusterIsThere := func(t *testing.T, f *fakeHost) bool {
 		t.Helper()
@@ -675,8 +795,8 @@ func TestRejoin(t *testing.T) {
 			"write standby settings",
 			"start",
 			"query: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
-		if want := "STANDBY_SETTINGS=primary_conninfo = 'host=10.0.0.1 port=5432 user=replicator password=" + anySecret +
-			" application_name=machine_b sslmode=verify-ca sslrootcert=/etc/postgres-tls/peers.crt'\nprimary_slot_name = 'machine_b'"; f.settings != want {
+		if want := "STANDBY_SETTINGS=primary_conninfo = 'host=10.0.0.1 port=5432 user=replicator password=''" + anySecret +
+			"'' application_name=machine_b sslmode=verify-ca sslrootcert=/etc/postgres-tls/peers.crt'\nprimary_slot_name = 'machine_b'"; f.settings != want {
 			t.Error("the standby's settings are not the new primary's address, the replication role and this machine's slot")
 		}
 		if !clusterIsThere(t, f) {
@@ -686,6 +806,44 @@ func TestRejoin(t *testing.T) {
 			t.Errorf("output:\n%s", out)
 		}
 	})
+
+	t.Run("makes a container without the socket anew, never starting the old one", func(t *testing.T) {
+		m, f, _ := aReplacedPrimary(t)
+		f.withoutSocket = true
+		if err := Rejoin(m, []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, f,
+			"take deploy lock",
+			"recreate container",
+			"peer: CREATE_REPLICATION_SLOT machine_b PHYSICAL (RESERVE_WAL)",
+			"write standby settings",
+			"start",
+			"query: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
+	})
+
+	for _, c := range []struct {
+		name   string
+		change func(*fakeHost)
+		says   string
+	}{
+		{"it cannot be made anew", func(f *fakeHost) { f.fail["recreate"] = true }, "docker compose says why above"},
+		{"the checkout does not bind the socket", func(f *fakeHost) { f.oldCheckout = true }, "Do not deploy it"},
+	} {
+		t.Run("starts and moves nothing for a container without the socket when "+c.name, func(t *testing.T) {
+			m, f, _ := aReplacedPrimary(t)
+			f.withoutSocket = true
+			c.change(f)
+			err := Rejoin(m, []string{"a"})
+			if err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Errorf("error = %v, want one that says %q", err, c.says)
+			}
+			wantCalls(t, f, "take deploy lock", "recreate container")
+			if !clusterIsThere(t, f) {
+				t.Error("the cluster was moved")
+			}
+		})
+	}
 
 	t.Run("uses a slot the new primary already has", func(t *testing.T) {
 		m, f, _ := aReplacedPrimary(t)
@@ -824,7 +982,6 @@ func TestRejoin(t *testing.T) {
 		says   string
 	}{
 		{"an OpenBao without the replication password", func(f *fakeHost) { f.password = "" }, "OpenBao has no filone/postgres#replication_password"},
-		{"a Postgres container that does not bind the socket", func(f *fakeHost) { f.withoutSocket = true }, "scripts/host/deploy-platform.sh"},
 		{"a new primary that does not say which cluster it is", func(f *fakeHost) { f.peerIdentity = "" }, "did not say which cluster"},
 		{"the other machine still on this cluster's timeline, so never promoted", func(f *fakeHost) { f.peerIdentity = anySystem + "|3|0/6000100|" }, "has not been promoted"},
 	} {

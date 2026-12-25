@@ -122,16 +122,6 @@ func follow(h *node.Host, container, letter, address string) error {
 	if err != nil {
 		return err
 	}
-	// Whether the cluster streams is asked over the socket. Without it a cluster
-	// that follows in place would be replaced by a copy.
-	bound, err := h.Docker.MountSources(stopped)
-	if err != nil {
-		return fmt.Errorf("could not read the Postgres container's mounts: %w", err)
-	}
-	if !slices.Contains(bound, h.PostgresSocketDir()) {
-		return fmt.Errorf(`this machine's Postgres container does not bind %s, where these commands
-       reach it. Run scripts/host/deploy-platform.sh, which makes it anew, then run this again.`, h.PostgresSocketDir())
-	}
 	cluster, err := clusterDir(h)
 	if err != nil {
 		return err
@@ -166,6 +156,9 @@ func follow(h *node.Host, container, letter, address string) error {
 	inPlace := false
 	if theirSystem == mine.system && (mine.state == "shut down" || mine.state == "shut down in recovery") {
 		h.Printf("[1/3] Following machine %s's Postgres in place", letter)
+		if stopped, image, err = withSocket(h, stopped, image); err != nil {
+			return err
+		}
 		if inPlace, err = followInPlace(h, stopped, image, cluster, letter, address, password); err != nil {
 			return err
 		}
@@ -199,6 +192,61 @@ func follow(h *node.Host, container, letter, address string) error {
 	return nil
 }
 
+// withSocket is the stopped container and its image, made anew when it does not
+// bind the socket's directory: whether the cluster streams is asked there, and
+// one that follows in place would otherwise be replaced by a copy. The new
+// container is not started, since the cluster would come up as a primary.
+func withSocket(h *node.Host, stopped, image string) (string, string, error) {
+	bound, err := bindsSocket(h, stopped)
+	if err != nil || bound {
+		return stopped, image, err
+	}
+	h.Printf("  making the Postgres container anew, without starting it: it does not bind %s", h.PostgresSocketDir())
+	if err := h.RecreatePostgres(); err != nil {
+		return "", "", err
+	}
+	if stopped, image, err = stoppedContainer(h); err != nil {
+		return "", "", err
+	}
+	if bound, err = bindsSocket(h, stopped); err == nil && !bound {
+		err = fmt.Errorf(`the platform in %s does not bind %s, where these commands reach Postgres.
+       Update the checkout, then run this again. Do not deploy it before that: a deploy
+       starts this machine's old cluster as a primary`, h.Checkout, h.PostgresSocketDir())
+	}
+	return stopped, image, err
+}
+
+func bindsSocket(h *node.Host, container string) (bool, error) {
+	sources, err := h.Docker.MountSources(container)
+	if err != nil {
+		return false, fmt.Errorf("could not read the Postgres container's mounts: %w", err)
+	}
+	return slices.Contains(sources, h.PostgresSocketDir()), nil
+}
+
+// writeStandbySettings puts $STANDBY_SETTINGS in place of the settings they
+// replace, in a file that is Postgres's user's alone, as pg_basebackup leaves
+// it. The image's sh is dash, so it keeps to POSIX.
+const writeStandbySettings = `
+set -eu
+umask 077
+{ grep -vE "^(primary_conninfo|primary_slot_name) *=" /cluster/postgresql.auto.conf 2>/dev/null || true
+  printf "%s\n" "$STANDBY_SETTINGS"; } >/cluster/postgresql.auto.conf.new
+mv /cluster/postgresql.auto.conf.new /cluster/postgresql.auto.conf
+: >/cluster/standby.signal`
+
+// standbySettings are the lines of postgresql.auto.conf that have a cluster
+// follow the primary at an address through a slot. The password is quoted for
+// libpq, and the connection string for the file.
+func standbySettings(address, password, slot string) string {
+	password = strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(password)
+	conninfo := fmt.Sprintf("host=%s port=%s user=%s password='%s' application_name=%s "+
+		"sslmode=verify-ca sslrootcert=/etc/postgres-tls/peers.crt",
+		address, node.PostgresPort, node.ReplicationRole, password, slot)
+	conninfo = strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(conninfo)
+	return fmt.Sprintf("primary_conninfo = '%s'\nprimary_slot_name = '%s'", conninfo, slot)
+}
+
 // followInPlace gives a stopped cluster a slot on the new primary and a
 // standby's settings, starts it, and says whether it streams. A cluster that
 // does not is stopped again.
@@ -226,21 +274,10 @@ func followInPlace(h *node.Host, stopped, image, cluster, letter, address, passw
 	}
 
 	// The settings hold the replication password, so they reach the container
-	// in the environment and never as an argument. The file is Postgres's
-	// user's alone, as pg_basebackup leaves it. The image's sh is dash, so the
-	// script keeps to POSIX.
-	settings := fmt.Sprintf("primary_conninfo = 'host=%s port=%s user=%s password=%s application_name=%s "+
-		"sslmode=verify-ca sslrootcert=/etc/postgres-tls/peers.crt'\nprimary_slot_name = '%s'",
-		address, node.PostgresPort, node.ReplicationRole, password, slot, slot)
+	// in the environment and never as an argument.
 	if _, err := h.Docker.RunOneOff(node.OneOff{
-		Image: image, User: postgresUser, Program: "sh", Args: []string{"-c", `
-set -eu
-umask 077
-{ grep -vE "^(primary_conninfo|primary_slot_name) *=" /cluster/postgresql.auto.conf 2>/dev/null || true
-  printf "%s\n" "$STANDBY_SETTINGS"; } >/cluster/postgresql.auto.conf.new
-mv /cluster/postgresql.auto.conf.new /cluster/postgresql.auto.conf
-: >/cluster/standby.signal`},
-		Env: []string{"STANDBY_SETTINGS=" + settings}, Binds: []string{cluster + ":/cluster"},
+		Image: image, User: postgresUser, Program: "sh", Args: []string{"-c", writeStandbySettings},
+		Env: []string{"STANDBY_SETTINGS=" + standbySettings(address, password, slot)}, Binds: []string{cluster + ":/cluster"},
 	}); err != nil {
 		return false, fmt.Errorf("could not write the standby's settings into %s: %w", cluster, err)
 	}

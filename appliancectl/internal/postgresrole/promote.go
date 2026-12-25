@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
 
@@ -85,6 +87,12 @@ func Promote(h *node.Host, args []string) error {
 			return err
 		}
 		finished, err := ask(h, "SELECT pg_promote(true, "+promotionWait+")", promotionLimit)
+		var refused *pgconn.PgError
+		var unreached *pgconn.ConnectError
+		if err != nil && !errors.As(err, &refused) && !errors.As(err, &unreached) {
+			return fmt.Errorf(`Postgres was asked to promote and gave no answer, so it is not known whether it did: %w.
+       Run this again: it says whether this machine's Postgres is the primary, and goes on from there.`, err)
+		}
 		if err != nil {
 			return fmt.Errorf("Postgres refused the promotion: %w.\n       'docker logs %s' says why.", err, container)
 		}

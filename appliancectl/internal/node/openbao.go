@@ -181,16 +181,8 @@ func (h *Host) StartOpenBao() error {
 	if err := h.requirePeerLinkReady(); err != nil {
 		return err
 	}
-	args, _, err := h.platformProject()
-	if err != nil {
-		return err
-	}
-	args = append(append([]string{"compose"}, args...),
-		"--env-file", filepath.Join(h.secretsDir(), "openbao.env"),
-		"--env-file", filepath.Join(h.secretsDir(), "platform.env"),
-		"up", "-d", "openbao")
-	if r := h.run(Command{Name: "docker", Args: args, Stream: true}); !r.OK() {
-		return fmt.Errorf("could not start OpenBao; docker compose says why above")
+	if err := h.platformCompose("up", "-d", "openbao"); err != nil {
+		return fmt.Errorf("could not start OpenBao: %w", err)
 	}
 	for range 30 {
 		if answers, _ := h.baoAnswers(); answers {
