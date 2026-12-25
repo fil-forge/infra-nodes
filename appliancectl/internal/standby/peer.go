@@ -174,7 +174,9 @@ func (p peerAnswers) checkPostgresSynchronous(h *node.Host) (string, error) {
 	switch {
 	case last.At.IsZero():
 		return "", fmt.Errorf("machine %s has never said which standby it waits for: %w", p.peer.Letter, p.namesErr)
-	case h.Now().Sub(last.At) >= answerAge:
+	case isAhead(h.Now(), last.At):
+		return "", fmt.Errorf("machine %s's last answer is recorded at %s, which is in the future", p.peer.Letter, formatTime(last.At))
+	case !isFresh(h.Now(), last.At, answerAge):
 		return "", fmt.Errorf("machine %s's last answer, at %s, is older than 10 minutes and %s; now: %w",
 			p.peer.Letter, formatTime(last.At), named, p.namesErr)
 	case !namesStandby(last.Answer, standbyName(h)):
@@ -193,7 +195,9 @@ func (p peerAnswers) checkCommit(h *node.Host) (string, error) {
 		return "", errors.New("this machine has recorded no reconcile revision")
 	case !commitPattern.MatchString(last.Answer):
 		return "", fmt.Errorf("machine %s's commit has never been read: %w", p.peer.Letter, p.commitErr)
-	case h.Now().Sub(last.At) >= answerAge:
+	case isAhead(h.Now(), last.At):
+		return "", fmt.Errorf("machine %s's commit is recorded as read at %s, which is in the future", p.peer.Letter, formatTime(last.At))
+	case !isFresh(h.Now(), last.At, answerAge):
 		return "", fmt.Errorf("machine %s's commit was last read at %s, over 10 minutes ago; now: %w",
 			p.peer.Letter, formatTime(last.At), p.commitErr)
 	case own != last.Answer:
