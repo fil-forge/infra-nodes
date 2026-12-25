@@ -107,6 +107,9 @@ filone_init() {
   require_state_mount
 
   mkdir -p "$FILONE_STATE_DIR" "$FILONE_METRICS_DIR"
+  # The parent by itself: made along with a directory below it, by install or by
+  # Docker, it would be open to every user.
+  install -d -m 0700 -o root -g root /run/fil-one
   install -d -m 0700 -o root -g root "$FILONE_SECRETS_DIR"
   # cloud-init creates this too, so on a fresh node it is already there. Here as
   # well, so a node provisioned before the socket existed gets the directory on
