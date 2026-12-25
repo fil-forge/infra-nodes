@@ -25,7 +25,7 @@ cd "$(dirname "$0")/../../.."
   exit 1
 }
 commit="$(git rev-parse HEAD)"
-scripts/ci/publish-appliancectl/build.sh "$commit"
+scripts/ci/build-appliancectl.sh "$commit"
 
 # Docker's default builder cannot push one image for two platforms.
 builder="$(docker buildx create --driver docker-container)"

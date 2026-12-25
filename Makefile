@@ -153,4 +153,4 @@ check-appliancectl: export GOWORK := off
 check-appliancectl:
 	@unformatted="$$(gofmt -l appliancectl)"; [ -z "$$unformatted" ] || { echo "run gofmt on: $$unformatted" >&2; exit 1; }
 	cd appliancectl && go mod tidy -diff && go vet ./... && go test ./...
-	scripts/ci/publish-appliancectl/build.sh check
+	scripts/ci/build-appliancectl.sh check
