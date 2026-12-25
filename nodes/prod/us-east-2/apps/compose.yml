@@ -67,6 +67,11 @@ x-piri-base: &piri-base
     # and about 33,000 blobs were waiting. A blob is not hashed until it is
     # copied. A Piri image older than fil-forge/piri#322 ignores it.
     PIRI_PDP_AGGREGATION_SETTLE_MAX_TASKS: 128
+    # Calculate a blob's commP while it is uploaded, off by default, so Piri does
+    # not read the blob back from the backing store to hash it. To undo this,
+    # set it to false and keep the image: a Piri older than fil-forge/piri#323
+    # could delete a blob that is still waiting to be hashed.
+    PIRI_PDP_AGGREGATION_COMMP_INLINE: "true"
     # Parts of one upload sent to the backing store at once, up from Piri's
     # default of 4. An upload can hold this many 16 MiB parts in memory, so 8
     # adds up to 64 MiB per upload in flight. A Piri image older than
