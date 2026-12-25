@@ -1,0 +1,203 @@
+package standby
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
+)
+
+// answerAge is how long an answer of the other machine counts.
+const answerAge = 10 * time.Minute
+
+// kept is an answer of the other machine and when it gave it.
+type kept struct {
+	Answer string    `json:"answer"`
+	At     time.Time `json:"at"`
+}
+
+// keptAnswers outlast the other machine: its last answers are on the control
+// volume, for the operator who reads them once it is gone.
+type keptAnswers struct {
+	SynchronousStandbyNames kept `json:"synchronous_standby_names,omitzero"`
+	// The last answer above that named this machine, whatever later ones say.
+	NamedThisMachineAt time.Time `json:"named_this_machine_at,omitzero"`
+	Commit             kept      `json:"commit,omitzero"`
+}
+
+func answersFile(h *node.Host) string {
+	return filepath.Join(h.ControlDir, "standby-peer-answers.json")
+}
+
+// readAnswers reads the kept answers. A file that is missing or cannot be read
+// holds none.
+func readAnswers(h *node.Host) keptAnswers {
+	var answers keptAnswers
+	content, err := os.ReadFile(answersFile(h))
+	if err != nil || json.Unmarshal(content, &answers) != nil {
+		return keptAnswers{}
+	}
+	return answers
+}
+
+// writeAnswers keeps the answers, unless the file holds them already.
+func writeAnswers(h *node.Host, answers keptAnswers) error {
+	if answers == readAnswers(h) {
+		return nil
+	}
+	content, err := json.MarshalIndent(answers, "", "  ")
+	if err != nil {
+		return err
+	}
+	return node.WriteDurably(answersFile(h), string(content)+"\n", 0o644, nil)
+}
+
+// peerAnswers is what the other machine said last, in this run or before.
+type peerAnswers struct {
+	peer node.Peer
+	kept keptAnswers
+	// Why it gave no answer in this run.
+	namesErr, commitErr error
+}
+
+// askPeer asks the node's other machine which standby its Postgres waits for and
+// which commit it runs, and puts its answers in place of the kept ones.
+func askPeer(h *node.Host) (peerAnswers, error) {
+	peers, err := h.Peers()
+	if err != nil {
+		return peerAnswers{}, err
+	}
+	p := peerAnswers{peer: peers[0], kept: readAnswers(h)}
+	answers := askAll(h, askSynchronousStandbyNames, func(h *node.Host) (string, error) { return askCommit(h, p.peer) })
+	now := h.Now().UTC().Truncate(time.Second)
+	if p.namesErr = answers[0].err; p.namesErr == nil {
+		p.kept.SynchronousStandbyNames = kept{answers[0].text, now}
+		if namesStandby(answers[0].text, standbyName(h)) {
+			p.kept.NamedThisMachineAt = now
+		}
+	}
+	if p.commitErr = answers[1].err; p.commitErr == nil {
+		p.kept.Commit = kept{answers[1].text, now}
+	}
+	return p, nil
+}
+
+// standbyName is what this machine's Postgres calls itself to the primary.
+func standbyName(h *node.Host) string { return "machine_" + h.Machine }
+
+var (
+	standbyListPattern = regexp.MustCompile(`(?is)^\s*(?:(?:FIRST|ANY)\s+)?\d+\s*\((.*)\)\s*$`)
+	standbyNamePattern = regexp.MustCompile(`"((?:[^"]|"")*)"|([^\s,"]+)`)
+)
+
+// namesStandby reports whether a value of synchronous_standby_names lists a
+// standby: name, "name", a list with commas, n (list), FIRST n (list) or
+// ANY n (list). Postgres takes * for every standby and ignores case.
+func namesStandby(setting, standby string) bool {
+	if list := standbyListPattern.FindStringSubmatch(setting); list != nil {
+		setting = list[1]
+	}
+	for _, match := range standbyNamePattern.FindAllStringSubmatch(setting, -1) {
+		name := strings.ReplaceAll(match[1], `""`, `"`) + match[2]
+		if name == "*" || strings.EqualFold(name, standby) {
+			return true
+		}
+	}
+	return false
+}
+
+func askSynchronousStandbyNames(h *node.Host) (string, error) {
+	peers, err := h.PostgresPeers()
+	if err != nil {
+		return "", err
+	}
+	if len(peers) != 1 {
+		return "", fmt.Errorf("%d other machines set POSTGRES_ADDRESS, not one", len(peers))
+	}
+	password, err := readSecret(h, "postgres", "replication_password")
+	if err != nil {
+		return "", err
+	}
+	row, err := h.Postgres.Replicate(peers[0].Address, password, "SHOW synchronous_standby_names")
+	if err != nil {
+		return "", err
+	}
+	if len(row) != 1 {
+		return "", errors.New("Postgres returned no row")
+	}
+	return row[0], nil
+}
+
+func askCommit(h *node.Host, peer node.Peer) (string, error) {
+	host, err := h.FindPiriHostname()
+	if err != nil {
+		return "", err
+	}
+	status, err := readNodeStatus(newPublicClient(h, peer.Address), host)
+	if err != nil {
+		return "", err
+	}
+	// A Caddy that routes clients to the other machine answers for it.
+	if status.Machine != peer.Letter {
+		return "", fmt.Errorf("machine %q answered at machine %s's address", status.Machine, peer.Letter)
+	}
+	commit := status.Projects.Reconcile.Revision
+	if !commitPattern.MatchString(commit) {
+		return "", errors.New("the status document gives no reconcile revision")
+	}
+	return commit, nil
+}
+
+// describeNames says what a value of synchronous_standby_names means here.
+func describeNames(h *node.Host, setting string) string {
+	switch {
+	case namesStandby(setting, standbyName(h)):
+		return "named this machine"
+	case strings.TrimSpace(setting) == "":
+		return "named no standby"
+	}
+	return fmt.Sprintf("named %s, not this machine", setting)
+}
+
+func (p peerAnswers) checkPostgresSynchronous(h *node.Host) (string, error) {
+	if !h.OnPostgresPeerLink() {
+		return "", errors.New("this machine's machine.env sets no POSTGRES_ADDRESS, so its Postgres is no other machine's standby")
+	}
+	last := p.kept.SynchronousStandbyNames
+	named := describeNames(h, last.Answer)
+	switch {
+	case last.At.IsZero():
+		return "", fmt.Errorf("machine %s has never said which standby it waits for: %w", p.peer.Letter, p.namesErr)
+	case h.Now().Sub(last.At) >= answerAge:
+		return "", fmt.Errorf("machine %s's last answer, at %s, is older than 10 minutes and %s; now: %w",
+			p.peer.Letter, formatTime(last.At), named, p.namesErr)
+	case !namesStandby(last.Answer, standbyName(h)):
+		return "", fmt.Errorf("machine %s's last answer, at %s, %s", p.peer.Letter, formatTime(last.At), named)
+	}
+	return fmt.Sprintf("machine %s named this machine at %s", p.peer.Letter, formatTime(last.At)), nil
+}
+
+var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func (p peerAnswers) checkCommit(h *node.Host) (string, error) {
+	content, _ := os.ReadFile(filepath.Join(h.ControlDir, "state", "revisions", "reconcile"))
+	own, last := strings.TrimSpace(string(content)), p.kept.Commit
+	switch {
+	case !commitPattern.MatchString(own):
+		return "", errors.New("this machine has recorded no reconcile revision")
+	case !commitPattern.MatchString(last.Answer):
+		return "", fmt.Errorf("machine %s's commit has never been read: %w", p.peer.Letter, p.commitErr)
+	case h.Now().Sub(last.At) >= answerAge:
+		return "", fmt.Errorf("machine %s's commit was last read at %s, over 10 minutes ago; now: %w",
+			p.peer.Letter, formatTime(last.At), p.commitErr)
+	case own != last.Answer:
+		return "", fmt.Errorf("machine %s is at commit %s and this machine at %s", p.peer.Letter, last.Answer[:8], own[:8])
+	}
+	return "both machines are at commit " + own[:8], nil
+}
