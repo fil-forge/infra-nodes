@@ -244,6 +244,11 @@ func (d docker) ListProject(project string) ([]string, error) {
 	return nil, nil
 }
 
+func (d docker) ListRunning() ([]string, error) {
+	d.t.Error("listed the running containers")
+	return nil, nil
+}
+
 type systemd struct{ *cluster }
 
 func (s systemd) change(call string) error {
@@ -266,7 +271,12 @@ func (s systemd) DisableNow(unit string) error {
 	s.disabled[unit] = true
 	return s.change("disable --now " + unit)
 }
-func (s systemd) IsActive(string) bool { return false }
+func (s systemd) EnableNow(unit string) error { return s.change("enable --now " + unit) }
+func (s systemd) IsActive(string) bool        { return false }
+func (s systemd) ActiveState(unit string) string {
+	s.t.Errorf("asked for the state of %s", unit)
+	return ""
+}
 func (s systemd) IsEnabled(unit string) bool {
 	return !s.timersOff && !s.disabled[unit] && (unit != "filone-seal-token-renew.timer" || s.enabled[unit])
 }

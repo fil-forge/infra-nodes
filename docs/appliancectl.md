@@ -56,8 +56,8 @@ The client passes on nothing from the `PG` variables of the environment.
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
 `node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, `seed-postgres-standby.sh`,
 the `cp -a` that copies a store with its owners, the `mv` that moves a Postgres cluster aside, which
-copies when the two directories are on different filesystems, and for the blob sync `sshd -T` and
-`rrsync`. `blob-sync keygen` makes its SSH key itself, without `ssh-keygen`.
+copies when the two directories are on different filesystems, and for the blob sync `ssh`, `rsync`,
+`rrsync` and `sshd -T`. `blob-sync keygen` makes its SSH key itself, without `ssh-keygen`.
 
 ## How it reaches a machine
 

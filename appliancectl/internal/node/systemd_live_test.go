@@ -118,10 +118,58 @@ func TestLiveStartWithoutWaitingReturnsBeforeTheUnitHasStarted(t *testing.T) {
 	if state, _ := systemctl(t, "is-active", "appliancectl-live-slow.service"); state != "activating" {
 		t.Errorf("right after StartWithoutWaiting the unit is %q, not activating", state)
 	}
+	if state := s.ActiveState("appliancectl-live-slow.service"); state != "activating" {
+		t.Errorf("right after StartWithoutWaiting ActiveState says %q, not activating", state)
+	}
 	// The job goes on after this process has closed its connection.
 	time.Sleep(4 * time.Second)
 	if state, _ := systemctl(t, "is-active", "appliancectl-live-slow.service"); state != "active" {
 		t.Errorf("the unit ended %q, not active", state)
+	}
+}
+
+func TestLiveActiveStateSaysWhatSystemctlPrints(t *testing.T) {
+	writeLiveUnits(t, map[string]string{
+		"appliancectl-live-stopping.service": "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\nExecStop=/bin/sleep 3\n",
+		"appliancectl-live-failed.service":   "[Service]\nType=oneshot\nExecStart=/bin/false\n",
+	})
+	s := newSystemd()
+	is := func(unit, want string) {
+		t.Helper()
+		printed, _ := systemctl(t, "is-active", unit)
+		if got := s.ActiveState(unit); printed != want || got != want {
+			t.Errorf("systemctl is-active %s says %q and ActiveState %q, not %q", unit, printed, got, want)
+		}
+	}
+	is("appliancectl-live-missing.service", "inactive")
+	is("appliancectl-live-stopping.service", "inactive")
+	systemctl(t, "start", "appliancectl-live-stopping.service")
+	is("appliancectl-live-stopping.service", "active")
+	systemctl(t, "stop", "--no-block", "appliancectl-live-stopping.service")
+	is("appliancectl-live-stopping.service", "deactivating")
+	systemctl(t, "start", "appliancectl-live-failed.service")
+	is("appliancectl-live-failed.service", "failed")
+}
+
+func TestLiveEnableNowEnablesAndStartsATimer(t *testing.T) {
+	writeLiveUnits(t, map[string]string{
+		"appliancectl-live-enabling.service": liveOneshot,
+		"appliancectl-live-enabling.timer":   "[Timer]\nOnBootSec=1h\nOnUnitActiveSec=1h\n[Install]\nWantedBy=timers.target\n",
+	})
+	s := newSystemd()
+	// The second time finds nothing to change, as systemctl does.
+	for range 2 {
+		if err := s.EnableNow("appliancectl-live-enabling.timer"); err != nil {
+			t.Fatal(err)
+		}
+		enabled, _ := systemctl(t, "is-enabled", "appliancectl-live-enabling.timer")
+		active, _ := systemctl(t, "is-active", "appliancectl-live-enabling.timer")
+		if enabled != "enabled" || active != "active" {
+			t.Errorf("after EnableNow, systemctl says the timer is %s and %s", enabled, active)
+		}
+	}
+	if err := s.EnableNow("appliancectl-live-missing.timer"); err == nil {
+		t.Error("EnableNow of a unit that does not exist returned no error")
 	}
 }
 
