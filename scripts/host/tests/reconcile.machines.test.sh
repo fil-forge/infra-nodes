@@ -321,9 +321,9 @@ check "does not run it" eval '! grep -q "^appliancectl standby" "$STUB_STATE/cal
 check "keeps the report" test -e "$ROOT/$STANDBY_REPORT"
 show_output_on_failure "$before"
 
-new_case "a machine with a peer, the standby check enabled"
+new_case "a machine with a peer, the standby check enabled and running"
 with_peer
-touch "$STUB_STATE/standby-check-enabled"
+touch "$STUB_STATE/standby-check-enabled" "$STUB_STATE/standby-check-running"
 before=$failures
 run_reconcile
 check "exits zero" succeeded
@@ -368,6 +368,10 @@ run_reconcile
 check "exits zero" succeeded
 check "warns" said "WARNING: could not enable filone-standby-check.timer"
 check "stamps the reconcile pass" stamped reconcile
+rm "$STUB_STATE/standby-check-fails"
+: >"$STUB_STATE/calls"
+run_reconcile
+check "starts it on the next pass, though it is enabled" standby_timer enable
 show_output_on_failure "$before"
 
 new_case "a machine without a peer, the standby check and its report left from before"

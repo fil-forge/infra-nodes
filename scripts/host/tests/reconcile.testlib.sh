@@ -166,8 +166,9 @@ STUB
 STUB
 
   # Nothing is enabled, so no snapshot is ever requested, but for the standby
-  # check's timer while a file standby-check-enabled exists. Enabling or
-  # disabling that one fails with a file standby-check-fails. No target runs
+  # check's timer, which is enabled while a file standby-check-enabled exists
+  # and runs while standby-check-running does. Starting or disabling that one
+  # fails with a file standby-check-fails. No target runs
   # unless a file target-running exists. Enabling a unit succeeds, and the first
   # start of filone-gates.service, which --now or a Docker restart brings on,
   # deletes the gates as the unit does.
@@ -177,7 +178,13 @@ echo "systemctl $*" >>"$STUB_STATE/calls"
 case "$*" in
   "is-active --quiet filone-active.target") [ -e "$STUB_STATE/target-running" ] ;;
   "is-enabled --quiet filone-standby-check.timer") [ -e "$STUB_STATE/standby-check-enabled" ] ;;
-  *" --now filone-standby-check.timer") [ ! -e "$STUB_STATE/standby-check-fails" ] ;;
+  "is-active --quiet filone-standby-check.timer") [ -e "$STUB_STATE/standby-check-running" ] ;;
+  "enable --now filone-standby-check.timer")
+    # systemd enables a unit whose start then fails.
+    touch "$STUB_STATE/standby-check-enabled"
+    [ ! -e "$STUB_STATE/standby-check-fails" ] || exit 1
+    touch "$STUB_STATE/standby-check-running" ;;
+  "disable --now filone-standby-check.timer") [ ! -e "$STUB_STATE/standby-check-fails" ] ;;
   "enable --quiet --now filone-gates.service")
     [ -e "$STUB_STATE/gates-unit-ran" ] || rm -rf "$GATE_DIR"
     touch "$STUB_STATE/gates-unit-ran" ;;

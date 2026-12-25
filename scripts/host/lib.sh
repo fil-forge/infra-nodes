@@ -661,14 +661,16 @@ sync_standby_check_timer() {
   else
     echo "  the installed appliancectl has no 'standby check', so $timer stays off"
   fi
-  if systemctl is-enabled --quiet "$timer" 2>/dev/null; then
-    [ "$wanted" -eq 0 ] || return 0
+  if [ "$wanted" -eq 0 ]; then
+    systemctl is-enabled --quiet "$timer" 2>/dev/null || return 0
     if ! systemctl disable --now "$timer" >/dev/null; then
       echo "WARNING: could not disable $timer; the next pass tries again" >&2
       return 0
     fi
     echo "  $timer disabled"
-  elif [ "$wanted" -eq 1 ]; then
+  # Enabled is not enough: its start can have failed, or someone stopped it.
+  elif ! systemctl is-enabled --quiet "$timer" 2>/dev/null ||
+    ! systemctl is-active --quiet "$timer" 2>/dev/null; then
     if ! systemctl enable --now "$timer" >/dev/null; then
       echo "WARNING: could not enable $timer; the next pass tries again" >&2
       return 0
