@@ -137,6 +137,8 @@ if [ -n "$FILONE_MACHINE_DIR" ] && command -v appliancectl >/dev/null &&
   echo "WARNING: the blob sync's keys could not be installed. See above." >&2
 fi
 
+sync_standby_check_timer
+
 # --- 3. Work out what changed ----------------------------------------------
 
 # Per project, against the revision that project was last deployed from rather

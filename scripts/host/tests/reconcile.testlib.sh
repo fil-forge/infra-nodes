@@ -154,6 +154,7 @@ STUB
   cat >"$bin/appliancectl" <<'STUB'
 #!/usr/bin/env bash
 echo "appliancectl $*" >>"$STUB_STATE/calls"
+[ "$1" != --help ] || cat "$STUB_STATE/help"
 [ ! -e "$STUB_STATE/fail-appliancectl" ]
 STUB
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/flock"
@@ -164,7 +165,9 @@ STUB
 [ "${*: -1}" = / ] && echo 1 || echo 2
 STUB
 
-  # Nothing is enabled, so no snapshot is ever requested, and no target runs
+  # Nothing is enabled, so no snapshot is ever requested, but for the standby
+  # check's timer while a file standby-check-enabled exists. Enabling or
+  # disabling that one fails with a file standby-check-fails. No target runs
   # unless a file target-running exists. Enabling a unit succeeds, and the first
   # start of filone-gates.service, which --now or a Docker restart brings on,
   # deletes the gates as the unit does.
@@ -173,6 +176,8 @@ STUB
 echo "systemctl $*" >>"$STUB_STATE/calls"
 case "$*" in
   "is-active --quiet filone-active.target") [ -e "$STUB_STATE/target-running" ] ;;
+  "is-enabled --quiet filone-standby-check.timer") [ -e "$STUB_STATE/standby-check-enabled" ] ;;
+  *" --now filone-standby-check.timer") [ ! -e "$STUB_STATE/standby-check-fails" ] ;;
   "enable --quiet --now filone-gates.service")
     [ -e "$STUB_STATE/gates-unit-ran" ] || rm -rf "$GATE_DIR"
     touch "$STUB_STATE/gates-unit-ran" ;;
@@ -269,6 +274,8 @@ new_case() {
     "$ROOT/mnt/fil-one/control" "$ROOT/mnt/fil-one/data" "$STUB_STATE" "$SRC"
   : >"$STUB_STATE/calls"
   : >"$STUB_STATE/deploys"
+  # What the installed appliancectl prints for --help.
+  cp "$SCRIPTS/../../appliancectl/help.txt" "$STUB_STATE/help"
 
   # The node's repository: the node's configuration, both projects and stub
   # deploy scripts, committed to an origin the checkout tracks.

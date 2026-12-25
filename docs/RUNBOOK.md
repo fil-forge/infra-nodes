@@ -503,6 +503,10 @@ second why the firewall table did not load at boot.
 The blob sync's unit gets one more, `loki.source.journal "filone_blob_sync"` for
 `filone-blob-sync.service`, with `service = "filone-blob-sync"`. It logs why a pass failed.
 
+The standby check's unit gets one more, `loki.source.journal "filone_standby_check"` for
+`filone-standby-check.service`, with `service = "filone-standby-check"`. It logs which checks failed
+on a standby, and why.
+
 The host Caddy's runtime log is `/root/storacha/logs/caddy/caddy.log`. Caddy writes and rolls
 that file itself, through a `log` block in the global options of `/root/storacha/caddy/Caddyfile`,
 the same way the host's access logs roll:

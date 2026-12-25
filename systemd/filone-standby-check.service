@@ -1,0 +1,16 @@
+[Unit]
+# Check whether the machine of a node that does not hold the active role could
+# take it, and write the answer for Alloy's textfile collector. Started by
+# filone-standby-check.timer, which reconcile enables on both machines of a
+# node. On the machine that holds the role it checks nothing.
+# docs/observability.md ("Standby readiness") lists the checks.
+Description=FilOne node standby readiness check
+# It asks Docker which images are here.
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/appliancectl standby check
+# Each check gives up after ten seconds. A run that hangs elsewhere gives up
+# rather than hold back the timer.
+TimeoutStartSec=180

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the FilOne node's standby every five minutes
+
+[Timer]
+# The shortest alert on the report waits ten minutes, so five minutes keeps two
+# reports inside it.
+OnBootSec=5min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target

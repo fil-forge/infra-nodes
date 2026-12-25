@@ -643,6 +643,40 @@ sync_systemd_units() {
   [ "$changed" -eq 0 ] || systemctl daemon-reload
 }
 
+# Enable filone-standby-check.timer on a machine whose node has another one, and
+# disable it elsewhere. On both machines: a run checks nothing on the one that
+# holds the active role, so a change of role needs no change here.
+#
+# A machine installs appliancectl apart from its checkout, so the unit can be
+# here before a build that has the command. The help is what every build answers
+# without doing anything. A failure only warns, and the next pass tries again.
+sync_standby_check_timer() {
+  local timer=filone-standby-check.timer wanted=0
+  if [ -z "$FILONE_MACHINE_DIR" ] || [ -z "$(openbao_peers "$FILONE_NODE_DIR" "$FILONE_MACHINE")" ]; then
+    # No later run would remove it.
+    rm -f "$FILONE_METRICS_DIR/standby_readiness.prom" || true
+  elif command -v appliancectl >/dev/null &&
+    grep -qE '^ +appliancectl standby (.* )?check( |$)' < <(appliancectl --help 2>/dev/null); then
+    wanted=1
+  else
+    echo "  the installed appliancectl has no 'standby check', so $timer stays off"
+  fi
+  if systemctl is-enabled --quiet "$timer" 2>/dev/null; then
+    [ "$wanted" -eq 0 ] || return 0
+    if ! systemctl disable --now "$timer" >/dev/null; then
+      echo "WARNING: could not disable $timer; the next pass tries again" >&2
+      return 0
+    fi
+    echo "  $timer disabled"
+  elif [ "$wanted" -eq 1 ]; then
+    if ! systemctl enable --now "$timer" >/dev/null; then
+      echo "WARNING: could not enable $timer; the next pass tries again" >&2
+      return 0
+    fi
+    echo "  $timer enabled"
+  fi
+}
+
 # --- Serialising deploys ---------------------------------------------------
 
 # One lock for the checkout and every deploy entry point. The reconcile timer

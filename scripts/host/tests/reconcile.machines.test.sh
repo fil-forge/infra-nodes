@@ -7,8 +7,9 @@
 # A machine without Postgres deploys no apps, a commit to one machine's own
 # files deploys that machine alone, and a node with machines refuses a box that
 # does not say which one it is. On a machine on the OpenBao peer link, every
-# pass loads its firewall table and installs its peers' pins. reconcile.testlib.sh holds the stubs and
-# helpers, and says how each case runs.
+# pass loads its firewall table and installs its peers' pins. A machine with a
+# peer runs the standby check from its timer. reconcile.testlib.sh holds the
+# stubs and helpers, and says how each case runs.
 set -euo pipefail
 
 # shellcheck source=reconcile.testlib.sh
@@ -293,6 +294,93 @@ run_reconcile
 check "exits zero" succeeded
 check "warns" said "WARNING: the blob sync's keys could not be installed"
 check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+# Machine a deployed at HEAD, with machine b as its peer.
+with_peer() {
+  as_machine a true
+  push_change "nodes/$NODE/machines/b/machine.env" \
+    "$(printf 'FILONE_CONTROL_DIR=%s\nOPENBAO_ADDRESS=192.0.2.20' "$ROOT/mnt/fil-one/control")"
+  git -C "$CHECKOUT" pull --quiet
+  deployed_at_head
+}
+standby_timer_calls() { grep -E 'able --now filone-standby-check.timer' "$STUB_STATE/calls" || true; }
+standby_timer() { [ "$(standby_timer_calls)" = "${1:+systemctl $1 --now filone-standby-check.timer}" ]; }
+STANDBY_REPORT=mnt/fil-one/control/state/metrics/standby_readiness.prom
+
+new_case "a machine with a peer"
+with_peer
+mkdir -p "$ROOT/${STANDBY_REPORT%/*}"
+touch "$ROOT/$STANDBY_REPORT"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "enables the standby check" standby_timer enable
+# shellcheck disable=SC2016 # expanded by eval
+check "does not run it" eval '! grep -q "^appliancectl standby" "$STUB_STATE/calls"'
+check "keeps the report" test -e "$ROOT/$STANDBY_REPORT"
+show_output_on_failure "$before"
+
+new_case "a machine with a peer, the standby check enabled"
+with_peer
+touch "$STUB_STATE/standby-check-enabled"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "leaves the standby check's timer alone" standby_timer ""
+show_output_on_failure "$before"
+
+new_case "a machine with a peer, a later appliancectl with more standby commands"
+with_peer
+sed 's/appliancectl standby check$/appliancectl standby status | check | another/' "$STUB_STATE/help" >"$STUB_STATE/help.new"
+mv "$STUB_STATE/help.new" "$STUB_STATE/help"
+before=$failures
+run_reconcile
+check "enables the standby check" standby_timer enable
+show_output_on_failure "$before"
+
+new_case "a machine with a peer, an appliancectl without the standby check"
+with_peer
+sed '/standby/d' "$STUB_STATE/help" >"$STUB_STATE/help.new"
+mv "$STUB_STATE/help.new" "$STUB_STATE/help"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "enables no standby check" standby_timer ""
+check "says why" said "the installed appliancectl has no 'standby check'"
+show_output_on_failure "$before"
+
+new_case "a machine with a peer, the standby check enabled, an appliancectl without it"
+with_peer
+sed '/standby/d' "$STUB_STATE/help" >"$STUB_STATE/help.new"
+mv "$STUB_STATE/help.new" "$STUB_STATE/help"
+touch "$STUB_STATE/standby-check-enabled"
+before=$failures
+run_reconcile
+check "disables the standby check" standby_timer disable
+show_output_on_failure "$before"
+
+new_case "a machine with a peer, the standby check's timer cannot be enabled"
+with_peer
+touch "$STUB_STATE/standby-check-fails"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "warns" said "WARNING: could not enable filone-standby-check.timer"
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
+new_case "a machine without a peer, the standby check and its report left from before"
+as_machine a true
+deployed_at_head
+touch "$STUB_STATE/standby-check-enabled"
+mkdir -p "$ROOT/${STANDBY_REPORT%/*}"
+touch "$ROOT/$STANDBY_REPORT"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "disables the standby check" standby_timer disable
+check "removes the report" test ! -e "$ROOT/$STANDBY_REPORT"
 show_output_on_failure "$before"
 
 new_case "a node with machines, FILONE_MACHINE left out"
