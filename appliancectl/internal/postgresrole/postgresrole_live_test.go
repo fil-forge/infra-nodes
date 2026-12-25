@@ -3,6 +3,7 @@
 package postgresrole
 
 import (
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -10,13 +11,16 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
 
 // These tests run the commands against two real Postgres servers, a primary and
-// a standby that streams from it as machine_a. Docker, systemd and OpenBao stay
-// fakes. scripts/dev/test-appliancectl-postgres.sh starts the servers and runs
+// a standby that streams from it as machine_a. systemd and OpenBao stay fakes,
+// and so does Docker where a test does not say otherwise. scripts/dev/test-appliancectl-postgres.sh starts the servers and runs
 // them, as root. They go on from each other, so they run in this order.
 
 const (
@@ -94,7 +98,9 @@ func TestLiveStepDownFindsTheStandby(t *testing.T) {
 	wantRefusal(t, StepDown(m, nil), f, "is a standby")
 }
 
-func TestLiveRejoinFollowsThePrimaryInPlace(t *testing.T) {
+// Docker is a fake here and the standby streams already, so this shows the
+// questions and the changes Rejoin makes in the two servers.
+func TestLiveRejoinPreparesASlotOnThePrimaryAndDropsTheLeftoverOne(t *testing.T) {
 	primary, standby := liveHost(t, livePrimary), liveHost(t, liveStandby)
 	addresses, err := net.LookupHost("primary")
 	if err != nil {
@@ -141,24 +147,68 @@ func TestLiveRejoinFollowsThePrimaryInPlace(t *testing.T) {
 	wantRow(t, primary, slots, "1", "1", "reserved")
 }
 
-func TestLivePromoteMakesTheStandbyAPrimary(t *testing.T) {
-	standby := liveHost(t, liveStandby)
+// liveDocker is the engine this runs beside, for the primary's container and its
+// cluster, which is a volume there.
+type liveDocker struct {
+	docker
+	node.Docker
+}
+
+func (d liveDocker) ServiceContainer(_, service string, stopped bool) (string, error) {
+	return d.Docker.ServiceContainer(os.Getenv("LIVE_PROJECT"), service, stopped)
+}
+func (d liveDocker) Image(container string) (string, error) { return d.Docker.Image(container) }
+func (d liveDocker) MountSources(string) ([]string, error) {
+	return []string{d.path("run/fil-one/postgres")}, nil
+}
+func (d liveDocker) Signal(container, signal string) error {
+	return d.Docker.Signal(container, signal)
+}
+func (d liveDocker) StopWithin(container string, seconds int) error {
+	return d.Docker.StopWithin(container, seconds)
+}
+func (d liveDocker) Start(container string) error { return d.Docker.Start(container) }
+func (d liveDocker) RunOneOff(run node.OneOff) (string, error) {
+	for i, bind := range run.Binds {
+		run.Binds[i] = strings.Replace(bind, d.cluster(), os.Getenv("LIVE_CLUSTER"), 1)
+	}
+	return d.Docker.RunOneOff(run)
+}
+
+// TestLiveMovesThePrimary is a planned move: the primary steps down, the
+// standby is promoted past its shutdown checkpoint, and the old primary follows
+// it in place. The commands stop, read, write and start the old primary's
+// container and cluster themselves.
+func TestLiveMovesThePrimary(t *testing.T) {
+	primary, standby := liveHost(t, livePrimary), liveHost(t, liveStandby)
+	engine := node.New().Docker
+
+	m, f, out := aPrimary(t)
+	m.Postgres, m.Docker = primary.Postgres, liveDocker{docker{fakeHost: f}, engine}
+	if err := StepDown(m, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, position, printed := strings.Cut(strings.TrimSpace(out.String()), "promote --after ")
+	if !printed {
+		t.Fatalf("step-down printed no position:\n%s", out)
+	}
+	if _, err := primary.Postgres.Query("SELECT 1", node.StatementLimit); err == nil {
+		t.Error("the primary still answers")
+	}
+
 	liveQuery(t, standby, "ALTER SYSTEM SET synchronous_standby_names = 'machine_b'")
 	promote := func(after string) (*fakeHost, error) {
 		m, f, _ := aStandby(t)
 		m.Postgres = standby.Postgres
 		return f, Promote(m, []string{"--after", after})
 	}
-
 	f, err := promote("FF/0")
 	if err == nil || !strings.Contains(err.Error(), "has not received the WAL up to FF/0") {
 		t.Errorf("past what it has received: %v", err)
 	}
 	wantCalls(t, f)
 	wantRow(t, standby, "SELECT pg_is_in_recovery()", "t")
-
-	f, err = promote("0/1")
-	if err != nil {
+	if f, err = promote(position); err != nil {
 		t.Fatal(err)
 	}
 	wantCalls(t, f, "take deploy lock", "reload")
@@ -167,9 +217,39 @@ func TestLivePromoteMakesTheStandbyAPrimary(t *testing.T) {
 	}
 	wantRow(t, standby, "SELECT pg_is_in_recovery()", "f")
 	wantRow(t, standby, "SELECT count(*) FROM pg_file_settings WHERE name = 'synchronous_standby_names'", "0")
-
 	// Again, on what is the primary now.
-	if _, err = promote("0/1"); err != nil {
+	if _, err = promote(position); err != nil {
 		t.Error(err)
+	}
+
+	addresses, err := net.LookupHost("standby")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, f, out = aReplacedPrimary(t)
+	f.machine("a", addresses[0])
+	f.password = os.Getenv("LIVE_REPLICATION_PASSWORD")
+	m.Postgres, m.Docker, m.Sleep = primary.Postgres, liveDocker{docker{fakeHost: f}, engine}, time.Sleep
+	if err := Rejoin(m, []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "follows machine a's in place") {
+		t.Errorf("output:\n%s", out)
+	}
+	wantCalls(t, f, "take deploy lock")
+	wantRow(t, primary, "SELECT pg_is_in_recovery(), status, slot_name, received_tli FROM pg_stat_wal_receiver",
+		"t", "streaming", "machine_b", "2")
+}
+
+func TestLiveAStatementPastItsLimitIsNoRefusal(t *testing.T) {
+	_, err := liveHost(t, liveStandby).Postgres.Query("SELECT pg_sleep(30)", 100*time.Millisecond)
+	var refused *pgconn.PgError
+	var unreached *pgconn.ConnectError
+	if err == nil || errors.As(err, &refused) || errors.As(err, &unreached) {
+		t.Errorf("error %T %v", err, err)
+	}
+	h := liveHost(t, "/live/none")
+	if _, err := h.Postgres.Query("SELECT 1", node.StatementLimit); !errors.As(err, &unreached) {
+		t.Errorf("without a server: %T %v", err, err)
 	}
 }
