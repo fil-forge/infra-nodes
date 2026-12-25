@@ -400,6 +400,12 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"a host token whose lease is gone": {"tokens", func(m *machine) {
 			m.lookup = `{"data":{"creation_ttl":259200,"expire_time":null,"ttl":0}}`
 		}, "the host token has 0s left"},
+		"a host token with an expiry and no TTL of its own": {"tokens", func(m *machine) {
+			m.lookup = `{"data":{"creation_ttl":0,"expire_time":"2026-12-25T17:29:14Z","ttl":0}}`
+		}, "the host token has 0s left"},
+		"a lookup that leaves the expiry out": {"tokens", func(m *machine) {
+			m.lookup = `{"data":{"creation_ttl":0,"ttl":0}}`
+		}, "the host token has 0s left"},
 		"a TTL of 0 alone": {"tokens", func(m *machine) { m.lookup = `{"data":{"ttl":0}}` }, "the host token has 0s left"},
 		"a seal token renewal that failed after a recent one": {"tokens", func(m *machine) {
 			m.reportSealRenewal(0, time.Hour)
