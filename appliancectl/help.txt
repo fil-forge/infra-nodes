@@ -210,7 +210,14 @@ whether:
   storage              the data directory is mounted with 50 GiB free, and its
                        ZFS pool, if it is on one, is ONLINE
   blob_copy            the copy of the Piri blobs is complete up to less than
-                       15 minutes ago; left out where blobs are in object storage
+                       15 minutes ago, or this machine ran the apps since it
+                       last pulled, its OpenBao votes and the other's was not
+                       promoted; left out where blobs are in object storage
+  postgres_synchronous every commit on the other machine's Postgres waits for
+                       this one, its synchronous standby
+  commit               both machines have reconciled to the same commit
+  chain_rpc            the chain RPC accepts the node's token from here
+  registrar            Central's registrar answers from here
 
 openbao_unsealed and tokens do not show whether this machine's OpenBao still
 follows its leader: cut off, it stays unsealed and answers from its own copy,
@@ -221,9 +228,13 @@ after every change of a pin until 'docker pull' has fetched each one here.
 
 It writes standby_readiness.prom for Alloy and prints one line for each check
 that fails. A standby that is not ready is no failure: check exits 0 whenever
-it wrote the report. A check that gives no answer in ten seconds fails, and the
-others still run. It changes nothing else, and needs no lock.
+it wrote its files. The checks run side by side, and one that gives no answer
+in ten seconds fails.
+
+postgres_synchronous and commit are what the other machine says. Its last
+answers are kept in standby-peer-answers.json on the control volume and count
+for ten minutes, so they can still be read once that machine is gone.
 
 On a machine that is no standby it removes the report and exits 0: one that
-holds the role, takes it or gives it up, one whose node.conf does not set FILONE_ACTIVE_ROLE=true, and
-one of a node without exactly two machines.
+holds the role, takes it or gives it up, one whose node.conf does not set
+FILONE_ACTIVE_ROLE=true, and one of a node without exactly two machines.

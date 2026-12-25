@@ -279,19 +279,34 @@ func checkStorage(h *node.Host) (string, error) {
 	return fmt.Sprintf("%s, and the ZFS pool %s is ONLINE", found, pool), failWith(problems)
 }
 
-func checkBlobCopy(h *node.Host) (string, error) {
+// checkBlobCopy also passes on a machine that ran the apps since it last pulled,
+// whose blobs are the node's own, until the other machine is promoted. That
+// machine may be gone when this is asked, so the permit tells it too: only a
+// machine that has joined the other as a non-voter holds one.
+func (p peerAnswers) checkBlobCopy(h *node.Host) (string, error) {
 	if h.IsSet("PIRI_S3_ENDPOINT") {
 		return "", errDoesNotApply // the Piris keep their blobs in object storage
 	}
+	ran, err := blobsync.RanAppsLast(h)
+	if err != nil {
+		return "", err
+	}
 	until, seeding := blobsync.ReadCopy(h)
+	stale := !isFresh(h.Now(), until, blobCopyAge)
 	switch {
+	case ran && !h.HasPermit() && h.PeerState(p.peer) != node.PeerPromoted:
+		return "this machine ran the apps since it last pulled, so it holds its own blobs and no copy", nil
+	case ran && h.HasPermit() && (seeding || stale):
+		return "", fmt.Errorf("this machine's OpenBao is a non-voter, so it is a standby again, and it has not pulled from machine %s since it last ran the apps", p.peer.Letter)
+	case ran && (seeding || stale):
+		return "", fmt.Errorf("machine %s holds the role, and this machine has not pulled from it since it last ran the apps", p.peer.Letter)
 	case seeding:
 		return "", errors.New("the copy has never been complete, or is being built again")
 	case until.IsZero():
 		return "", errors.New("blob-sync-pulled does not say up to when the copy is complete")
 	case isAhead(h.Now(), until):
 		return "", fmt.Errorf("the copy is recorded as complete up to %s, which is in the future", formatTime(until))
-	case !isFresh(h.Now(), until, blobCopyAge):
+	case stale:
 		return "", fmt.Errorf("the copy is complete only up to %s", formatTime(until))
 	}
 	return "complete up to " + formatTime(until), nil

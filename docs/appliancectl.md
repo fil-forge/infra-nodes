@@ -15,6 +15,7 @@ more than they run commands in order. It is a port of four scripts in `scripts/h
 
 `appliancectl standby check` has no script. `filone-standby-check.timer` runs it every five minutes
 on both machines of a node, and it reports whether the one without the active role could take it.
+It keeps the other machine's last answers in `standby-peer-answers.json` on the control volume.
 [Standby readiness](observability.md#standby-readiness) lists the checks and the metrics. Reconcile
 enables the timer once `appliancectl --help` lists the command.
 
@@ -37,6 +38,9 @@ for the calls below:
 | This machine's OpenBao | its API on the unix socket `/run/fil-one/bao/api.sock`, which only root and OpenBao's own user can open |
 | A peer's OpenBao | its API over HTTPS on port 8210. The client trusts the certificate in that machine's `openbao.crt` and nothing else, not the system's certificate authorities either |
 | This machine's Postgres | as `admin`, without a password, on the unix socket in `/run/fil-one/postgres`. Until the platform binds that directory into the Postgres container, Postgres does not answer there |
+| Another machine's Postgres | the replication protocol over TLS on port 5432, as `replicator` with the password OpenBao holds. The client trusts the certificates in the control volume's `postgres-tls/peers.crt` and nothing else |
+| Another machine's Caddy | HTTPS at that machine's `OPENBAO_ADDRESS`, under the public hostname of the node's first Piri. The client trusts the system's certificate authorities, as for the two below |
+| The chain RPC and Central's registrar | HTTPS to `LOTUS_RPC_URL`, with the node's token in a header, and to `REGISTRAR_URL` |
 | Docker | the engine's API on its socket, or at `DOCKER_HOST` when that is set. The client negotiates the API version and needs 1.40 or later |
 | systemd | D-Bus on systemd's own socket, `/run/systemd/private`, or on the system bus when that socket refuses |
 

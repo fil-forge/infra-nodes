@@ -149,7 +149,7 @@ func (p *pass) run(peer node.Peer) error {
 
 	// A machine that gave up the role holds the node's blobs until the other
 	// machine takes it. It becomes a copy only then, and by this pass.
-	ran, err := ranAppsLast(h)
+	ran, err := RanAppsLast(h)
 	if err != nil {
 		return err
 	}

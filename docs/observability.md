@@ -218,7 +218,7 @@ Caddy's `caddy_http_*` family, `caddy_site_tls_*` ([Caddy's certificates](#caddy
 ([The active role](#the-active-role)),
 `filone_appliancectl_*` ([appliancectl](#appliancectl)),
 `piri_blob_sync_*` on a standby ([The blob sync](#the-blob-sync)),
-`filone_standby_ready` and `filone_standby_check_ok` on a standby
+`filone_standby_*` on a standby
 ([Standby readiness](#standby-readiness)),
 `openbao_snapshot_last_success_timestamp`, `openbao_seal_token_renew_*` ([The OpenBao seal
 token](#the-openbao-seal-token)), `postgres_wal_position_bytes`,
@@ -1014,6 +1014,7 @@ checks every five minutes whether it could take it, from `filone-standby-check.t
 |---|---|
 | `filone_standby_ready` | 1 when every check below passes, else 0 |
 | `filone_standby_check_ok{check}` | 1 when that check passes, else 0. One that gives no answer in ten seconds counts as 0 |
+| `filone_standby_synchronous_confirmed_timestamp_seconds` | when the primary last named this machine its synchronous standby, as Unix time. Later answers that do not name it leave the value as it is, and it is missing until the first that does |
 
 | `check` | What passes |
 |---|---|
@@ -1023,7 +1024,16 @@ checks every five minutes whether it could take it, from `filone-standby-check.t
 | `images` | every image pinned in the node's `apps/versions.env` is on the machine. A pin that is empty or `PLACEHOLDER` is left out |
 | `certificates` | `caddy_certs.prom` is less than an hour old, and Caddy serves a certificate that has not expired for every host in it. The machine's own OpenBao peer certificate has not expired either |
 | `storage` | the data directory is mounted and has the 50 GiB free that the blob sync keeps in reserve. Where it is on ZFS, its pool is `ONLINE` |
-| `blob_copy` | the machine's copy of the Piri blobs is not seeding, and is complete up to less than 15 minutes ago. Missing on a node whose Piris keep their blobs in object storage |
+| `blob_copy` | the machine's copy of the Piri blobs is not seeding, and is complete up to less than 15 minutes ago. A machine that ran the apps since it last pulled holds the node's own blobs and passes, unless the other machine's OpenBao says that it leads or votes, or this machine's own is a non-voter: then it is a standby again and needs a copy. Missing on a node whose Piris keep their blobs in object storage |
+| `postgres_synchronous` | every commit on the other machine waits for this one: its `synchronous_standby_names` lists `machine_<letter>` within the first `n` names, or `ANY n` covers every name. Asked over replication at that machine's `POSTGRES_ADDRESS`. Fails on a machine whose own `machine.env` sets no `POSTGRES_ADDRESS` |
+| `commit` | the last commit this machine reconciled to is the other machine's too. The other machine's is read from the status document its Caddy serves, at its own address and not through DNS |
+| `chain_rpc` | the endpoint in `LOTUS_RPC_URL` opens a WebSocket for the node's token, asked from this machine |
+| `registrar` | the endpoint in `REGISTRAR_URL` gives any HTTP answer to this machine |
+
+`postgres_synchronous` and `commit` depend on the other machine, which may be gone when an operator
+needs its answer. The last ones are kept, each with its time, in `standby-peer-answers.json` on the
+control volume. A run that gets no answer leaves them as they are, and an answer counts for ten
+minutes. The file holds no secret.
 
 Two limits:
 
@@ -1036,12 +1046,14 @@ Two limits:
   every change of a pin. Until the pull is automated, run `docker pull` there for each pin the
   journal lists; the import service's image is private and needs a registry login first.
 
-A standby that is not ready, which check says why, and how old each report is:
+A standby that is not ready, which check says why, how old each report is, and how long ago the
+primary last named the standby:
 
 ```promql
 filone_standby_ready == 0
 filone_standby_check_ok == 0
 time() - node_textfile_mtime_seconds{file=~".*/standby_readiness[.]prom"}
+time() - filone_standby_synchronous_confirmed_timestamp_seconds
 ```
 
 The machine that holds the role, takes it or gives it up removes its file at its next run, and so does one whose `node.conf`

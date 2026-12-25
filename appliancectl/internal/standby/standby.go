@@ -3,6 +3,7 @@
 package standby
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -20,24 +21,30 @@ var Commands = map[string]func(*node.Host) error{"check": Check}
 // the machine is not ready.
 type check struct {
 	name string
-	run  func(*node.Host) (string, error)
+	run  question
 }
 
-// The checks in the order they run.
-var checks = []check{
-	{"postgres_streaming", checkPostgresStreaming},
-	{"openbao_unsealed", checkOpenBaoUnsealed},
-	{"tokens", checkTokens},
-	{"images", checkImages},
-	{"certificates", checkCertificates},
-	{"storage", checkStorage},
-	{"blob_copy", checkBlobCopy},
+// listChecks lists the checks in the order they are reported.
+func listChecks(p peerAnswers) []check {
+	return []check{
+		{"postgres_streaming", checkPostgresStreaming},
+		{"openbao_unsealed", checkOpenBaoUnsealed},
+		{"tokens", checkTokens},
+		{"images", checkImages},
+		{"certificates", checkCertificates},
+		{"storage", checkStorage},
+		{"blob_copy", p.checkBlobCopy},
+		{"postgres_synchronous", p.checkPostgresSynchronous},
+		{"commit", p.checkCommit},
+		{"chain_rpc", checkChainRPC},
+		{"registrar", checkRegistrar},
+	}
 }
 
 // errDoesNotApply is what a check returns on a node it says nothing about.
 var errDoesNotApply = errors.New("does not apply to this node")
 
-// limit is how long one check may take.
+// limit is how long one check, or one question to the other machine, may take.
 var limit = 10 * time.Second
 
 type result struct {
@@ -57,9 +64,14 @@ func Check(h *node.Host) error {
 	if err != nil {
 		return err
 	}
+	var answers peerAnswers
 	var results []result
 	if standby {
-		results = runChecks(h)
+		h.BaoToken = "" // the checks are about the host token
+		if answers, err = askPeer(h); err != nil {
+			return err
+		}
+		results = runChecks(h, answers)
 		// A claim of the role can have completed meanwhile.
 		if standby, err = isStandby(h); err != nil {
 			return err
@@ -76,7 +88,7 @@ func Check(h *node.Host) error {
 			h.Printf("%s: %s", r.name, r.reason)
 		}
 	}
-	return writeReport(h, results)
+	return errors.Join(writeAnswers(h, answers.kept), writeReport(h, results, answers.kept.NamedThisMachineAt))
 }
 
 // isStandby reports whether this machine is the one of two that does not hold
@@ -94,35 +106,62 @@ func isStandby(h *node.Host) (bool, error) {
 	return !runs, err
 }
 
-// runChecks runs every check that applies. One that does not answer in time
-// fails, and is left behind until this process ends.
-func runChecks(h *node.Host) []result {
-	h.BaoToken = "" // the checks are about the host token
-	var results []result
-	for _, c := range checks {
-		type answer struct {
-			reason string
-			err    error
-		}
+type question func(*node.Host) (string, error)
+
+// answer is what a question came to: some text, or why there is none.
+type answer struct {
+	text string
+	err  error
+}
+
+// askAll asks questions side by side and returns their answers in the same
+// order. One that takes longer than the limit fails, and is left behind until
+// this process ends.
+func askAll(h *node.Host, questions ...question) []answer {
+	late, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	var pending []chan answer
+	for _, ask := range questions {
 		answered := make(chan answer, 1)
+		pending = append(pending, answered)
 		go func() {
-			reason, err := c.run(h)
-			answered <- answer{reason, err}
+			text, err := ask(h)
+			answered <- answer{text, err}
 		}()
-		var a answer
+	}
+	answers := make([]answer, len(pending))
+	for i, answered := range pending {
 		select {
-		case a = <-answered:
-		case <-time.After(limit):
-			a.err = fmt.Errorf("gave no answer within %s", limit)
+		case answers[i] = <-answered:
+		case <-late.Done():
+			// It may have answered while an earlier one was waited for.
+			select {
+			case answers[i] = <-answered:
+			default:
+				answers[i].err = fmt.Errorf("gave no answer within %s", limit)
+			}
 		}
+	}
+	return answers
+}
+
+// runChecks runs every check that applies.
+func runChecks(h *node.Host, p peerAnswers) []result {
+	checks := listChecks(p)
+	var questions []question
+	for _, c := range checks {
+		questions = append(questions, c.run)
+	}
+	var results []result
+	for i, a := range askAll(h, questions...) {
 		if a.err == errDoesNotApply {
 			continue
 		}
 		if a.err != nil {
 			// On one line: some clients' errors have several.
-			a.reason = strings.Join(strings.Fields(a.err.Error()), " ")
+			a.text = strings.Join(strings.Fields(a.err.Error()), " ")
 		}
-		results = append(results, result{c.name, a.err == nil, a.reason})
+		results = append(results, result{checks[i].name, a.err == nil, a.text})
 	}
 	return results
 }

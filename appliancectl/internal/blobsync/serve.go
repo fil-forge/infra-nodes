@@ -69,7 +69,7 @@ func tellState(h *node.Host) error {
 		return err
 	} else if active {
 		state = stateActive
-	} else if ran, err := ranAppsLast(h); err != nil {
+	} else if ran, err := RanAppsLast(h); err != nil {
 		return err
 	} else if ran {
 		state = stateRanLast
@@ -103,7 +103,7 @@ func Serve(h *node.Host) error {
 	if reason != "" {
 		return errors.New("refusing to serve blobs: " + reason)
 	}
-	ran, err := ranAppsLast(h)
+	ran, err := RanAppsLast(h)
 	if err != nil {
 		return err
 	}
