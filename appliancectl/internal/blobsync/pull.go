@@ -43,9 +43,9 @@ func forget(h *node.Host) error {
 	return nil
 }
 
-// runsApps reports whether this machine runs the apps or is about to: it holds
+// RunsApps reports whether this machine runs the apps or is about to: it holds
 // the role, its apps gate is open, or its claim is starting or stopping them.
-func runsApps(h *node.Host) (bool, error) {
+func RunsApps(h *node.Host) (bool, error) {
 	active, err := h.IsActive()
 	if err != nil || active || node.IsOpen(h.AppsGate()) {
 		return true, err
@@ -80,7 +80,7 @@ func Pull(h *node.Host) error {
 		return fmt.Errorf("another pass, or a claim of the active role, holds %s", h.Path(lockFile))
 	}
 	defer lock.Close()
-	runs, err := runsApps(h)
+	runs, err := RunsApps(h)
 	if err != nil {
 		return err
 	}

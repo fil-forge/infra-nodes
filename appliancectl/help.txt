@@ -225,5 +225,5 @@ it wrote the report. A check that gives no answer in ten seconds fails, and the
 others still run. It changes nothing else, and needs no lock.
 
 On a machine that is no standby it removes the report and exits 0: one that
-holds the role, one whose node.conf does not set FILONE_ACTIVE_ROLE=true, and
+holds the role, takes it or gives it up, one whose node.conf does not set FILONE_ACTIVE_ROLE=true, and
 one of a node without exactly two machines.

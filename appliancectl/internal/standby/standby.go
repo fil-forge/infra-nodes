@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/blobsync"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
 
@@ -79,7 +80,7 @@ func Check(h *node.Host) error {
 }
 
 // isStandby reports whether this machine is the one of two that does not hold
-// the active role.
+// the active role, and is not taking it or giving it up either.
 func isStandby(h *node.Host) (bool, error) {
 	enforced, err := h.EnforcesActiveRole()
 	if err != nil || !enforced {
@@ -89,8 +90,8 @@ func isStandby(h *node.Host) (bool, error) {
 	if err != nil || len(peers) != 1 {
 		return false, err
 	}
-	active, err := h.IsActive()
-	return !active, err
+	runs, err := blobsync.RunsApps(h)
+	return !runs, err
 }
 
 // runChecks runs every check that applies. One that does not answer in time

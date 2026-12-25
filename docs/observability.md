@@ -1044,7 +1044,7 @@ filone_standby_check_ok == 0
 time() - node_textfile_mtime_seconds{file=~".*/standby_readiness[.]prom"}
 ```
 
-The machine that holds the role removes its file at its next run, and so does one whose `node.conf`
+The machine that holds the role, takes it or gives it up removes its file at its next run, and so does one whose `node.conf`
 does not set `FILONE_ACTIVE_ROLE=true` or whose node does not have exactly two machines. Reconcile
 enables the timer on every machine of a node with another one, once the installed `appliancectl` has
 the command. On a machine without another one it disables the timer and removes the file. A timer that
