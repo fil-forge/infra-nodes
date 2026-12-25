@@ -22,7 +22,7 @@ store was created with, until its first rejoin empties the store; it becomes `â€
 
 | File                                      | Holds                                                                                                                                                                                                             |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `machines/<letter>/machine.env`           | the machine's control and data paths, its OpenBao node id and address, `FIREWALL_ADMITS_PEERS_ONLY`, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
+| `machines/<letter>/machine.env`           | the machine's control and data paths, its OpenBao node id and address, its Postgres address and sizes, `FIREWALL_ADMITS_PEERS_ONLY`, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
 | `machines/<letter>/platform-versions.env` | image pins that override `platform/versions.env` on that machine alone. Empty outside a rolling upgrade.                                                                                                          |
 | `machines/<letter>/openbao.crt`           | the machine's OpenBao certificate, which its peers pin                                                                                                                                                            |
 | `/etc/fil-one/node.conf`                  | `FILONE_MACHINE`, and temporary switches such as `FILONE_POSTGRES=false`                                                                                                                                          |
@@ -57,8 +57,7 @@ by hand. [Labels](../observability.md#labels) says why the label is not called `
 ## The OpenBao peer link
 
 The machines' OpenBao instances talk over a TLS listener on port 8210 and the cluster port 8201,
-both published on each machine's public address. The machines have no private network between
-them.
+both published on each machine's public address.
 
 - **Firewall.** UFW does not filter a port Docker publishes, so an nftables table, `filone_openbao`,
   drops both ports for every address except the peers'. The peers are the other machines'
@@ -94,6 +93,37 @@ A pinned certificate has limits:
 
 Machine `a` publishes its listener under its existing node id and address, so joining `b` changes
 nothing in `a`'s store.
+
+## Postgres on the peer link
+
+The node's standby replicates from the Postgres of the machine that holds the active role
+([sc-327](https://app.shortcut.com/filone/story/327)). Each machine publishes Postgres on port 5432
+of the address `machine.env` gives as `POSTGRES_ADDRESS`, and on no other. On staging that is the
+machine's address on Servers.com's private network, which routes between the two machines.
+
+- **TLS, on the pins OpenBao already has.** Postgres serves the machine's OpenBao peer certificate,
+  and a standby trusts only the certificate its peer committed (`sslmode=verify-ca`, with the peers'
+  pins as its only roots). The private network is the provider's and not ours, and the WAL holds
+  the whole database. The pin's limits above apply here too. The certificate names the machine's
+  public address, so the standby checks the certificate and not the name.
+- **A copy of the key.** Postgres refuses a key its own user does not own, and OpenBao's is readable
+  by OpenBao's group alone. A platform deploy copies the key, the certificate and the peers' pins to
+  `postgres-tls` on the control volume, and Postgres reloads when a copy changed.
+- **Firewall.** The `filone_openbao` table also drops port 5432 for every address but the peers',
+  and admits a peer from its `POSTGRES_ADDRESS` as well. Without it the image's own `pg_hba.conf`
+  line would take password logins from the provider's whole network. A platform deploy loads the
+  table before it publishes the port.
+- **Access.** `postgres-init` creates the role `replicator`, whose password a platform deploy
+  generates in OpenBao. The deploy on the active machine adds one `pg_hba.conf` line per machine of
+  the node, for a replication connection over TLS only. A standby's cluster is a copy of its
+  primary's, `pg_hba.conf` included, so the lines are already right on it after a failover.
+- **Retention.** The standby holds a replication slot, and `max_slot_wal_keep_size` caps what the
+  slot keeps while the standby is away, so a standby that stays away cannot fill the primary's disk.
+- **Sizes.** `POSTGRES_SHARED_BUFFERS`, `POSTGRES_MEM_LIMIT` and `POSTGRES_CPUS` are per machine,
+  because staging's machine `b` is far smaller than machine `a`.
+
+Replication is asynchronous. Synchronous mode, with its fallback, is
+[sc-328](https://app.shortcut.com/filone/story/328).
 
 ## Moving the leader
 
