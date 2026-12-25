@@ -129,7 +129,12 @@ systemctl enable --now filone-openbao-peer.timer
 
 The snapshot timer stays off: machine `a` snapshots the store both machines share.
 
-### 8. Check it
+### 8. Its blob sync key
+
+On a node whose Piris keep their blobs on local disk,
+[set up the keys](sync-piri-blobs.md#set-up-the-keys) the machines pull each other's blobs with.
+
+### 9. Check it
 
 On machine `a`, the Raft peers show `a` as leader and voter and the new machine as a non-voter:
 

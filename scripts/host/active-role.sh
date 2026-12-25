@@ -137,6 +137,7 @@ claim() {
   sync_openbao_permit
   require_claimable
   start_gated_openbao
+  record_claim
   open_gate "$FILONE_APPS_GATE"
   echo "opened the apps gate; reconcile starts the apps"
   # --no-block: reconcile asks machine_is_active, which is true only once this

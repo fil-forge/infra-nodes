@@ -259,6 +259,7 @@ check "succeeds" succeeded
 check "opens both gates" eval 'gate_open && bao_gate_open'
 check "leaves a running OpenBao alone" not_called "up -d openbao"
 check "starts reconcile without waiting for it" called "systemctl start --no-block filone-reconcile.service"
+check "records the claim" test -s "$ROOT/mnt/fil-one/control/active-role-claimed"
 show_output_on_failure "$before"
 
 # description | FILONE_ACTIVE_ROLE, or - for unset | what the case changes | what the refusal says
@@ -270,6 +271,7 @@ while IFS='|' read -r description switch change refused; do
   check "fails" failed
   check "says '$refused'" said "$refused"
   check "leaves the apps gate closed" gate_closed
+  check "records no claim" test ! -e "$ROOT/mnt/fil-one/control/active-role-claimed"
   check "starts nothing" not_called "systemctl start"
   show_output_on_failure "$before"
 done <<'CASES'

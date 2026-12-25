@@ -25,6 +25,8 @@ store was created with, until its first rejoin empties the store; it becomes `â€
 | `machines/<letter>/machine.env`           | the machine's control and data paths, its OpenBao node id and address, `FIREWALL_ADMITS_PEERS_ONLY`, and the six `GRAFANA_*` values on a machine whose Alloy runs in compose. Read after `node.env`; it may not rename the node or the machine. |
 | `machines/<letter>/platform-versions.env` | image pins that override `platform/versions.env` on that machine alone. Empty outside a rolling upgrade.                                                                                                          |
 | `machines/<letter>/openbao.crt`           | the machine's OpenBao certificate, which its peers pin                                                                                                                                                            |
+| `machines/<letter>/blob-sync.pub`         | the public half of the key the machine pulls Piri blobs with, which the other machine trusts ([Sync the Piri blobs](../runbook/sync-piri-blobs.md))                                                               |
+| `machines/<letter>/ssh_host_ed25519_key.pub` | the machine's SSH host key, the only one the other machine's pulls accept                                                                                                                                      |
 | `/etc/fil-one/node.conf`                  | `FILONE_MACHINE`, and temporary switches such as `FILONE_POSTGRES=false`                                                                                                                                          |
 
 A commit to one machine's files redeploys that machine alone. A machine's pins are its platform's,

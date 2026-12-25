@@ -40,7 +40,7 @@ type Host struct {
 	Err  io.Writer
 
 	// Run runs what has no Go client: docker compose, bash for the
-	// configuration, the host scripts and cp.
+	// configuration, the host scripts, cp, sshd and rrsync.
 	Run     func(Command) Result
 	Docker  Docker
 	Systemd Systemd
@@ -137,6 +137,10 @@ func (h *Host) run(c Command) Result {
 	return h.Run(c)
 }
 
+// Exec runs a command for a package outside this one, with this machine's
+// environment and, when it streams, this process's output.
+func (h *Host) Exec(c Command) Result { return h.run(c) }
+
 func (h *Host) exec(name string, args ...string) Result {
 	return h.run(Command{Name: name, Args: args})
 }
@@ -144,6 +148,10 @@ func (h *Host) exec(name string, args ...string) Result {
 func (h *Host) Printf(format string, args ...any) { fmt.Fprintf(h.Out, format+"\n", args...) }
 
 func (h *Host) path(absolute string) string { return h.Root + absolute }
+
+// Path is where an absolute path of the machine is: the path itself outside
+// tests.
+func (h *Host) Path(absolute string) string { return h.path(absolute) }
 
 // Pause waits some seconds.
 func (h *Host) Pause(n int) { h.Sleep(time.Duration(n) * time.Second) }

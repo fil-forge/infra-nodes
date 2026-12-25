@@ -141,6 +141,9 @@ func Claim(h *node.Host) error {
 	if err := startGatedOpenBao(h); err != nil {
 		return err
 	}
+	if err := h.RecordClaim(); err != nil {
+		return err
+	}
 	if err := h.OpenGate(h.AppsGate()); err != nil {
 		return err
 	}

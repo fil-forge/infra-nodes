@@ -216,16 +216,19 @@ func TestCommandLine(t *testing.T) {
 		code       int
 		out, error string
 	}{
-		"no command prints the usage":                   {nil, 2, "", usage},
-		"a group alone prints the usage":                {[]string{"openbao"}, 2, "", usage},
-		"an unknown command prints the usage":           {[]string{"openbao", "promotes"}, 2, "", usage},
-		"an unknown role command prints the usage":      {[]string{"active-role", "claims"}, 2, "", usage},
-		"promote takes no argument":                     {[]string{"openbao", "promote", "now"}, 2, "", usage},
-		"a role command takes no argument":              {[]string{"active-role", "claim", "now"}, 2, "", usage},
-		"help describes every command":                  {[]string{"openbao", "rejoin", "--help"}, 0, help, ""},
-		"version prints the version":                    {[]string{"version"}, 0, "dev\n", ""},
-		"switchover without a letter says what to pass": {[]string{"openbao", "switchover"}, 1, "", "ERROR: pass the letter of the machine to hand over to, such as b\n"},
-		"a command refuses to run without root":         {[]string{"active-role", "status"}, 1, "", "ERROR: must run as root\n"},
+		"no command prints the usage":                     {nil, 2, "", usage},
+		"a group alone prints the usage":                  {[]string{"openbao"}, 2, "", usage},
+		"an unknown command prints the usage":             {[]string{"openbao", "promotes"}, 2, "", usage},
+		"an unknown role command prints the usage":        {[]string{"active-role", "claims"}, 2, "", usage},
+		"promote takes no argument":                       {[]string{"openbao", "promote", "now"}, 2, "", usage},
+		"a role command takes no argument":                {[]string{"active-role", "claim", "now"}, 2, "", usage},
+		"help describes every command":                    {[]string{"openbao", "rejoin", "--help"}, 0, help, ""},
+		"version prints the version":                      {[]string{"version"}, 0, "dev\n", ""},
+		"switchover without a letter says what to pass":   {[]string{"openbao", "switchover"}, 1, "", "ERROR: pass the letter of the machine to hand over to, such as b\n"},
+		"a command refuses to run without root":           {[]string{"active-role", "status"}, 1, "", "ERROR: must run as root\n"},
+		"an unknown blob-sync command prints the usage":   {[]string{"blob-sync", "push"}, 2, "", usage},
+		"a blob-sync command takes no argument":           {[]string{"blob-sync", "install", "now"}, 2, "", usage},
+		"a blob-sync command refuses to run without root": {[]string{"blob-sync", "install"}, 1, "", "ERROR: must run as root\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, errors bytes.Buffer

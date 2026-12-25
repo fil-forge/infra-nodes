@@ -27,8 +27,9 @@ stops the claim, and so does a clean shutdown.
   answer is no refusal, because it may be the machine that was lost; the operator is told to check. A
   non-voter's permit, a stand-down record and a check that fails are refusals too. Then it opens
   OpenBao's gate, starts OpenBao if it is stopped and waits up to 90 seconds for its leader, which a
-  restarted one elects in 15 to 30. Last it opens the apps gate and starts a reconcile pass, which
-  deploys the apps.
+  restarted one elects in 15 to 30. It records the claim in `active-role-claimed` on the control
+  volume, by which the [blob sync](../runbook/sync-piri-blobs.md) knows the machine that ran the
+  apps last. Last it opens the apps gate and starts a reconcile pass, which deploys the apps.
 - **The release** closes the apps gate, then stops every container of the apps project, Ingot first,
   and removes each one that does not bind the gate. It needs no control volume, because it also
   runs at shutdown. Reconcile runs it on every pass of a machine without the role, so apps deployed

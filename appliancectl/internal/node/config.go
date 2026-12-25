@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // The settings node.conf may leave unexported and the commands read.
@@ -40,6 +41,9 @@ var (
 
 // Var is a setting of this machine, or "" when nothing sets it.
 func (h *Host) Var(name string) string { return h.vars[name] }
+
+// IsSet reports whether anything sets a setting, to an empty value too.
+func (h *Host) IsSet(name string) bool { _, set := h.vars[name]; return set }
 
 func (h *Host) load(files ...string) error {
 	args := append([]string{"-c", loadScript, "load", h.path("/etc/fil-one/node.conf")}, files...)
@@ -108,7 +112,7 @@ func (h *Host) Init() error {
 	if h.ControlDir == "" {
 		h.ControlDir = h.path("/mnt/fil-one/control")
 	}
-	if !h.isMounted(h.ControlDir) {
+	if !h.IsMounted(h.ControlDir) {
 		return fmt.Errorf(`the control volume is not mounted at %[1]s; refusing to run.
        'findmnt %[1]s' and 'lsblk -f' show what is attached.`, h.ControlDir)
 	}
@@ -128,6 +132,23 @@ func (h *Host) Init() error {
 }
 
 func (h *Host) secretsDir() string { return h.path("/run/fil-one/secrets") }
+
+// DataDir is where this machine keeps the apps' data.
+func (h *Host) DataDir() string {
+	if dir := h.Var("FILONE_DATA_DIR"); dir != "" {
+		return dir
+	}
+	return h.path("/mnt/fil-one/data")
+}
+
+// ClaimRecord is rewritten by every claim of the active role, before the apps
+// gate opens: the machine that claimed last is the one that ran the apps last.
+// record_claim in scripts/host/lib.sh writes the same file.
+func (h *Host) ClaimRecord() string { return filepath.Join(h.ControlDir, "active-role-claimed") }
+
+func (h *Host) RecordClaim() error {
+	return WriteDurably(h.ClaimRecord(), h.Now().UTC().Format(time.RFC3339)+"\n", 0o644, nil)
+}
 
 // loadMachine reads machines/<letter>/machine.env after node.env, on a node
 // that has machines.
@@ -189,10 +210,10 @@ func checkImagePins(path string) error {
 	return nil
 }
 
-// isMounted reports whether a directory is on another filesystem than the root
+// IsMounted reports whether a directory is on another filesystem than the root
 // one. fstab mounts the volumes nofail, so a volume that does not attach leaves
 // an empty directory on the root disk.
-func (h *Host) isMounted(dir string) bool {
+func (h *Host) IsMounted(dir string) bool {
 	own, err := h.Device(dir)
 	if err != nil {
 		return false

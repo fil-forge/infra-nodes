@@ -8,6 +8,8 @@ Usage:
   appliancectl openbao rejoin <letter of the machine to join>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
+  appliancectl blob-sync keygen
+  appliancectl blob-sync install | serve
   appliancectl version
   appliancectl --help
 
@@ -138,3 +140,33 @@ A machine never takes the role while the OpenBao of the node's other machine
 leads: that machine was promoted. When it gives no answer, only resume goes
 on, so run resume only once you know the other machine is not running the
 apps.
+
+=== blob-sync ===
+
+Keeps a copy of the Piri blobs on the machine without the active role, on a
+node of two machines whose Piris keep their blobs on local disk: that machine
+pulls them from the other with rsync over SSH. docs/runbook/sync-piri-blobs.md
+says how it is set up and operated.
+
+  appliancectl blob-sync keygen   make this machine's key, and print the two
+                                  files to commit so the other machine trusts it
+
+Safe to re-run: a machine that has a key keeps it and prints the files again.
+The private key stays in /etc/fil-one/blob-sync-key.
+
+Reconcile and sshd run the others; not for operators:
+
+  appliancectl blob-sync install  reconcile: trust the keys the other machine
+                                  committed, or remove that trust
+  appliancectl blob-sync serve    sshd, for the other machine's key: hand rsync
+                                  the blob stores it asked for, read-only
+
+install writes /root/.ssh/authorized_keys2, which it owns whole and sshd reads
+next to authorized_keys, and /etc/fil-one/blob-sync-known-hosts. The other
+machine's key may run serve alone, and from that machine's address alone.
+
+serve answers only on the machine that ran the apps last: the one that holds
+the active role, or one that claimed the role since it last pulled. Every
+claim records itself in active-role-claimed on the control volume. It hands out
+a Piri's pdp/datastore and ipni directories and nothing else in the data
+directory.
