@@ -249,6 +249,17 @@ postgres_peer_names() {
   done
 }
 
+# Whether this machine's Postgres is stopped with a synchronous standby still
+# named in postgresql.auto.conf, where ALTER SYSTEM keeps it. Such a Postgres
+# waits for that standby from its next start.
+stopped_postgres_names_standby() {
+  local container cluster
+  container="$(postgres_container)" || return 1
+  [ -z "$container" ] || return 1
+  cluster="$(postgres_cluster_dir 2>/dev/null)" || return 1
+  grep -Eq "^synchronous_standby_names *= *'[^']" "$cluster/postgresql.auto.conf" 2>/dev/null
+}
+
 # On every reconcile pass, before it deploys anything, and at the end of every
 # platform deploy: enable the timer that runs postgres-sync.sh on a machine
 # that publishes Postgres to its peers, and disable it on any other. Whatever
@@ -261,6 +272,13 @@ postgres_peer_names() {
 sync_postgres_sync_timer() {
   if ! postgres_peer_link || ! machine_runs_postgres; then
     if systemctl is-enabled --quiet "$FILONE_POSTGRES_SYNC_TIMER" 2>/dev/null; then
+      # The last run below clears nothing while Postgres is stopped, and
+      # succeeds. The timer stays until a run has found Postgres up.
+      if stopped_postgres_names_standby; then
+        echo "  $FILONE_POSTGRES_SYNC_TIMER stays enabled: Postgres is stopped and still names a standby in
+           postgresql.auto.conf, which the watcher clears once Postgres is up"
+        return 0
+      fi
       # One last run first. On such a machine the watcher clears a setting that
       # names a standby, and nothing would clear it once the timer is gone:
       # its commits would wait for good.

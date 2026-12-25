@@ -456,6 +456,24 @@ check "warns that the setting may still be there" said "WARNING: the watcher's l
 check "keeps the timer, so the next pass tries again" not called "systemctl disable"
 check "and does not fail its caller" succeeded
 
+setup "the watcher's timer, on a machine that stops watching while its stopped Postgres names a standby"
+touch "$STUB_STATE/timer-enabled"
+FILONE_POSTGRES=false
+rm "$STUB_STATE/container"
+echo "synchronous_standby_names = 'machine_b'" >"$STUB_STATE/postgresql/18/docker/postgresql.auto.conf"
+run sync_postgres_sync_timer
+check "keeps the timer: a run has to find Postgres up to clear the name" not called "systemctl disable"
+check "says why" said "still names a standby"
+check "and does not fail its caller" succeeded
+
+setup "the watcher's timer, on a machine that stops watching while its stopped Postgres names no standby"
+touch "$STUB_STATE/timer-enabled"
+FILONE_POSTGRES=false
+rm "$STUB_STATE/container"
+echo "max_wal_size = '2GB'" >"$STUB_STATE/postgresql/18/docker/postgresql.auto.conf"
+run sync_postgres_sync_timer
+check "disables it" called "^systemctl disable --now $timer$"
+
 setup "the watcher's timer, enabled and stopped by hand"
 touch "$STUB_STATE/timer-enabled" "$STUB_STATE/timer-stopped"
 run sync_postgres_sync_timer
