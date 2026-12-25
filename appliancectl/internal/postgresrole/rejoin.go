@@ -91,7 +91,7 @@ func Rejoin(h *node.Host, args []string) error {
 	h.Printf("=== rejoin Postgres on machine %s as a standby of machine %s (%s) ===", h.Machine, letter, h.Node)
 	if streamsAlready {
 		h.Printf("[1/3] and [2/3] Skipped: this machine's Postgres streams from machine %s already", letter)
-	} else if err := follow(h, container, letter, address); err != nil {
+	} else if err := follow(h, letter, address); err != nil {
 		return err
 	}
 
@@ -107,9 +107,14 @@ func Rejoin(h *node.Host, args []string) error {
 
 // follow makes a Postgres that does not stream yet the standby of another
 // machine's: in place where the cluster allows it, by a copy otherwise.
-func follow(h *node.Host, container, letter, address string) error {
+func follow(h *node.Host, letter, address string) error {
 	// Held to the end, so no reconcile pass starts or recreates Postgres halfway.
 	if err := h.TakeDeployLock(); err != nil {
+		return err
+	}
+	// Only now: a pass that held the lock may have started a stopped Postgres.
+	container, err := h.PostgresContainer(false)
+	if err != nil {
 		return err
 	}
 	if container != "" {
@@ -180,6 +185,9 @@ func follow(h *node.Host, container, letter, address string) error {
 	}
 	aside := filepath.Join(filepath.Dir(filepath.Dir(version)),
 		"postgresql-"+filepath.Base(version)+"-before-rejoin-"+h.Now().UTC().Format("20060102T150405Z"))
+	if err := requireStopped(h); err != nil {
+		return err
+	}
 	if r := h.Exec(node.Command{Name: "mv", Args: []string{version, aside}}); !r.OK() {
 		return fmt.Errorf("could not move %s aside: %w", version, failure(r))
 	}
@@ -188,6 +196,21 @@ func follow(h *node.Host, container, letter, address string) error {
 	if r := h.Exec(node.Command{Name: seed, Args: []string{letter}, Stream: true}); !r.OK() {
 		return fmt.Errorf(`the copy failed. The old cluster is in %s, and nothing was deleted.
        Run scripts/host/seed-postgres-standby.sh %s once what it reported is fixed.`, aside, letter)
+	}
+	return nil
+}
+
+// requireStopped refuses while a Postgres runs, or may run, on the cluster that
+// is about to be moved.
+func requireStopped(h *node.Host) error {
+	container, err := h.PostgresContainer(false)
+	if err != nil {
+		return fmt.Errorf(`could not tell whether Postgres is stopped, so nothing was moved: %w.
+       Run this again once Docker answers`, err)
+	}
+	if container != "" {
+		return fmt.Errorf(`Postgres runs again in container %s, so nothing was moved.
+       Something else starts it: find out what, then run this again, which stops it once more.`, container)
 	}
 	return nil
 }
@@ -292,7 +315,12 @@ func followInPlace(h *node.Host, stopped, image, cluster, letter, address, passw
 		h.Sleep(2 * time.Second)
 	}
 	h.Printf("  Postgres does not stream from machine %s: this cluster cannot follow it", letter)
-	if container, err := h.PostgresContainer(false); err == nil && container != "" {
+	container, err := h.PostgresContainer(false)
+	if err != nil {
+		return false, fmt.Errorf(`could not tell whether the Postgres that does not stream still runs, so nothing was moved: %w.
+       Run this again once Docker answers`, err)
+	}
+	if container != "" {
 		if err := h.Docker.StopWithin(container, stopWait); err != nil {
 			return false, fmt.Errorf("could not stop the Postgres that does not stream: %w", err)
 		}

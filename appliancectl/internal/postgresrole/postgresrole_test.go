@@ -12,7 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,6 +70,12 @@ type fakeHost struct {
 	oldCheckout   bool // the checkout's platform does not bind it either
 	promotesLate  bool // pg_promote promotes after this stopped waiting for it
 	refusal       error
+	losesDocker   bool // Docker stops answering which container runs, once Postgres was started
+	crashes       bool // Postgres ends right after it was started
+	asked         bool // the new primary was asked which cluster it is, the last question before the copy
+	// What changes at a lookup of the running container: once the lock is taken,
+	// or once the new primary was asked.
+	losesDockerAtLock, losesDockerLate, startsAgain bool
 
 	calls    []string
 	lockSeen bool
@@ -174,6 +182,16 @@ func (d docker) ServiceContainer(project, service string, stopped bool) (string,
 	if project != "filone-platform" || service != "postgres" {
 		d.t.Errorf("asked for %s of %s", service, project)
 	}
+	if !stopped {
+		_, err := os.Stat(d.path("run/fil-one/deploy.lock"))
+		if d.losesDockerAtLock && err == nil || d.losesDockerLate && d.asked {
+			return "", errors.New("Docker does not answer")
+		}
+		d.running = d.running || d.startsAgain && d.asked
+	}
+	if d.losesDocker && !stopped && slices.Contains(d.calls, "start") {
+		return "", errors.New("Docker does not answer")
+	}
 	if d.running || stopped {
 		return d.container, nil
 	}
@@ -231,7 +249,7 @@ func (d docker) Start(container string) error {
 	if d.fail["start"] {
 		return errors.New("cannot start container")
 	}
-	d.running = true
+	d.running = !d.crashes
 	return nil
 }
 
@@ -247,8 +265,12 @@ func (d docker) RunOneOff(run node.OneOff) (string, error) {
 		if want := []string{d.cluster() + ":/cluster:ro"}; !reflect.DeepEqual(run.Binds, want) || !reflect.DeepEqual(run.Env, []string{"LC_ALL=C"}) {
 			d.t.Errorf("read the control file with %q and %q", run.Binds, run.Env)
 		}
+		state := d.clusterState
+		if d.running {
+			state = "in production"
+		}
 		return "Database system identifier:           " + d.clusterSystem + "\n" +
-			"Database cluster state:               " + d.clusterState + "\n" +
+			"Database cluster state:               " + state + "\n" +
 			"Latest checkpoint location:           " + anyPosition + "\n" +
 			"Latest checkpoint's TimeLineID:       " + d.clusterTimeline + "\n", nil
 	case "sh":
@@ -319,6 +341,7 @@ func (p postgres) Replicate(address, password, command string) ([]string, error)
 	}
 	switch {
 	case command == "IDENTIFY_SYSTEM":
+		p.asked = true
 		if p.peerIdentity == "" {
 			return nil, errors.New("no pg_hba.conf entry")
 		}
@@ -904,6 +927,109 @@ func TestRejoin(t *testing.T) {
 		if !strings.Contains(out.String(), "before-rejoin-20261223T100000Z") {
 			t.Errorf("output does not say where the old cluster is:\n%s", out)
 		}
+	})
+
+	t.Run("moves nothing when Docker does not say whether the Postgres that does not stream still runs", func(t *testing.T) {
+		m, f, _ := aReplacedPrimary(t)
+		f.receiver, f.losesDocker = "", true
+		err := Rejoin(m, []string{"a"})
+		if err == nil || !strings.Contains(err.Error(), "Docker does not answer") {
+			t.Errorf("error = %v, want one that says Docker does not answer", err)
+		}
+		wantCalls(t, f,
+			"take deploy lock",
+			"peer: CREATE_REPLICATION_SLOT machine_b PHYSICAL (RESERVE_WAL)",
+			"write standby settings",
+			"start")
+		if !clusterIsThere(t, f) {
+			t.Errorf("the cluster was moved aside while Postgres runs: %t", f.running)
+		}
+	})
+
+	t.Run("copies the new primary's cluster when the Postgres it started has ended by itself", func(t *testing.T) {
+		m, f, _ := aReplacedPrimary(t)
+		f.receiver, f.crashes = "", true
+		if err := Rejoin(m, []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, f,
+			"take deploy lock",
+			"peer: CREATE_REPLICATION_SLOT machine_b PHYSICAL (RESERVE_WAL)",
+			"write standby settings",
+			"start",
+			"mv 18",
+			"seed a",
+			"query: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
+		if !movedAside(t, f) {
+			t.Error("the cluster was not moved aside")
+		}
+	})
+
+	t.Run("stops a Postgres that a deploy started while it waited for the lock", func(t *testing.T) {
+		m, f, out := aReplacedPrimary(t)
+		if err := os.MkdirAll(f.path("run/fil-one"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		deploy, err := os.Create(f.path("run/fil-one/deploy.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Flock(int(deploy.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		m.Sleep = func(time.Duration) {
+			if !f.lockSeen {
+				f.running = true
+				deploy.Close()
+			}
+		}
+		if err := Rejoin(m, []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, f,
+			"take deploy lock",
+			"stop",
+			"peer: CREATE_REPLICATION_SLOT machine_b PHYSICAL (RESERVE_WAL)",
+			"write standby settings",
+			"start",
+			"query: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
+		if !strings.Contains(out.String(), "stopping the Postgres that runs here") {
+			t.Errorf("output:\n%s", out)
+		}
+	})
+
+	for _, c := range []struct {
+		name   string
+		change func(*fakeHost)
+		says   string
+	}{
+		{"a Postgres that something started since", func(f *fakeHost) { f.startsAgain = true }, "runs again in container " + anyContainerID},
+		{"a Docker that does not say what runs", func(f *fakeHost) { f.losesDockerLate = true }, "Docker does not answer"},
+	} {
+		t.Run("refuses to move the cluster aside under "+c.name, func(t *testing.T) {
+			m, f, _ := aReplacedPrimary(t)
+			// Straight to the copy.
+			f.clusterState = "in production"
+			c.change(f)
+			err := Rejoin(m, []string{"a"})
+			if err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), "nothing was moved") {
+				t.Errorf("error = %v, want one that says %q", err, c.says)
+			}
+			wantCalls(t, f, "take deploy lock")
+			if !clusterIsThere(t, f) {
+				t.Error("the cluster was moved")
+			}
+		})
+	}
+
+	t.Run("moves nothing when Docker does not say what runs once the lock is taken", func(t *testing.T) {
+		m, f, _ := aReplacedPrimary(t)
+		f.losesDockerAtLock = true
+		err := Rejoin(m, []string{"a"})
+		if err == nil || !strings.Contains(err.Error(), "Docker does not answer") {
+			t.Errorf("error = %v", err)
+		}
+		wantCalls(t, f, "take deploy lock")
 	})
 
 	for _, c := range []struct {

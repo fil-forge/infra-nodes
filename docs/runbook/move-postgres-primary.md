@@ -168,6 +168,11 @@ holds the active role. The steps below bring machine `a` back after `b` was prom
      Nothing is deleted. Where that directory is on another filesystem than the cluster, the move
      is a copy and takes as long.
 
+   It moves a cluster only while no Postgres runs on it. Once it holds the deploy lock, it stops a
+   Postgres that a reconcile pass started in the meantime, which it says with "stopping the Postgres
+   that runs here", and decides between the two ways after that. It asks Docker once more right
+   before the move.
+
    It ends with the slot left from when `a` was the primary dropped, so that it holds no WAL back.
 
 3. Check it on `b`, as [the seed's runbook](seed-postgres-standby.md#check-it) shows. Delete the
@@ -183,6 +188,15 @@ holds the active role. The steps below bring machine `a` back after `b` was prom
   checkout. Nothing was started. Update the checkout without deploying it, then run `rejoin` again.
 - **"could not make the Postgres container anew"**: `docker compose` says why above it. Nothing was
   started. Fix that and run `rejoin` again.
+- **"could not tell whether the Postgres that does not stream still runs"**: Docker did not answer
+  after the attempt to follow in place. Nothing was moved, and that Postgres may still run as a
+  standby. Once `docker ps` answers, run `rejoin` again: it keeps a Postgres that streams by then,
+  and stops one that does not and goes on.
+- **"could not tell whether Postgres is stopped"**: Docker did not answer right before the move.
+  Nothing was moved. Run `rejoin` again once `docker ps` answers.
+- **"Postgres runs again in container"**: something started Postgres after `rejoin` had stopped it,
+  such as a person or a script that does not take the deploy lock. Nothing was moved. Find out what
+  it was, then run `rejoin` again, which stops Postgres once more.
 - **"the primary is here"**: a standby still streams from this machine. Nothing was replaced.
 - **The copy failed**: the old cluster is where the command said. Fix what the seed reported and run
   `scripts/host/seed-postgres-standby.sh b`.
