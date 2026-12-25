@@ -86,6 +86,8 @@ case "$*" in
   *pg_stat_replication*)
     echo "docker read" >>"$STUB_STATE/calls"
     [ ! -e "$STUB_STATE/read-fails" ] || { echo "psql: error: the database system is shutting down" >&2; exit 2; }
+    # What Postgres sends with every connection after its C library changed.
+    [ ! -e "$STUB_STATE/warns" ] || echo 'WARNING:  database "admin" has a collation version mismatch' >&2
     cat "$STUB_STATE/answer" ;;
   *)
     echo "docker ${*: -1}" >>"$STUB_STATE/calls"
@@ -410,6 +412,21 @@ watch
 check "fails" failed
 check "passes on why" said "the database system is shutting down"
 check "keeps the report it had, which goes stale" cmp -s "$STUB_STATE/$prom" "$STUB_STATE/prom.before"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a Postgres that warns with every connection"
+touch "$STUB_STATE/warns"
+watch
+check "succeeds" succeeded
+check "reads the answer past the warning" reports "postgres_replication_synchronous 1"
+check "and says nothing of it while the read succeeds" quiet
+no_standby machine_b
+at 10
+watch
+at 40
+watch
+check "still falls back when the standby is gone" cleared
 show_output_on_failure "$before"
 
 before=$failures

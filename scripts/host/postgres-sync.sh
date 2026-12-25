@@ -118,6 +118,13 @@ psql_admin() { # psql_admin <statement>
 # primary only: each CASE keeps a standby from asking for them, and the one
 # for the slot sits inside max(), whose argument Postgres would otherwise
 # evaluate first. A machine that was the primary still has its slot.
+#
+# What psql writes beside the row is kept apart from it and shown only when the
+# read fails. A warning Postgres sends with every connection would otherwise be
+# read as the row's first field and stop every run, the one that falls back to
+# asynchronous among them.
+errors="$(mktemp)" || die "could not create a temporary file"
+trap 'rm -f "$errors"' EXIT
 row="$(psql_admin "
 SELECT pg_is_in_recovery(),
        current_setting('synchronous_standby_names'),
@@ -136,8 +143,8 @@ SELECT pg_is_in_recovery(),
          FROM pg_stat_replication
         WHERE application_name IN ($peer_list)
         ORDER BY (replay_lsn IS NOT NULL) DESC, reply_time DESC NULLS LAST
-        LIMIT 1) s ON true" 2>&1)" ||
-  die "Postgres did not say how it replicates: $(printf '%s' "$row" | tr '\n' ' ')"
+        LIMIT 1) s ON true" 2>"$errors")" ||
+  die "Postgres did not say how it replicates: $(tr '\n' ' ' <"$errors")"
 [ "$(printf '%s' "$row" | tr -cd '|' | wc -c)" -eq 7 ] ||
   die "Postgres gave an answer that is not eight fields: $(printf '%s' "$row" | tr '\n' ' ')"
 IFS='|' read -r in_recovery names state reply replays lag retained limit <<<"$row"
