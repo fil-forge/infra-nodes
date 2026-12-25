@@ -141,6 +141,7 @@ stamp_deploy_success() { echo "stamp $1" >>"$STUB_STATE/calls"; }
 request_openbao_snapshot() { :; }
 refresh_walg_config() { echo "refresh walg config" >>"$STUB_STATE/calls"; }
 sync_postgres_backups() { echo "sync postgres backups" >>"$STUB_STATE/calls"; }
+sync_postgres_sync_timer() { echo "sync postgres sync timer" >>"$STUB_STATE/calls"; }
 STUB
 
 cat >"$HOST/pdp-gate.sh" <<'STUB'
@@ -202,6 +203,7 @@ check "records Alloy's definition" called "record platform-alloy-definition hash
 check "stamps success" called "stamp platform"
 check "syncs the Postgres base backups after it stamps" \
   before "stamp platform" "sync postgres backups"
+check "and the replication watcher's timer" before "stamp platform" "sync postgres sync timer"
 check "succeeds" test "$status" -eq 0
 
 deploy "Alloy's definition changed" alloy 0 0
