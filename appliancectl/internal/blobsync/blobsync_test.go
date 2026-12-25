@@ -2,6 +2,7 @@ package blobsync
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -36,9 +37,11 @@ type machine struct {
 	sshd         string // what sshd -T prints
 	original     string // SSH_ORIGINAL_COMMAND
 
-	claim        string // filone-claim.service's state
-	compose      string // the apps project, as docker compose config prints it
-	containers   string // the running containers' names, a line each
+	claim        string   // filone-claim.service's state
+	compose      string   // the apps project, as docker compose config prints it
+	containers   []string // the ones that run
+	dockerDown   bool     // Docker does not answer
+	timerFails   bool     // systemd refuses to enable or disable the timer
 	rsyncExit    int
 	timerEnabled bool
 	// What the other machine answers when asked what it is; "" is no answer.
@@ -88,7 +91,7 @@ func newMachine(t *testing.T, own string) *machine {
 	h := node.New()
 	run := h.Run
 	h.Root, h.Out, h.Err = m.root, &m.out, &m.errs
-	h.Docker, h.Systemd = nil, systemd{machine: m}
+	h.Docker, h.Systemd = docker{machine: m}, systemd{machine: m}
 	h.Euid = func() int { return 0 }
 	h.Chown = func(string, int, int) error { return nil }
 	h.Sleep = func(time.Duration) {}
@@ -156,15 +159,8 @@ func fails(code int, message string) node.Result { return node.Result{Code: code
 func (m *machine) answer(command node.Command) node.Result {
 	line := strings.Join(append([]string{filepath.Base(command.Name)}, command.Args...), " ")
 	switch {
-	case line == "systemctl is-active filone-claim.service":
-		return node.Result{Stdout: m.claim + "\n", Code: 3}
-	case strings.HasPrefix(line, "systemctl enable "):
-		m.calls = append(m.calls, line)
-		return ok("")
 	case strings.HasPrefix(line, "docker compose ") && strings.HasSuffix(line, " config --no-interpolate --format json"):
 		return ok(m.compose)
-	case line == "docker ps --format {{.Names}}":
-		return ok(m.containers)
 	case strings.HasPrefix(line, "ssh "):
 		want := "ssh -F /dev/null -i " + m.path("etc/fil-one/blob-sync-key") + sshOptions(m) + " root@192.0.2.10 state"
 		if line != want {
@@ -202,7 +198,19 @@ func (m *machine) answer(command node.Command) node.Result {
 	return fails(127, "")
 }
 
-// systemd answers what a case does not expect to be asked with a panic.
+// docker and systemd answer what no case expects to be asked with a panic.
+type docker struct {
+	node.Docker
+	*machine
+}
+
+func (d docker) ListRunning() ([]string, error) {
+	if d.dockerDown {
+		return nil, errors.New("Cannot connect to the Docker daemon")
+	}
+	return d.containers, nil
+}
+
 type systemd struct {
 	node.Systemd
 	*machine
@@ -222,7 +230,31 @@ func (s systemd) IsEnabled(unit string) bool {
 	return s.timerEnabled
 }
 
+func (s systemd) ActiveState(unit string) string {
+	if unit != claimService {
+		s.t.Errorf("asked for the state of %s", unit)
+	}
+	return s.claim
+}
+
+func (s systemd) EnableNow(unit string) error {
+	if s.timerFails {
+		return errors.New("access denied")
+	}
+	s.calls = append(s.calls, "systemctl enable --now "+unit)
+	return nil
+}
+
+// Stop fails, as for a unit that systemd has not loaded.
+func (s systemd) Stop(units ...string) error {
+	s.calls = append(s.calls, "systemctl stop "+strings.Join(units, " "))
+	return errors.New("not loaded")
+}
+
 func (s systemd) DisableNow(unit string) error {
+	if s.timerFails {
+		return errors.New("access denied")
+	}
 	s.calls = append(s.calls, "systemctl disable --now "+unit)
 	return nil
 }
@@ -674,6 +706,15 @@ piri_blob_sync_pass_received_bytes 1234`, noon.Unix(), noon.Unix()+7)
 	}
 }
 
+func TestPullMirrorsOnAMachineWhoseClaimFailed(t *testing.T) {
+	m := trusted(t, "b")
+	m.claim = "failed"
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	m.made(m.rsync("--delete-before "))
+}
+
 func TestPullCountsVanishedSourceFilesAsSuccess(t *testing.T) {
 	m := trusted(t, "b")
 	// 24: files rsync listed were gone when it came to send them, as when Piri
@@ -796,6 +837,7 @@ func TestPullLeavesAMachineThatRunsTheAppsAlone(t *testing.T) {
 		"the machine that holds the role":            func(m *machine) { m.active = true },
 		"a machine whose claim is starting":          func(m *machine) { m.claim = "activating" },
 		"a machine whose claim is stopping the apps": func(m *machine) { m.claim = "deactivating" },
+		"a machine whose systemd does not answer":    func(m *machine) { m.claim = "" },
 		"a machine whose apps gate is open":          func(m *machine) { m.write("run/fil-one/gate/apps", "") },
 		"a machine without the role switch":          func(m *machine) { m.roleEnforced = false },
 		"a node whose Piris keep blobs in object storage": func(m *machine) {
@@ -832,14 +874,30 @@ func TestPullRefusesWhileAnotherPassOrAClaimHoldsTheLock(t *testing.T) {
 	m.hasFile(seeding, false)
 }
 
+func TestFenceKeepsPassesOutThoughSystemdCannotStopOne(t *testing.T) {
+	m := trusted(t, "b")
+	if err := os.MkdirAll(m.path("run/fil-one"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.run(Fence); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fenced.Close() })
+	m.made("systemctl stop filone-blob-sync.service")
+	m.refuses(m.run(Pull), "another pass, or a claim of the active role, holds")
+}
+
 func TestPullRefuses(t *testing.T) {
 	for name, test := range map[string]struct {
 		change  func(*machine)
 		message string
 	}{
 		// The pass would delete under it.
-		"a machine where a Piri runs without the role": {func(m *machine) { m.containers = "filone-openbao\nfilone-piri-1\n" },
+		"a machine where a Piri runs without the role": {func(m *machine) { m.containers = []string{"filone-openbao", "filone-piri-1"} },
 			"filone-piri-1 is running"},
+		// A Piri may run.
+		"a machine whose Docker does not answer": {func(m *machine) { m.dockerDown = true },
+			"could not list the running containers: Cannot connect"},
 		"an unmounted data directory": {func(m *machine) { m.unmounted = true }, "is not mounted"},
 		"a machine without its key": {func(m *machine) { os.Remove(m.path("etc/fil-one/blob-sync-key")) },
 			"appliancectl blob-sync keygen"},
@@ -874,13 +932,21 @@ func TestInstallEnablesTheTimerOnBothMachinesOfANodeThatSyncs(t *testing.T) {
 	if err := m.run(Install); err != nil {
 		t.Fatal(err)
 	}
-	m.made("systemctl enable --quiet --now filone-blob-sync.timer")
+	m.made("systemctl enable --now filone-blob-sync.timer")
 
 	m.calls, m.timerEnabled = nil, true
 	if err := m.run(Install); err != nil {
 		t.Fatal(err)
 	}
 	m.made()
+}
+
+func TestInstallSaysWhenItCannotEnableOrDisableTheTimer(t *testing.T) {
+	m := trusted(t, "b")
+	m.timerFails = true
+	m.refuses(m.run(Install), "could not enable filone-blob-sync.timer: access denied")
+	m.roleEnforced, m.timerEnabled = false, true
+	m.refuses(m.run(Install), "could not disable filone-blob-sync.timer: access denied")
 }
 
 func TestInstallDisablesTheTimerAndRemovesTheReportWhereBlobsAreNotSynced(t *testing.T) {

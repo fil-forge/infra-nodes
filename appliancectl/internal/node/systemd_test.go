@@ -165,6 +165,7 @@ func newSystemdWith(t *testing.T, result string, replies map[string][]any) (syst
 
 func TestSystemdCallsAreMadeInOrderAndWaitForTheirJobs(t *testing.T) {
 	replies := map[string][]any{"StartUnit": {}, "StopUnit": {}, "Reload": nil,
+		"EnableUnitFiles":  {true, []struct{ Type, File, Destination string }{{"symlink", "/any", "/other"}}},
 		"DisableUnitFiles": {[]struct{ Type, File, Destination string }{{"unlink", "/any", ""}}}}
 	for name, test := range map[string]struct {
 		call   func(Systemd) error
@@ -179,6 +180,11 @@ func TestSystemdCallsAreMadeInOrderAndWaitForTheirJobs(t *testing.T) {
 			[]string{"StartUnit [any.service replace]"}},
 		"a stop of two units": {func(s Systemd) error { return s.Stop("one", "two") }, "done", "",
 			[]string{"StopUnit [one replace]", "StopUnit [two replace]"}},
+		"enable": {func(s Systemd) error { return s.EnableNow("any.timer") }, "done", "",
+			[]string{"EnableUnitFiles [[any.timer] false false]", "Reload []", "StartUnit [any.timer replace]"}},
+		"an enable whose start fails": {func(s Systemd) error { return s.EnableNow("any.timer") }, "failed",
+			"could not start any.timer: the systemd job ended as 'failed'",
+			[]string{"EnableUnitFiles [[any.timer] false false]", "Reload []", "StartUnit [any.timer replace]"}},
 		"disable": {func(s Systemd) error { return s.DisableNow("any.timer") }, "done", "",
 			[]string{"DisableUnitFiles [[any.timer] false]", "Reload []", "StopUnit [any.timer replace]"}},
 	} {
@@ -197,9 +203,17 @@ func TestSystemdCallsAreMadeInOrderAndWaitForTheirJobs(t *testing.T) {
 
 func TestSystemdReadsAUnitsState(t *testing.T) {
 	for state, want := range map[string]bool{"active": true, "reloading": true, "inactive": false, "failed": false, "activating": false} {
-		systemd, _ := newSystemdWith(t, "", map[string][]any{"Get": {godbus.MakeVariant(state)}})
+		systemd, fake := newSystemdWith(t, "", map[string][]any{"Get": {godbus.MakeVariant(state)}})
 		if got := systemd.IsActive("any.target"); got != want {
 			t.Errorf("%s counts as active: %t", state, got)
+		}
+		if got := systemd.ActiveState("any.target"); got != state {
+			t.Errorf("%s reads as %q", state, got)
+		}
+		for _, call := range fake.made() {
+			if call != "Get [org.freedesktop.systemd1.Unit ActiveState]" {
+				t.Errorf("made the call %q", call)
+			}
 		}
 	}
 	for state, want := range map[string]bool{"enabled": true, "static": true, "disabled": false, "masked": false} {
@@ -215,6 +229,7 @@ func TestSystemdCallsGiveUpOnASystemdThatDoesNotAnswer(t *testing.T) {
 	const short, long = 50 * time.Millisecond, time.Minute
 	brief := systemdLimits{call: short, reload: long}
 	disabled := []any{[]struct{ Type, File, Destination string }{}}
+	enabled := append([]any{true}, disabled...)
 	blocked := func(context.Context) (*dbus.Conn, error) { select {} }
 	for name, test := range map[string]struct {
 		limits  systemdLimits
@@ -224,12 +239,16 @@ func TestSystemdCallsGiveUpOnASystemdThatDoesNotAnswer(t *testing.T) {
 	}{
 		"a connection":  {limits: brief, connect: blocked, call: func(s Systemd) bool { return s.IsActive("any") }},
 		"is-active":     {limits: brief, call: func(s Systemd) bool { return s.IsActive("any") }},
+		"a state":       {limits: brief, call: func(s Systemd) bool { return s.ActiveState("any") != "" }},
 		"is-enabled":    {limits: brief, call: func(s Systemd) bool { return s.IsEnabled("any") }},
 		"start":         {limits: brief, call: func(s Systemd) bool { return s.Start("any") == nil }},
 		"start no wait": {limits: brief, call: func(s Systemd) bool { return s.StartWithoutWaiting("any") == nil }},
 		"stop":          {limits: brief, call: func(s Systemd) bool { return s.Stop("any") == nil }},
+		"enable":        {limits: brief, call: func(s Systemd) bool { return s.EnableNow("any") == nil }},
 		"disable":       {limits: brief, call: func(s Systemd) bool { return s.DisableNow("any") == nil }},
-		"reload": {limits: systemdLimits{call: long, reload: short}, replies: map[string][]any{"DisableUnitFiles": disabled},
+		"enable's reload": {limits: systemdLimits{call: long, reload: short}, replies: map[string][]any{"EnableUnitFiles": enabled},
+			call: func(s Systemd) bool { return s.EnableNow("any") == nil }},
+		"disable's reload": {limits: systemdLimits{call: long, reload: short}, replies: map[string][]any{"DisableUnitFiles": disabled},
 			call: func(s Systemd) bool { return s.DisableNow("any") == nil }},
 	} {
 		t.Run(name, func(t *testing.T) {

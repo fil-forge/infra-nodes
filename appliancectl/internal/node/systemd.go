@@ -17,11 +17,15 @@ type Systemd interface {
 	Start(unit string) error
 	StartWithoutWaiting(unit string) error
 	Stop(units ...string) error
-	// DisableNow also stops the unit, and waits for it.
+	// EnableNow and DisableNow also start or stop the unit, and wait for it.
+	EnableNow(unit string) error
 	DisableNow(unit string) error
 	// IsActive and IsEnabled are false too when systemd does not answer.
 	IsActive(unit string) bool
 	IsEnabled(unit string) bool
+	// ActiveState is the word `systemctl is-active` prints, or "" when systemd
+	// does not answer.
+	ActiveState(unit string) string
 }
 
 // systemdLimits is how long systemd may take to answer a call. They are
@@ -165,6 +169,29 @@ func (s systemdBus) Stop(units ...string) error {
 	})
 }
 
+func (s systemdBus) reload(conn *dbus.Conn) error {
+	ctx, cancel := context.WithTimeout(context.Background(), s.limits.reload)
+	defer cancel()
+	if err := conn.ReloadContext(ctx); err != nil {
+		return fmt.Errorf("could not reload systemd: %w", err)
+	}
+	return nil
+}
+
+func (s systemdBus) EnableNow(unit string) error {
+	return s.with(func(conn *dbus.Conn) error {
+		ctx, cancel := s.callContext()
+		defer cancel()
+		if _, _, err := conn.EnableUnitFilesContext(ctx, []string{unit}, false, false); err != nil {
+			return err
+		}
+		if err := s.reload(conn); err != nil {
+			return err
+		}
+		return runJobs(s.limits.call, "start", conn.StartUnitContext, conn.Connected, unit)
+	})
+}
+
 func (s systemdBus) DisableNow(unit string) error {
 	return s.with(func(conn *dbus.Conn) error {
 		ctx, cancel := s.callContext()
@@ -172,17 +199,20 @@ func (s systemdBus) DisableNow(unit string) error {
 		if _, err := conn.DisableUnitFilesContext(ctx, []string{unit}, false); err != nil {
 			return err
 		}
-		reload, cancel := context.WithTimeout(context.Background(), s.limits.reload)
-		defer cancel()
-		if err := conn.ReloadContext(reload); err != nil {
-			return fmt.Errorf("could not reload systemd: %w", err)
+		if err := s.reload(conn); err != nil {
+			return err
 		}
 		return runJobs(s.limits.call, "stop", conn.StopUnitContext, conn.Connected, unit)
 	})
 }
 
 func (s systemdBus) IsActive(unit string) bool {
-	active := false
+	// The states `systemctl is-active` succeeds for.
+	return slices.Contains([]string{"active", "reloading", "refreshing"}, s.ActiveState(unit))
+}
+
+func (s systemdBus) ActiveState(unit string) string {
+	active := ""
 	_ = s.with(func(conn *dbus.Conn) error {
 		ctx, cancel := s.callContext()
 		defer cancel()
@@ -190,9 +220,7 @@ func (s systemdBus) IsActive(unit string) bool {
 		if err != nil {
 			return err
 		}
-		// The states `systemctl is-active` succeeds for.
-		value, _ := state.Value.Value().(string)
-		active = slices.Contains([]string{"active", "reloading", "refreshing"}, value)
+		active, _ = state.Value.Value().(string)
 		return nil
 	})
 	return active

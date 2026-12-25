@@ -78,6 +78,15 @@ func TestDockerChangesAContainerWithTheEnginesDefaults(t *testing.T) {
 	}
 }
 
+func TestDockerListsTheRunningContainersByTheirOwnNames(t *testing.T) {
+	// Without all=1 the engine lists only the ones that run.
+	docker, _ := newEngine(t, map[string]string{"GET /containers/json": `[{"Names":["/other/link","/first"]},{"Names":["/second"]}]`})
+	containers, err := docker.ListRunning()
+	if err != nil || !slices.Equal(containers, []string{"first", "second"}) {
+		t.Errorf("%q %v", containers, err)
+	}
+}
+
 func TestDockerListsAProjectsContainersByTheirOwnNames(t *testing.T) {
 	docker, _ := newEngine(t, map[string]string{
 		"GET /containers/json?all=1&filters=%7B%22label%22%3A%7B%22com.docker.compose.project%3Dany-project%22%3Atrue%7D%7D": `[{"Names":["/other/link","/first"]},{"Names":["/second"]}]`,

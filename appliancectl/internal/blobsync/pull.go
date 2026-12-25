@@ -41,13 +41,8 @@ func runsApps(h *node.Host) (bool, error) {
 	}
 	// The target is inactive while the claim takes the role, and already
 	// inactive again while the claim's release is still stopping the apps.
-	state := claimState(h)
+	state := h.Systemd.ActiveState(claimService)
 	return state != "inactive" && state != "failed", nil
-}
-
-// claimState is filone-claim.service's state, as systemctl is-active prints it.
-func claimState(h *node.Host) string {
-	return strings.TrimSpace(h.Exec(node.Command{Name: "systemctl", Args: []string{"is-active", claimService}}).Stdout)
 }
 
 // Pull is one pass: it makes this machine's copy of every Piri's blob stores
@@ -116,11 +111,11 @@ func peerState(h *node.Host, peer node.Peer, ssh []string) (string, error) {
 
 func (p *pass) run(peer node.Peer) error {
 	h := p.h
-	r := h.Exec(node.Command{Name: "docker", Args: []string{"ps", "--format", "{{.Names}}"}})
-	if !r.OK() {
-		return fmt.Errorf("could not list the running containers: %s", strings.TrimSpace(r.Stderr))
+	containers, err := h.Docker.ListRunning()
+	if err != nil {
+		return fmt.Errorf("could not list the running containers: %w", err)
 	}
-	for _, name := range strings.Fields(r.Stdout) {
+	for _, name := range containers {
 		if piriDirPattern.MatchString(strings.TrimPrefix(name, "filone-")) {
 			return fmt.Errorf("%s is running on a machine without the active role; a pass would delete blobs under it", name)
 		}
@@ -199,7 +194,7 @@ func (p *pass) run(peer node.Peer) error {
 	args = append(append(args, sources...), data+"/")
 	// rsync holds the lock too, so that it lasts as long as rsync does, whatever
 	// becomes of this process.
-	r = h.Exec(node.Command{Name: "rsync", Args: args, Env: []string{"LC_ALL=C"}, ExtraFiles: []*os.File{p.lock}})
+	r := h.Exec(node.Command{Name: "rsync", Args: args, Env: []string{"LC_ALL=C"}, ExtraFiles: []*os.File{p.lock}})
 	p.exit = r.Code
 	if match := transferredPattern.FindStringSubmatch(r.Stdout); match != nil {
 		p.received, _ = strconv.ParseInt(match[1], 10, 64)

@@ -112,7 +112,7 @@ func Serve(h *node.Host) error {
 	}
 	// The apps write until the claim's release has stopped them, so a pass
 	// taken now would pass for the last one before a switchover.
-	if claimState(h) == "deactivating" {
+	if h.Systemd.ActiveState(claimService) == "deactivating" {
 		return errors.New("refusing to serve blobs: this machine is giving up the active role and its apps are still stopping")
 	}
 	if exists(seedingMarker(h)) {

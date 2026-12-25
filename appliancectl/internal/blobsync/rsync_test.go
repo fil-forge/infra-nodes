@@ -40,7 +40,8 @@ func TestMain(m *testing.M) {
 // active role.
 type servingSystemd struct{ node.Systemd }
 
-func (servingSystemd) IsActive(string) bool { return os.Getenv("BLOBSYNC_SERVE_ACTIVE") == "true" }
+func (servingSystemd) IsActive(string) bool      { return os.Getenv("BLOBSYNC_SERVE_ACTIVE") == "true" }
+func (servingSystemd) ActiveState(string) string { return "inactive" }
 
 // ssh runs serve on this machine, as machine a's sshd would for machine b's
 // key: whatever was asked for arrives in SSH_ORIGINAL_COMMAND.

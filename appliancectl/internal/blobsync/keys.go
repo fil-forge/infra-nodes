@@ -179,8 +179,8 @@ func Install(h *node.Host) error {
 	// On both machines: a pass does nothing on the one that runs the apps, so a
 	// change of role needs no change here.
 	if !h.Systemd.IsEnabled(timer) {
-		if r := h.Exec(node.Command{Name: "systemctl", Args: []string{"enable", "--quiet", "--now", timer}}); !r.OK() {
-			return fmt.Errorf("could not enable %s: %s", timer, strings.TrimSpace(r.Stderr))
+		if err := h.Systemd.EnableNow(timer); err != nil {
+			return fmt.Errorf("could not enable %s: %w", timer, err)
 		}
 		h.Printf("  %s enabled", timer)
 	}
@@ -233,7 +233,7 @@ func distrust(h *node.Host) error {
 	}
 	if h.Systemd.IsEnabled(timer) {
 		if err := h.Systemd.DisableNow(timer); err != nil {
-			return err
+			return fmt.Errorf("could not disable %s: %w", timer, err)
 		}
 		h.Printf("  %s disabled", timer)
 	}
