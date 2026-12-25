@@ -20,6 +20,7 @@ import (
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/openbaorole"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/postgresrole"
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/standby"
 )
 
 // version is the commit a published build was made from.
@@ -39,6 +40,7 @@ const usage = `Usage:
   appliancectl active-role boot | reclaim | claim | release
   appliancectl blob-sync keygen | pull
   appliancectl blob-sync install | serve
+  appliancectl standby check
   appliancectl version
   appliancectl --help
 `
@@ -81,6 +83,10 @@ func parse(h *node.Host, args []string) func() error {
 		}
 	case "blob-sync":
 		if command, ok := blobsync.Commands[args[1]]; ok && len(rest) == 0 {
+			return func() error { return command(h) }
+		}
+	case "standby":
+		if command, ok := standby.Commands[args[1]]; ok && len(rest) == 0 {
 			return func() error { return command(h) }
 		}
 	case "openbao":
