@@ -216,6 +216,7 @@ and prod,
 Caddy's `caddy_http_*` family, `caddy_site_tls_*` ([Caddy's certificates](#caddys-certificates)),
 `deploy_last_success_timestamp`, `filone_active_role` on a machine with the active role switched on
 ([The active role](#the-active-role)),
+`filone_appliancectl_*` ([appliancectl](#appliancectl)),
 `openbao_snapshot_last_success_timestamp`, `openbao_seal_token_renew_*` ([The OpenBao seal
 token](#the-openbao-seal-token)), `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
@@ -850,6 +851,47 @@ filone_active_role == 1
 A machine at 0 has its apps stopped on purpose, so "Appliance container is not running" has to
 leave out the apps containers of a machine at 0. That rule change, and an alert on the query above,
 are in fil-forge/infra-central.
+
+### appliancectl
+
+Every reconcile pass installs the latest [appliancectl](appliancectl.md) built from `main` and writes
+three gauges. `filone_appliancectl_info` is always 1 and names the commit the installed one was built
+from in its `commit` label, `none` before the first install.
+`filone_appliancectl_last_check_timestamp` is the Unix time this machine last had the latest build, and
+0 before the first time. It moves on every pass that finds nothing newer or installs what it finds, so
+an old one means the machine may run an old binary:
+
+```promql
+time() - filone_appliancectl_last_check_timestamp > 3600
+```
+
+`filone_appliancectl_refused` says why. It is 1 when the image under the `main` tag could not be
+verified as built from `main`, and 0 when the last image the machine looked at was fine, which leaves
+the registry not answering. A pass that cannot reach the registry keeps the last value.
+
+```promql
+min_over_time(filone_appliancectl_refused[30m]) == 1
+```
+
+One machine at 1 usually cannot reach Sigstore. All of them at 1 means that something other than the
+publish workflow moved the tag, or that Sigstore is down. The log below has cosign's reason: `no
+signatures found` or `no matching CertificateIdentity` is the first, a connection error the second.
+[What a machine trusts](appliancectl.md#what-a-machine-trusts) has what is checked.
+
+Which build each node runs. More than one commit is normal for the few minutes after a merge:
+
+```promql
+count by (commit, node) (filone_appliancectl_info)
+```
+
+The pass logs why a check failed:
+
+```logql
+{unit="filone-reconcile.service"} |~ "appliancectl|signatures|CertificateIdentity|sigstore"
+```
+
+None of these shows a publish workflow that failed, since the machines then agree on the build before.
+GitHub reports that one. Alerts on the first two queries belong in fil-forge/infra-central.
 
 ### The OpenBao snapshot stamp
 

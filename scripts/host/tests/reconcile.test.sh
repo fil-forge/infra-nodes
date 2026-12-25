@@ -43,6 +43,19 @@ check "deploys nothing" not_deployed deploy-platform.sh
 check "does not stamp the reconcile pass" eval '! stamped reconcile'
 show_output_on_failure "$before"
 
+new_case "appliancectl cannot be updated"
+bao_put ingot hilt_proof proof
+touch "$STUB_STATE/fail-install-appliancectl.sh"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "tried before any deploy" test "$(cat "$STUB_STATE/appliancectl")" = 0
+check "warns" said "WARNING: appliancectl was not updated"
+check "deploys the platform" deployed deploy-platform.sh
+check "deploys the apps" deployed deploy-apps.sh
+check "stamps the reconcile pass" stamped reconcile
+show_output_on_failure "$before"
+
 new_case "deployed, nothing to retry"
 deployed_at_head
 before=$failures

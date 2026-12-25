@@ -285,6 +285,14 @@ ENV
   write_deploy_stub openbao-firewall.sh
   write_deploy_stub openbao-peer-cert.sh
   write_deploy_stub active-role.sh
+  # Every pass runs it, so it is recorded apart from the deploys, with how many
+  # of those came before it.
+  cat >"$ORIGIN_WORK/scripts/host/install-appliancectl.sh" <<'STUB'
+#!/usr/bin/env bash
+wc -l <"$STUB_STATE/deploys" | tr -d ' ' >>"$STUB_STATE/appliancectl"
+[ ! -e "$STUB_STATE/fail-install-appliancectl.sh" ]
+STUB
+  chmod +x "$ORIGIN_WORK/scripts/host/install-appliancectl.sh"
   touch "$ORIGIN_WORK/systemd/.keep"
   git -C "$ORIGIN_WORK" init --quiet -b main
   git -C "$ORIGIN_WORK" add -A
