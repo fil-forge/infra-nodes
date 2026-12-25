@@ -24,15 +24,17 @@ the checkout. The rules it shares with the bash scripts, such as what the OpenBa
 gates are, are in
 `appliancectl/internal/node` and in `scripts/host/lib.sh` and `lib/openbao.sh`.
 
-## How the commands reach OpenBao, Docker and systemd
+## How the commands reach OpenBao, Postgres, Docker and systemd
 
-The commands use Go clients, so they need no `docker`, `bao`, `curl` or `systemctl` program for the
-calls below:
+The commands use Go clients, so they need no `docker`, `bao`, `psql`, `curl` or `systemctl` program
+for the calls below:
 
 | What | How |
 | --- | --- |
 | This machine's OpenBao | its API on the unix socket `/run/fil-one/bao/api.sock`, which only root and OpenBao's own user can open |
 | A peer's OpenBao | its API over HTTPS on port 8210. The client trusts the certificate in that machine's `openbao.crt` and nothing else, not the system's certificate authorities either |
+| This machine's Postgres | as `admin`, without a password, on the unix socket in `/run/fil-one/postgres`, which only root and Postgres's own user can open ([the socket](../README.md#postgress-socket)) |
+| Another machine's Postgres | the replication protocol over TLS on port 5432, as `replicator` with the password OpenBao holds. The client trusts the certificates in the control volume's `postgres-tls/peers.crt` and nothing else |
 | Docker | the engine's API on its socket, or at `DOCKER_HOST` when that is set. The client negotiates the API version and needs 1.40 or later |
 | systemd | D-Bus on systemd's own socket, `/run/systemd/private`, or on the system bus when that socket refuses |
 
@@ -44,9 +46,14 @@ Nothing changes the other limits: 40 seconds for the write with which `promote` 
 promoted, and 10 seconds for `rejoin` to ask whether the peer leads. The clients read no other `BAO_` setting, and use
 no proxy.
 
+Each SQL statement and replication command has a connection of its own, which may take 10 seconds to
+open. The statement may take 30 seconds, and `pg_promote`, which waits up to 60 seconds itself, 90.
+The client passes on nothing from the `PG` variables of the environment.
+
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
-`node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, and the `cp -a` that copies
-a store with its owners.
+`node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, `seed-postgres-standby.sh`,
+the `cp -a` that copies a store with its owners, and the `mv` that moves a Postgres cluster aside,
+which copies when the two directories are on different filesystems.
 
 ## How it reaches a machine
 
@@ -138,4 +145,15 @@ systemd will do. Build it, copy it there and run it:
 cd appliancectl
 CGO_ENABLED=0 GOOS=linux go test -tags systemdlive -c -o node.test ./internal/node
 ./node.test -test.run TestLive -test.v
+```
+
+`scripts/dev/test-appliancectl-postgres.sh` runs the Postgres commands against two real Postgres
+servers, a primary and a standby that streams from it, with Docker, systemd and OpenBao replaced. It
+also shows that the socket refuses every user but root and Postgres's own. The tests are in
+`internal/postgresrole/postgresrole_live_test.go`, behind the build tag `postgreslive`. The script
+needs Docker with the images `postgres:18` and `ubuntu:24.04`, runs the tests in a Linux container,
+and removes what it creates:
+
+```bash
+scripts/dev/test-appliancectl-postgres.sh
 ```

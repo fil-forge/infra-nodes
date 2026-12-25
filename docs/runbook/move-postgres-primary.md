@@ -10,6 +10,12 @@ Each machine installs `appliancectl` by itself on a reconcile pass
 ([how it reaches a machine](../appliancectl.md#how-it-reaches-a-machine)). `appliancectl version`
 says whether this one has.
 
+The commands ask Postgres over [its socket on the host](../../README.md#postgress-socket), so the
+machine's platform has to have deployed since the socket was added. Until then a command that has to
+ask Postgres refuses and changes nothing: it says that it cannot connect to the socket, or that the
+container does not bind it. `scripts/host/deploy-platform.sh` recreates the container with it. Like
+any platform change, that stops the apps and restarts Postgres, once on each machine.
+
 The commands cover Postgres alone. OpenBao moves first, with its own scripts, and the apps follow
 with `active-role.sh` ([the active role record](../decisions/2026-12-active-role.md)).
 
