@@ -14,7 +14,8 @@
 # Stub docker answers `compose config` with the case's platform definition and
 # `ps` with the case's app containers; stub systemctl reports the target as
 # running when the case says so. Every call goes to $STUB_STATE/calls, and stub
-# rm and docker record when the gate was open. The script and lib.sh are copied
+# rm and docker record when the gate was open. Stub docker also records a stop
+# made once the role gauge is at 0. The script and lib.sh are copied
 # into a temporary directory with /etc/fil-one, /run/fil-one and /mnt/fil-one
 # moved under the case's own root.
 #
@@ -89,6 +90,9 @@ case "$1" in
     ;;
   stop)
     if [ -e "$GATE" ]; then echo "gate open at stop of $2" >>"$STUB_STATE/calls"; fi
+    if grep -qx 'filone_active_role 0' "$STUB_STATE/../root/mnt/fil-one/control/state/metrics/role.prom" 2>/dev/null; then
+      echo "gauge at 0 at stop of $2" >>"$STUB_STATE/calls"
+    fi
     echo "$2"
     ;;
   rm) echo "$2" ;;
@@ -188,6 +192,7 @@ new_case() { # new_case <description> [switch]
   PERMIT="$ROOT/mnt/fil-one/control/openbao-non-voter"
   STOOD_DOWN="$ROOT/mnt/fil-one/control/active-role-stood-down"
   CLUSTER="$ROOT/var/lib/postgresql/18/docker"
+  PROM="$ROOT/mnt/fil-one/control/state/metrics/role.prom"
   mkdir -p "$ROOT/etc/fil-one" "$ROOT/opt/fil-one/nodes/$NODE" "$ROOT/mnt/fil-one/control" \
     "$CLUSTER" "$SRC" "$STUB_STATE"
   : >"$STUB_STATE/calls"
@@ -262,6 +267,16 @@ gate_open() { [ -e "$GATE" ]; }
 gate_closed() { [ ! -e "$GATE" ]; }
 bao_gate_open() { [ -e "$BAO_GATE" ]; }
 bao_gate_closed() { [ ! -e "$BAO_GATE" ]; }
+role_gauge() { # role_gauge <value>: the whole file, as it is written
+  printf '%s\n' \
+    "# HELP filone_active_role Whether this machine holds the node's active role and runs the apps." \
+    '# TYPE filone_active_role gauge' "filone_active_role $1"
+}
+gauge_is() { role_gauge "$1" | cmp -s - "$PROM"; }
+stale_gauge() { # stale_gauge <value>
+  mkdir -p "$(dirname "$PROM")"
+  role_gauge "$1" >"$PROM"
+}
 
 show_output_on_failure() {
   [ "$failures" -eq "$1" ] && return 0
@@ -280,6 +295,7 @@ check "starts reconcile without waiting for it" called "systemctl start --no-blo
 check "records the claim" test -s "$ROOT/mnt/fil-one/control/active-role-claimed"
 check "stops a blob sync pass" called "systemctl stop filone-blob-sync.service"
 check "before it opens the apps gate" not_called "gate open at stop of the blob sync"
+check "publishes the role gauge at 1" gauge_is 1
 show_output_on_failure "$before"
 
 before=$failures
@@ -298,6 +314,14 @@ check "fails" failed
 check "says what holds it" said "blob sync"
 check "leaves the apps gate closed" gate_closed
 check "records no claim" test ! -e "$ROOT/mnt/fil-one/control/active-role-claimed"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "claim that cannot open the apps gate"
+mkdir -p "$GATE" # a directory in the gate file's place
+run_role claim
+check "fails" failed
+check "publishes no role gauge" test ! -e "$PROM"
 show_output_on_failure "$before"
 
 # description | FILONE_ACTIVE_ROLE, or - for unset | what the case changes | what the refusal says
@@ -368,9 +392,13 @@ mkdir -p "$(dirname "$GATE")"
 : >"$GATE"
 printf 'filone-apps-piri-0-1\nfilone-ingot\nfilone-apps-piri-1-1\n' | tee "$STUB_STATE/app-containers" >>"$STUB_STATE/gated"
 : >"$BAO_GATE"
+stale_gauge 1
 run_role release
 check "succeeds" succeeded
 check "closes the apps gate" gate_closed
+check "publishes the role gauge at 0" gauge_is 0
+check "lowers the gauge only after Ingot stops" not_called "gauge at 0 at stop of filone-ingot"
+check "lowers the gauge only after the Piris stop" not_called "gauge at 0 at stop of filone-apps"
 check "closes it before it stops anything" not_called "gate open at stop"
 check "stops Ingot first" test "$(grep '^docker stop' "$STUB_STATE/calls" | head -1)" = "docker stop filone-ingot"
 check "stops every app, then OpenBao" \
@@ -412,6 +440,35 @@ rm -rf "$ROOT/mnt/fil-one/control"
 run_role release
 check "succeeds" succeeded
 check "stops OpenBao, since nothing says it is a non-voter" called "docker stop filone-openbao"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "release with the role off" false
+stale_gauge 1
+run_role release
+check "succeeds" succeeded
+check "publishes no role gauge" test ! -e "$PROM"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "release with no node.conf"
+rm "$ROOT/etc/fil-one/node.conf"
+echo filone-ingot >"$STUB_STATE/app-containers"
+run_role release
+check "succeeds" succeeded
+check "stops the apps" called "docker stop filone-ingot"
+check "says the gauge was not written" said "could not write the role gauge"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "release where the role gauge cannot be written"
+mkdir -p "$ROOT/mnt/fil-one/control/state"
+: >"$ROOT/mnt/fil-one/control/state/metrics" # a file in the directory's place
+echo filone-ingot >"$STUB_STATE/app-containers"
+run_role release
+check "succeeds" succeeded
+check "stops the apps" called "docker stop filone-ingot"
+check "says the gauge was not written" said "could not write the role gauge"
 show_output_on_failure "$before"
 
 # --- resume ------------------------------------------------------------------

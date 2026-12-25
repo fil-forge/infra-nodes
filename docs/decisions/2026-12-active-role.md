@@ -116,7 +116,7 @@ On two bare-metal servers, with stand-ins for Ingot, Piri and central:
   promotion protects against two active machines then.
 - The standby's single-writer timers, `provision-apps.sh --standby`, and the cleanup of Ingot's and
   Piri's local state at promotion.
-- Alerts. Reconcile publishes `filone_active_role` (docs/observability.md, "The active role"), but
+- Alerts. Each machine publishes `filone_active_role` (docs/observability.md, "The active role"), but
   "Appliance container is not running" still pages for the apps of a machine at 0, and nothing yet
   alerts on a node with no active machine, or two. Both rules are in fil-forge/infra-central.
 

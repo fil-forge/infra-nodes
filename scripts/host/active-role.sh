@@ -141,6 +141,8 @@ claim() {
   record_claim
   open_gate "$FILONE_APPS_GATE"
   echo "opened the apps gate; reconcile starts the apps"
+  # The value is named: the target is still activating.
+  stamp_active_role 1 || echo "WARNING: could not write the role gauge" >&2
   # --no-block: reconcile asks machine_is_active, which is true only once this
   # unit has finished starting.
   systemctl start --no-block filone-reconcile.service
@@ -151,6 +153,10 @@ claim() {
 release() {
   echo "closing the apps gate"
   release_apps
+  # The value is named: the target is still deactivating. A shutdown may leave no
+  # configuration to read, which must not fail the release.
+  (filone_init && stamp_active_role 0) 2>/dev/null ||
+    echo "WARNING: could not write the role gauge" >&2
   if (filone_init && has_openbao_permit) 2>/dev/null; then
     echo "OpenBao is a non-voter and goes on running"
     return

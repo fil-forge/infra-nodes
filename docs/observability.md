@@ -833,8 +833,11 @@ cluster keeps serving meanwhile. The line goes with the guard, a week after the 
 ### The active role
 
 `filone_active_role` is 1 on the machine that holds the node's active role and runs the apps, and 0
-on a machine that does not. Every reconcile pass writes it, but only on a machine whose
-`/etc/fil-one/node.conf` sets `FILONE_ACTIVE_ROLE=true`; other machines publish nothing
+on a machine that does not. The claim writes 1 once it has opened the apps gate, the release writes
+0 once it has stopped the apps, and every reconcile pass writes it from whether
+`filone-active.target` runs. A release that cannot write it, as at a shutdown without the control
+volume, warns and goes on. Only a machine whose `/etc/fil-one/node.conf` sets
+`FILONE_ACTIVE_ROLE=true` publishes it
 ([docs/decisions/2026-12-active-role.md](decisions/2026-12-active-role.md)). A node with the switch
 on should have exactly one machine at 1. None means nothing serves S3; two means both may run the
 apps:
