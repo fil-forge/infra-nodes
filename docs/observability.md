@@ -833,9 +833,17 @@ cluster keeps serving meanwhile. The line goes with the guard, a week after the 
 `filone_active_role` is 1 on the machine that holds the node's active role and runs the apps, and 0
 on a machine that does not. Every reconcile pass writes it, but only on a machine whose
 `/etc/fil-one/node.conf` sets `FILONE_ACTIVE_ROLE=true`; other machines publish nothing
-([docs/decisions/2026-12-active-role.md](decisions/2026-12-active-role.md)). A node with the switch
-on should have exactly one machine at 1. None means nothing serves S3; two means both may run the
-apps:
+([docs/decisions/2026-12-active-role.md](decisions/2026-12-active-role.md)).
+
+Only `active-role.sh stand-down` writes it outside a pass, so the machine that stands down reads 0
+at once. Every other change waits for the next pass that reaches the stamp, normally within about
+five minutes. A machine that takes the role asks for a pass straight away, but a pass that is
+already running is not restarted, so its 1 can come later. During a handover both machines can
+therefore read 0, and a machine that stops the role by other means, such as
+`systemctl stop filone-active.target`, goes on reading 1 until the next pass.
+
+A node with the switch on should have exactly one machine at 1. None means nothing serves S3; two
+means both may run the apps:
 
 ```promql
 sum by (node) (filone_active_role) != 1
