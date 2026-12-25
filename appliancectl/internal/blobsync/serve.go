@@ -46,16 +46,52 @@ func requestedStores(command string) ([]string, error) {
 	return stores, nil
 }
 
+// What a machine is to its peer: the one that runs the apps, the one that ran
+// them last and gave up the role, or a copy of the other.
+const (
+	stateActive  = "active"
+	stateRanLast = "ran-last"
+	stateCopy    = "copy"
+)
+
+// tellState answers a peer that gave up the role and asks whether this machine
+// has taken it.
+func tellState(h *node.Host) error {
+	_, reason, err := partner(h)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return errors.New("refusing to serve blobs: " + reason)
+	}
+	state := stateCopy
+	if active, err := h.IsActive(); err != nil {
+		return err
+	} else if active {
+		state = stateActive
+	} else if ran, err := ranAppsLast(h); err != nil {
+		return err
+	} else if ran {
+		state = stateRanLast
+	}
+	h.Printf("%s", state)
+	return nil
+}
+
 // Serve is what sshd runs for the other machine's key, whatever command that
 // machine sent: it hands rsync the stores it asked for, read-only. It answers
 // only on the machine that ran the apps last, so blobs never flow from a copy.
 //
-// Nothing but rsync may write to stdout, which carries its protocol.
+// Asked for "state" instead, it says what this machine is. Otherwise nothing
+// but rsync may write to stdout, which carries its protocol.
 func Serve(h *node.Host) error {
 	if err := h.Init(); err != nil {
 		return err
 	}
 	command := os.Getenv("SSH_ORIGINAL_COMMAND")
+	if command == "state" {
+		return tellState(h)
+	}
 	stores, err := requestedStores(command)
 	if err != nil {
 		return err
@@ -73,6 +109,15 @@ func Serve(h *node.Host) error {
 	}
 	if !ran {
 		return errors.New("refusing to serve blobs: this machine did not run the apps last, so its blobs are a copy")
+	}
+	// The apps write until the claim's release has stopped them, so a pass
+	// taken now would pass for the last one before a switchover. No answer
+	// from systemd leaves that open.
+	switch h.Systemd.ActiveState(claimService) {
+	case "deactivating":
+		return errors.New("refusing to serve blobs: this machine is giving up the active role and its apps are still stopping")
+	case "":
+		return errors.New("refusing to serve blobs: systemd does not say whether its apps have stopped")
 	}
 	if exists(seedingMarker(h)) {
 		return fmt.Errorf("refusing to serve blobs: this machine never finished its first copy of them. %s says what to do", runbook)

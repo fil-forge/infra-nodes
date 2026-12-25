@@ -174,6 +174,15 @@ func Install(h *node.Host) error {
 	}
 	if !exists(h.Path(keyFile)) {
 		h.Printf("  'appliancectl blob-sync keygen' makes this machine's key, which machine %s has to trust before this one can pull", peer.Letter)
+		return nil
+	}
+	// On both machines: a pass does nothing on the one that runs the apps, so a
+	// change of role needs no change here.
+	if !h.Systemd.IsEnabled(timer) {
+		if err := h.Systemd.EnableNow(timer); err != nil {
+			return fmt.Errorf("could not enable %s: %w", timer, err)
+		}
+		h.Printf("  %s enabled", timer)
 	}
 	return nil
 }
@@ -210,8 +219,8 @@ func writeAuthorized(h *node.Host, content string) error {
 	return replace(path, content, 0o600)
 }
 
-// distrust removes what Install wrote. An authorized_keys2 it did not write
-// stays.
+// distrust removes what Install wrote and stops the passes. An authorized_keys2
+// it did not write stays.
 func distrust(h *node.Host) error {
 	path := h.Path(authorizedFile)
 	if existing, err := os.ReadFile(path); err == nil && strings.HasPrefix(string(existing), header) {
@@ -222,5 +231,11 @@ func distrust(h *node.Host) error {
 	if err := os.Remove(h.Path(knownHostsFile)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return nil
+	if h.Systemd.IsEnabled(timer) {
+		if err := h.Systemd.DisableNow(timer); err != nil {
+			return fmt.Errorf("could not disable %s: %w", timer, err)
+		}
+		h.Printf("  %s disabled", timer)
+	}
+	return forget(h)
 }

@@ -19,6 +19,8 @@ type Docker interface {
 	Restart(container string) error
 	// Remove fails on a container that runs.
 	Remove(container string) error
+	// ListRunning names the containers that run.
+	ListRunning() ([]string, error)
 	// ListProject names the containers of a compose project, running or not.
 	ListProject(project string) ([]string, error)
 }
@@ -88,15 +90,23 @@ func (d dockerEngine) Remove(container string) error {
 	return err
 }
 
+func (d dockerEngine) ListRunning() ([]string, error) {
+	return d.list(client.ContainerListOptions{})
+}
+
 func (d dockerEngine) ListProject(project string) ([]string, error) {
+	return d.list(client.ContainerListOptions{
+		All:     true,
+		Filters: client.Filters{}.Add("label", "com.docker.compose.project="+project),
+	})
+}
+
+func (d dockerEngine) list(options client.ContainerListOptions) ([]string, error) {
 	engine, err := d.client()
 	if err != nil {
 		return nil, err
 	}
-	result, err := engine.ContainerList(context.Background(), client.ContainerListOptions{
-		All:     true,
-		Filters: client.Filters{}.Add("label", "com.docker.compose.project="+project),
-	})
+	result, err := engine.ContainerList(context.Background(), options)
 	if err != nil {
 		return nil, err
 	}

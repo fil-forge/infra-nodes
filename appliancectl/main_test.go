@@ -121,6 +121,11 @@ func (d stubDocker) ListProject(project string) ([]string, error) {
 	return strings.Fields(output), err
 }
 
+func (d stubDocker) ListRunning() ([]string, error) {
+	output, err := d.run("", "docker", "ps", "--format", "{{.Names}}")
+	return strings.Fields(output), err
+}
+
 type stubSystemd struct{ stubPrograms }
 
 func (s stubSystemd) call(args ...string) error {
@@ -135,9 +140,14 @@ func (s stubSystemd) StartWithoutWaiting(unit string) error {
 func (s stubSystemd) Stop(units ...string) error {
 	return s.call(append([]string{"stop"}, units...)...)
 }
+func (s stubSystemd) EnableNow(unit string) error  { return s.call("enable", "--now", unit) }
 func (s stubSystemd) DisableNow(unit string) error { return s.call("disable", "--now", unit) }
 func (s stubSystemd) IsActive(unit string) bool    { return s.call("is-active", "--quiet", unit) == nil }
-func (s stubSystemd) IsEnabled(unit string) bool   { return s.call("is-enabled", "--quiet", unit) == nil }
+func (s stubSystemd) ActiveState(unit string) string {
+	output, _ := s.run("", "systemctl", "is-active", unit)
+	return strings.TrimSpace(output)
+}
+func (s stubSystemd) IsEnabled(unit string) bool { return s.call("is-enabled", "--quiet", unit) == nil }
 
 // dial connects to a server that lives as long as this process and answers for
 // the OpenBao at the address.

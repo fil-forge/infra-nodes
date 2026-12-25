@@ -274,6 +274,19 @@ record_claim() {
   sync "$record" "$FILONE_CONTROL_DIR"
 }
 
+# Stop a blob sync pass in flight and keep the next one out until this process
+# ends. A pass mirrors the other machine's Piri blob stores into this machine's,
+# deletions included, so it must never run next to a Piri that writes to them.
+# appliancectl blob-sync pull holds the same lock for the length of a pass.
+FILONE_BLOB_SYNC_LOCK=/run/fil-one/blob-sync.lock
+fence_blob_sync() {
+  systemctl stop filone-blob-sync.service 2>/dev/null || true
+  exec 8>"$FILONE_BLOB_SYNC_LOCK"
+  flock -w "${FILONE_BLOB_SYNC_LOCK_WAIT:-30}" 8 ||
+    die "a blob sync pass still holds $FILONE_BLOB_SYNC_LOCK, so the apps gate stays closed.
+       'fuser -v $FILONE_BLOB_SYNC_LOCK' names the process holding it."
+}
+
 # Take the apps down on a machine without the active role. The gate first, so
 # nothing can start an app again while they are stopped; then every container
 # of the apps project, Ingot first, since it writes through to the Piris.

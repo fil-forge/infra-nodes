@@ -1,0 +1,13 @@
+[Unit]
+Description=Pull the FilOne node's Piri blobs ten seconds after the last pass
+
+[Timer]
+# Counted from the end of the last pass, so passes never overlap and a long one
+# leaves no queue behind it. The first pass is a minute after boot, or at once
+# when the timer is enabled on a machine that has been up for longer.
+OnBootSec=1min
+OnUnitInactiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -40,7 +40,7 @@ type Host struct {
 	Err  io.Writer
 
 	// Run runs what has no Go client: docker compose, bash for the
-	// configuration, the host scripts, cp, sshd and rrsync.
+	// configuration, the host scripts, cp, ssh, sshd, rsync and rrsync.
 	Run     func(Command) Result
 	Docker  Docker
 	Systemd Systemd
@@ -96,6 +96,8 @@ type Command struct {
 	Env    []string // added to this process's own environment
 	Stdin  io.Reader
 	Stream bool
+	// ExtraFiles stay open in the program, from descriptor 3 on.
+	ExtraFiles []*os.File
 
 	stdout, stderr io.Writer
 	base           []string
@@ -115,6 +117,7 @@ func runCommand(c Command) Result {
 	cmd := exec.Command(c.Name, c.Args...)
 	cmd.Env = append(append([]string{}, c.base...), c.Env...)
 	cmd.Stdin = c.Stdin
+	cmd.ExtraFiles = c.ExtraFiles
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if c.Stream {
 		cmd.Stdout, cmd.Stderr = c.stdout, c.stderr

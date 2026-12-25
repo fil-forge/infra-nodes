@@ -8,7 +8,7 @@ Usage:
   appliancectl openbao rejoin <letter of the machine to join>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
-  appliancectl blob-sync keygen
+  appliancectl blob-sync keygen | pull
   appliancectl blob-sync install | serve
   appliancectl version
   appliancectl --help
@@ -143,21 +143,34 @@ apps.
 
 === blob-sync ===
 
-Keeps a copy of the Piri blobs on the machine without the active role, on a
+Keeps a copy of the Piri blobs on the machine that does not run the apps, on a
 node of two machines whose Piris keep their blobs on local disk: that machine
 pulls them from the other with rsync over SSH. docs/runbook/sync-piri-blobs.md
 says how it is set up and operated.
 
   appliancectl blob-sync keygen   make this machine's key, and print the two
                                   files to commit so the other machine trusts it
+  appliancectl blob-sync pull     run one pass now
 
-Safe to re-run: a machine that has a key keeps it and prints the files again.
-The private key stays in /etc/fil-one/blob-sync-key.
+keygen is safe to re-run: a machine that has a key keeps it and prints the
+files again. The private key stays in /etc/fil-one/blob-sync-key.
+
+pull is what filone-blob-sync.timer runs, ten seconds after the last pass
+ended, on both machines. On the machine that runs the apps it does nothing.
+On the other it makes this machine's copy of every Piri's pdp/datastore and
+ipni directories what the other machine's are, deleting what that machine no
+longer has, and writes piri_blob_sync.prom for Alloy. It starts no container
+and opens no gate.
+
+It exits 0 when the copy is complete, and when this machine has nothing to
+pull: it runs the apps, or it gave up the role and the other machine has not
+taken it, which it asks that machine before each pass. It fails while another
+pass or a claim of the role is under way.
 
 Reconcile and sshd run the others; not for operators:
 
   appliancectl blob-sync install  reconcile: trust the keys the other machine
-                                  committed, or remove that trust
+                                  committed and enable the timer, or undo both
   appliancectl blob-sync serve    sshd, for the other machine's key: hand rsync
                                   the blob stores it asked for, read-only
 
@@ -167,6 +180,7 @@ machine's key may run serve alone, and from that machine's address alone.
 
 serve answers only on the machine that ran the apps last: the one that holds
 the active role, or one that claimed the role since it last pulled. Every
-claim records itself in active-role-claimed on the control volume. It hands out
-a Piri's pdp/datastore and ipni directories and nothing else in the data
-directory.
+claim records itself in active-role-claimed on the control volume. It refuses
+on a machine whose first copy never finished. It hands out a Piri's
+pdp/datastore and ipni directories and nothing else in the data directory,
+and tells a machine that gave up the role whether this one holds it.

@@ -33,7 +33,7 @@ const usage = `Usage:
   appliancectl openbao rejoin <letter of the machine to join>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
-  appliancectl blob-sync keygen
+  appliancectl blob-sync keygen | pull
   appliancectl blob-sync install | serve
   appliancectl version
   appliancectl --help
