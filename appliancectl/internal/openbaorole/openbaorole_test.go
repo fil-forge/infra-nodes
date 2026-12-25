@@ -2,22 +2,31 @@ package openbaorole
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/testcert"
 )
 
 // cluster is a node with machines a and b, at documentation addresses (RFC
-// 5737), as the commands on one of them see it. Its docker, curl and systemctl
-// change it the way the real ones would. The fields a case does not set are a
-// healthy node.
+// 5737), as the commands on one of them see it. Its Docker, its systemd and the
+// OpenBao API of each machine change it the way the real ones would. The fields a
+// case does not set are a healthy node.
 type cluster struct {
 	t    *testing.T
 	own  string
@@ -25,7 +34,8 @@ type cluster struct {
 	host *node.Host
 	out  bytes.Buffer
 
-	calls []string // every call that changes something, in order
+	mutex sync.Mutex // the APIs answer on goroutines of their own
+	calls []string   // every call that changes something, in order
 
 	leader  string          // the machine whose OpenBao is active, or ""
 	votes   map[string]bool // by machine; one that is missing is not in the configuration
@@ -39,11 +49,12 @@ type cluster struct {
 	staysSealed      bool     // a restart that cannot read peers.json
 	keepsConfig      bool     // a restart that ignores what peers.json says
 	runsAs           string   // the id OpenBao runs under
-	promoteFails     string   // what raft promote fails with, though it applies
+	promoteFails     string   // the status and error raft promote fails with, though it applies
 	stuck            bool     // autopilot applies no change
 	stuckDemote      bool     // autopilot applies no demotion
 	unhealthy        bool     // autopilot's word on machine b
 	stepDowns        []string // who leads after each step-down; "refused" fails. b by default
+	writesHang       bool     // a write waits for a frozen leader
 	peerDown         bool     // the other machine's API does not answer
 	follows          string   // the leader_address this machine's OpenBao gives
 	joinFails        bool
@@ -51,6 +62,7 @@ type cluster struct {
 	copyFails        bool
 	roleEnforced     bool
 	timersOff        bool
+	disableFails     bool
 }
 
 const aside = "openbao-before-rejoin-20261218T120000Z"
@@ -67,8 +79,20 @@ func newCluster(t *testing.T, own string) *cluster {
 	for letter, address := range map[string]string{"a": "192.0.2.10", "b": "192.0.2.20"} {
 		c.write(c.machineFile(letter, "machine.env"), fmt.Sprintf(
 			"FILONE_CONTROL_DIR=%s\nOPENBAO_NODE_ID=%s\nOPENBAO_ADDRESS=%s\n", c.path("control"), c.id(letter), address))
-		c.write(c.machineFile(letter, "openbao.crt"), "certificate\n")
 	}
+	peer := map[string]string{"a": "b", "b": "a"}[own]
+	c.write(c.machineFile(own, "openbao.crt"), "certificate\n")
+	ownAPI := httptest.NewServer(http.HandlerFunc(c.bao))
+	peerAPI := httptest.NewUnstartedServer(http.HandlerFunc(c.peerBao))
+	certificate, pin, err := testcert.New(strings.TrimSuffix(c.address[peer], ":8201"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.write(c.machineFile(peer, "openbao.crt"), pin)
+	peerAPI.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}}
+	peerAPI.StartTLS()
+	t.Cleanup(ownAPI.Close)
+	t.Cleanup(peerAPI.Close)
 	for _, name := range []string{"openbao.key", "openbao.crt", "peers.crt"} {
 		c.write("control/openbao-tls/"+name, "pem\n")
 	}
@@ -76,6 +100,20 @@ func newCluster(t *testing.T, own string) *cluster {
 
 	h := node.New()
 	run := h.Run
+	h.Docker, h.Systemd = docker{c}, systemd{c}
+	peerAddress := strings.TrimSuffix(c.address[peer], "8201") + node.OpenBaoAPIPort
+	h.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		var api *httptest.Server
+		switch {
+		case network == "unix" && address == c.path("run/fil-one/bao/api.sock") && c.running:
+			api = ownAPI
+		case network == "tcp" && address == peerAddress && !c.peerDown:
+			api = peerAPI
+		default:
+			return nil, fmt.Errorf("%s %s does not answer", network, address)
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", api.Listener.Addr().String())
+	}
 	h.Root, h.BaoToken, h.Out, h.Err = c.root, "", &c.out, &c.out
 	h.Euid = func() int { return 0 }
 	h.Chown = func(string, int, int) error { return nil }
@@ -103,7 +141,6 @@ func newCluster(t *testing.T, own string) *cluster {
 func (c *cluster) id(letter string) string { return "filone-staging-test-" + letter }
 func (c *cluster) path(name string) string { return filepath.Join(c.root, name) }
 func (c *cluster) permit() string          { return c.path("control/openbao-non-voter") }
-func (c *cluster) called(call string)      { c.calls = append(c.calls, call) }
 func (c *cluster) machineFile(letter, name string) string {
 	return "checkout/nodes/staging/test/machines/" + letter + "/" + name
 }
@@ -117,6 +154,12 @@ func (c *cluster) write(name, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+func (c *cluster) called(call string) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	c.calls = append(c.calls, call)
 }
 
 // offLink takes a machine off the peer link.
@@ -134,19 +177,6 @@ func fails(code int, message string) node.Result { return node.Result{Code: code
 func (c *cluster) answer(command node.Command) node.Result {
 	line := strings.Join(append([]string{filepath.Base(command.Name)}, command.Args...), " ")
 	switch {
-	case strings.HasPrefix(line, "docker exec "):
-		_, bao, _ := strings.Cut(line, node.BaoContainer+" bao ")
-		return c.bao(bao, command.Env)
-	case strings.HasPrefix(line, "docker inspect -f {{.State.Running}}"):
-		return ok(fmt.Sprintln(c.running))
-	case line == "docker stop "+node.BaoContainer:
-		c.called(line)
-		c.running, c.leader = false, strings.Trim(c.leader, c.own)
-		return ok("")
-	case line == "docker restart "+node.BaoContainer:
-		c.called(line)
-		c.restart()
-		return ok("")
 	case strings.HasPrefix(line, "docker compose") && strings.HasSuffix(line, " up -d openbao"):
 		if _, err := os.Stat(c.path("run/fil-one/gate/openbao")); err != nil {
 			return fails(1, "bind source path does not exist")
@@ -155,18 +185,6 @@ func (c *cluster) answer(command node.Command) node.Result {
 		c.running = true
 		return ok("")
 	case line == "openbao-firewall.sh loaded":
-		return ok("")
-	case strings.HasPrefix(line, "curl "):
-		return c.askPeer(line, command)
-	case strings.HasPrefix(line, "systemctl is-enabled"):
-		if c.timersOff || strings.HasSuffix(line, "seal-token-renew.timer") {
-			return fails(1, "")
-		}
-		return ok("")
-	case strings.HasPrefix(line, "systemctl is-active"):
-		return fails(3, "")
-	case strings.HasPrefix(line, "systemctl "):
-		c.called(line)
 		return ok("")
 	case strings.HasPrefix(line, "cp -a -- "):
 		c.called("copy store")
@@ -186,6 +204,60 @@ func (c *cluster) answer(command node.Command) node.Result {
 	}
 	c.t.Errorf("unexpected command: %s", line)
 	return fails(127, "")
+}
+
+type docker struct{ *cluster }
+
+func (d docker) IsRunning(string) (bool, error) { return d.running, nil }
+
+func (d docker) MountSources(container string) ([]string, error) {
+	d.t.Errorf("asked for the mounts of %s", container)
+	return nil, nil
+}
+
+func (d docker) Stop(container string) error {
+	d.called("docker stop " + container)
+	d.running, d.leader = false, strings.Trim(d.leader, d.own)
+	return nil
+}
+
+func (d docker) Restart(container string) error {
+	d.called("docker restart " + container)
+	d.restart()
+	return nil
+}
+
+func (d docker) Remove(container string) error {
+	d.t.Errorf("removed %s", container)
+	return nil
+}
+
+func (d docker) ListProject(project string) ([]string, error) {
+	d.t.Errorf("listed %s", project)
+	return nil, nil
+}
+
+type systemd struct{ *cluster }
+
+func (s systemd) change(call string) error {
+	s.called("systemctl " + call)
+	return nil
+}
+
+func (s systemd) Start(unit string) error               { return s.change("start " + unit) }
+func (s systemd) StartWithoutWaiting(unit string) error { return s.change("start --no-block " + unit) }
+func (s systemd) Stop(units ...string) error {
+	return s.change("stop " + strings.Join(units, " "))
+}
+func (s systemd) DisableNow(unit string) error {
+	if s.disableFails {
+		return errors.New("access denied")
+	}
+	return s.change("disable --now " + unit)
+}
+func (s systemd) IsActive(string) bool { return false }
+func (s systemd) IsEnabled(unit string) bool {
+	return !s.timersOff && unit != "filone-seal-token-renew.timer"
 }
 
 // restart is what OpenBao does with peers.json at its start: it takes the
@@ -224,103 +296,118 @@ func (c *cluster) configuration() string {
 	return string(content)
 }
 
-func (c *cluster) bao(args string, env []string) node.Result {
-	// The calls that need no token come without one.
-	switch args {
-	case "status":
-		if c.sealed {
-			return fails(2, "")
+// refuse answers a request with a status and an error, such as "403 denied".
+func refuse(w http.ResponseWriter, refusal string) {
+	code, message, _ := strings.Cut(refusal, " ")
+	status, _ := strconv.Atoi(code)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string][]string{"errors": {message}})
+}
+
+const hostToken = "host-token"
+
+// bao is this machine's OpenBao API.
+func (c *cluster) bao(w http.ResponseWriter, r *http.Request) {
+	call, token := r.Method+" "+r.URL.Path, r.Header.Get("X-Vault-Token")
+	switch call {
+	case "GET /v1/sys/seal-status":
+		fmt.Fprintf(w, `{"sealed":%t}`, c.sealed)
+		return
+	case "GET /v1/sys/leader":
+		address := c.follows
+		if host, _, found := strings.Cut(c.address[c.leader], ":"); found && address == "" {
+			address = "https://" + host + ":8210"
 		}
-		return ok("")
-	case "read -field=is_self sys/leader":
-		return ok(fmt.Sprintln(c.running && c.leader == c.own))
-	case "read -field=leader_address sys/leader":
-		if c.follows != "" {
-			return ok(c.follows)
-		}
-		if address, _, found := strings.Cut(c.address[c.leader], ":"); found && c.running {
-			return ok("https://" + address + ":8210")
-		}
-		return ok("")
+		fmt.Fprintf(w, `{"is_self":%t,"leader_address":%q}`, c.leader == c.own, address)
+		return
 	}
 	want := c.token
 	if want == "" {
-		want = "host-token"
+		want = hostToken
 	}
-	if !slices.Contains(env, "BAO_TOKEN="+want) {
-		return fails(2, "Code: 403. Errors: * permission denied")
+	if token != want {
+		refuse(w, "403 permission denied")
+		return
 	}
-	verb, id, _ := strings.Cut(strings.TrimPrefix(args, "operator raft "), " ")
-	letter := strings.TrimPrefix(id, "filone-staging-test-")
-	switch {
-	case args == "read -format=json sys/storage/raft/configuration":
-		return ok(c.configuration())
-	case args == "read -format=json sys/storage/raft/autopilot/state":
-		return ok(fmt.Sprintf(`{"data":{"servers":{%q:{"healthy":%t}}}}`, c.id("b"), !c.unhealthy))
-	case args == "token renew":
-		c.called("renew " + strings.Join(env[1:len(env)-1], " "))
-		if c.writesFindLeader {
-			return ok("")
+	var body struct {
+		ServerID string `json:"server_id"`
+	}
+	if r.Method == http.MethodPut {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	letter := strings.TrimPrefix(body.ServerID, "filone-staging-test-")
+	switch call {
+	case "GET /v1/sys/storage/raft/configuration":
+		fmt.Fprint(w, c.configuration())
+	case "GET /v1/sys/storage/raft/autopilot/state":
+		fmt.Fprintf(w, `{"data":{"servers":{%q:{"healthy":%t}}}}`, c.id("b"), !c.unhealthy)
+	case "PUT /v1/auth/token/renew-self":
+		c.called(renew)
+		switch {
+		case c.writesHang:
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+				c.t.Error("the write waited for a leader past its limit")
+			}
+		case c.writesFindLeader:
+			fmt.Fprint(w, `{"auth":{}}`)
+		default:
+			refuse(w, "500 local node not active but active cluster node not found")
 		}
-		return fails(2, "local node not active")
-	case verb == "promote":
+	case "PUT /v1/sys/storage/raft/promote":
 		c.called("promote " + letter)
 		if !c.stuck {
 			c.votes[letter] = true
 		}
 		if c.promoteFails != "" {
-			return fails(2, c.promoteFails)
+			refuse(w, c.promoteFails)
 		}
-		return ok("")
-	case verb == "demote":
+	case "PUT /v1/sys/storage/raft/demote":
 		c.called("demote " + letter)
 		if !c.votes[letter] {
-			return fails(2, "Code: 500. Errors: * server is already a non-voter")
+			refuse(w, "500 server is already a non-voter")
+			return
 		}
 		if !c.stuckDemote {
 			c.votes[letter] = false
 		}
-		return ok("")
-	case args == "operator step-down":
+	case "PUT /v1/sys/step-down":
 		c.called("step down")
 		next := "b"
 		if len(c.stepDowns) > 0 {
 			next, c.stepDowns = c.stepDowns[0], c.stepDowns[1:]
 		}
 		if next == "refused" {
-			return fails(2, "Code: 500. Errors: * step-down failed")
+			refuse(w, "500 step-down failed")
+			return
 		}
 		c.leader = next
-		return ok("")
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		c.t.Errorf("unexpected request: %s", call)
+		refuse(w, "404 no handler")
 	}
-	c.t.Errorf("unexpected bao %s", args)
-	return fails(1, "")
 }
 
-// askPeer answers as the other machine's API, to a call that trusts only the
-// certificate that machine committed.
-func (c *cluster) askPeer(line string, command node.Command) node.Result {
+// peerBao is the other machine's OpenBao API.
+func (c *cluster) peerBao(w http.ResponseWriter, r *http.Request) {
 	peer := map[string]string{"a": "b", "b": "a"}[c.own]
-	address, _, _ := strings.Cut(c.address[peer], ":")
-	if !strings.Contains(line, "--cacert "+c.path(c.machineFile(peer, "openbao.crt"))+" ") ||
-		!strings.Contains(line, "https://"+address+":8210/v1/") {
-		c.t.Errorf("asked without the peer's pin or address: %s", line)
+	token := r.Header.Get("X-Vault-Token")
+	switch r.Method + " " + r.URL.Path {
+	case "GET /v1/sys/leader":
+		if token != "" {
+			c.t.Error("sent a token with a question that needs none")
+		}
+		fmt.Fprintf(w, `{"is_self":%t}`, c.leader == peer)
+	case "GET /v1/sys/storage/raft/configuration":
+		if token != hostToken {
+			c.t.Error("asked for the configuration without the host token")
+		}
+		fmt.Fprint(w, c.configuration())
+	default:
+		c.t.Errorf("unexpected request to the peer: %s %s", r.Method, r.URL.Path)
 	}
-	if strings.Contains(line, "host-token") {
-		c.t.Errorf("the host token is on a command line: %s", line)
-	}
-	switch {
-	case c.peerDown:
-		return fails(28, "curl: (28) Connection timed out")
-	case strings.HasSuffix(line, "/sys/leader"):
-		return ok(fmt.Sprintf(`{"is_self":%t}`, c.leader == peer))
-	}
-	header := new(bytes.Buffer)
-	header.ReadFrom(command.Stdin)
-	if header.String() != "X-Vault-Token: host-token\n" {
-		c.t.Errorf("asked for the configuration with the header %q", header)
-	}
-	return ok(c.configuration())
 }
 
 func (c *cluster) run(command func(*node.Host) error) error {
@@ -357,6 +444,8 @@ func (c *cluster) succeeds(err error, message string, calls ...string) {
 
 func (c *cluster) made(calls ...string) {
 	c.t.Helper()
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
 	if !slices.Equal(c.calls, calls) {
 		c.t.Errorf("made the calls\n  %s\nnot\n  %s", strings.Join(c.calls, "\n  "), strings.Join(calls, "\n  "))
 	}
@@ -372,7 +461,7 @@ func (c *cluster) hasFile(path string, want bool) {
 // --- promote -----------------------------------------------------------------
 
 const (
-	renew      = "renew BAO_CLIENT_TIMEOUT=40s BAO_MAX_RETRIES=0"
+	renew      = "renew"
 	restart    = "docker restart filone-openbao"
 	takesPeers = `take [{"id":"filone-staging-test-b","address":"192.0.2.20:8201","non_voter":false}]`
 )
@@ -402,7 +491,7 @@ func TestPromoteRefuses(t *testing.T) {
 			"does not lead as the only voter", []string{renew, restart, takesPeers}},
 		"an OpenBao that leads with another voter listed": {func(c *cluster) { c.keepsConfig = true },
 			"does not lead as the only voter", []string{renew, restart, takesPeers}},
-		"a host policy that predates promotions": {func(c *cluster) { c.promoteFails = "Code: 403. Errors: * permission denied" },
+		"a host policy that predates promotions": {func(c *cluster) { c.promoteFails = "403 permission denied" },
 			"provision-host-token.sh", []string{renew, restart, takesPeers, "promote b"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -425,7 +514,7 @@ func TestPromote(t *testing.T) {
 		"a voter left part-way through a switchover":      {func(c *cluster) { c.voters(true, true) }, leads, all},
 		"the only voter, which does not lead":             {func(c *cluster) { c.voters(false, true) }, leads, all},
 		"a machine that leads already skips to autopilot": {func(c *cluster) { c.voters(false, true); c.leader = "b" }, "[2/5] to [4/5] Skipped", []string{"promote b"}},
-		"a voter in autopilot's record already": {func(c *cluster) { c.promoteFails = "Code: 500. Errors: * server is not a non-voter" },
+		"a voter in autopilot's record already": {func(c *cluster) { c.promoteFails = "500 server is not a non-voter" },
 			"it is one already", all},
 		"a promotion a reboot cut short": {func(c *cluster) { c.roleEnforced, c.running, c.peerDown = true, false, true },
 			"starting it", append([]string{"start openbao"}, all...)},
@@ -444,16 +533,33 @@ func TestPromoteIgnoresAnotherTokenInTheEnvironment(t *testing.T) {
 	c.succeeds(c.run(Promote), "machine b leads", renew, restart, takesPeers, "promote b")
 }
 
+func TestPromoteGivesUpOnALeaderThatHoldsTheWrite(t *testing.T) {
+	limit := leaderProbeTimeout
+	leaderProbeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { leaderProbeTimeout = limit })
+	if limit != 40*time.Second {
+		t.Errorf("the limit is %s", limit)
+	}
+	c := newCluster(t, "b")
+	c.writesHang = true
+	c.succeeds(c.run(Promote), "none within 50ms", renew, restart, takesPeers, "promote b")
+}
+
+// checkedRestart looks at the machine just before a container restarts.
+type checkedRestart struct {
+	node.Docker
+	look func()
+}
+
+func (d checkedRestart) Restart(container string) error {
+	d.look()
+	return d.Docker.Restart(container)
+}
+
 func TestPromoteTakesThePermitAwayBeforeTheRestart(t *testing.T) {
 	c := newCluster(t, "b")
 	c.write("control/openbao-non-voter", "")
-	run := c.host.Run
-	c.host.Run = func(command node.Command) node.Result {
-		if command.Args[0] == "restart" {
-			c.hasFile(c.permit(), false)
-		}
-		return run(command)
-	}
+	c.host.Docker = checkedRestart{c.host.Docker, func() { c.hasFile(c.permit(), false) }}
 	c.succeeds(c.run(Promote), "may no longer start without the active role", renew, restart, takesPeers, "promote b")
 	c.hasFile(c.permit(), false)
 }
@@ -549,7 +655,7 @@ func TestSwitchover(t *testing.T) {
 		calls  []string
 	}{
 		"a switchover": {func(*cluster) {}, []string{"promote b", "step down", "demote a"}},
-		"a promote refused as done already": {func(c *cluster) { c.promoteFails = "Code: 500. Errors: * server is not a non-voter" },
+		"a promote refused as done already": {func(c *cluster) { c.promoteFails = "500 server is not a non-voter" },
 			[]string{"promote b", "step down", "demote a"}},
 		"machine b a voter already":     {func(c *cluster) { c.voters(true, true) }, []string{"step down", "demote a"}},
 		"machine b active already":      {func(c *cluster) { c.voters(true, true); c.leader = "b" }, []string{"demote a"}},
@@ -654,6 +760,13 @@ func TestRejoinKeepsAStoreItCannotCopy(t *testing.T) {
 	c.refuses(c.rejoin("b"), "no space left", append(slices.Clone(emptied), "copy store")...)
 	c.hasFile(c.path("control/openbao/raft/raft.db"), true)
 	c.hasFile(c.path("control/"+aside), false)
+}
+
+func TestRejoinStopsAtATimerItCannotDisableAndSaysWhy(t *testing.T) {
+	c := newRejoin(t)
+	c.disableFails = true
+	c.refuses(c.rejoin("b"), "could not disable filone-reconcile.timer: access denied")
+	c.hasFile(c.path("control/openbao/raft/raft.db"), true)
 }
 
 func TestRejoinOnAnEmptyStoreMovesNothing(t *testing.T) {

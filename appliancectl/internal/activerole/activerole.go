@@ -145,9 +145,9 @@ func Claim(h *node.Host) error {
 		return err
 	}
 	h.Printf("opened the apps gate; reconcile starts the apps")
-	// --no-block: reconcile asks whether this machine is active, which is true
+	// Without waiting: reconcile asks whether this machine is active, which is true
 	// only once this unit has finished starting.
-	return h.Systemctl("start", "--no-block", "filone-reconcile.service")
+	return h.Systemd.StartWithoutWaiting("filone-reconcile.service")
 }
 
 // startGatedOpenBao leaves a running OpenBao alone, unless its container has no
@@ -242,7 +242,7 @@ func Resume(h *node.Host) error {
 	if err := requireClaimable(h); err != nil {
 		return err
 	}
-	if err := h.Systemctl("start", node.ActiveTarget); err != nil {
+	if err := h.Systemd.Start(node.ActiveTarget); err != nil {
 		return err
 	}
 	h.Printf("this machine holds the active role")
@@ -261,7 +261,7 @@ func StandDown(h *node.Host) error {
 	}
 	// The claim is named too: stopping the target alone returns while the claim's
 	// release is still stopping the apps and OpenBao.
-	if err := h.Systemctl("stop", node.ActiveTarget, "filone-claim.service"); err != nil {
+	if err := h.Systemd.Stop(node.ActiveTarget, "filone-claim.service"); err != nil {
 		return err
 	}
 	h.Printf("this machine stood down; 'appliancectl active-role resume' takes the role again")
@@ -296,7 +296,7 @@ func Reclaim(h *node.Host) error {
 		return nil
 	}
 	h.Printf("  no other machine leads, so this machine takes the active role back")
-	if h.Systemctl("start", node.ActiveTarget) != nil {
+	if h.Systemd.Start(node.ActiveTarget) != nil {
 		return errors.New("could not take the active role back; 'journalctl -u filone-claim.service' says why")
 	}
 	return nil

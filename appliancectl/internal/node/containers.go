@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -51,13 +50,13 @@ func (h *Host) TakeDeployLock() error {
 }
 
 func (h *Host) ContainerRunning(name string) bool {
-	r := h.exec("docker", "inspect", "-f", "{{.State.Running}}", name)
-	return r.OK() && strings.TrimSpace(r.Stdout) == "true"
+	running, err := h.Docker.IsRunning(name)
+	return err == nil && running
 }
 
 func (h *Host) StopContainer(name string) error {
-	if r := h.exec("docker", "stop", name); !r.OK() {
-		return fmt.Errorf("could not stop %s%s", name, detail(r))
+	if err := h.Docker.Stop(name); err != nil {
+		return fmt.Errorf("could not stop %s: %w", name, err)
 	}
 	return nil
 }
@@ -91,11 +90,11 @@ func IsOpen(gate string) bool { return exists(gate) }
 // BindsGate reports whether a container bind-mounts a gate file. One that does
 // not was created before the switch was set, and Docker starts it regardless.
 func (h *Host) BindsGate(container, gate string) (bool, error) {
-	r := h.exec("docker", "inspect", "-f", "{{range .Mounts}}{{println .Source}}{{end}}", container)
-	if !r.OK() {
-		return false, fmt.Errorf("could not inspect %s%s", container, detail(r))
+	sources, err := h.Docker.MountSources(container)
+	if err != nil {
+		return false, fmt.Errorf("could not inspect %s: %w", container, err)
 	}
-	return slices.Contains(strings.Split(r.Stdout, "\n"), gate), nil
+	return slices.Contains(sources, gate), nil
 }
 
 // ReleaseApps closes the apps gate, then stops every app, Ingot first, since it
@@ -106,12 +105,10 @@ func (h *Host) ReleaseApps() error {
 	if err := CloseGate(h.AppsGate()); err != nil {
 		return err
 	}
-	r := h.exec("docker", "ps", "-a", "--filter", "label=com.docker.compose.project=filone-apps",
-		"--format", "{{.Names}}")
-	if !r.OK() {
-		return fmt.Errorf("could not list the filone-apps containers%s", detail(r))
+	containers, err := h.Docker.ListProject("filone-apps")
+	if err != nil {
+		return fmt.Errorf("could not list the filone-apps containers: %w", err)
 	}
-	containers := strings.Fields(r.Stdout)
 	slices.SortStableFunc(containers, func(a, b string) int {
 		rank := func(name string) int {
 			if name == "filone-ingot" {
@@ -122,11 +119,11 @@ func (h *Host) ReleaseApps() error {
 		return rank(a) - rank(b)
 	})
 	for _, container := range containers {
-		running := h.exec("docker", "inspect", "-f", "{{.State.Running}}", container)
-		if !running.OK() {
-			return fmt.Errorf("could not inspect %s%s", container, detail(running))
+		running, err := h.Docker.IsRunning(container)
+		if err != nil {
+			return fmt.Errorf("could not inspect %s: %w", container, err)
 		}
-		if strings.TrimSpace(running.Stdout) == "true" {
+		if running {
 			h.Printf("  stopping %s", container)
 			if err := h.StopContainer(container); err != nil {
 				return err
@@ -138,8 +135,8 @@ func (h *Host) ReleaseApps() error {
 		}
 		if !gated {
 			h.Printf("  removing %s, which has no apps gate", container)
-			if r := h.exec("docker", "rm", container); !r.OK() {
-				return fmt.Errorf("could not remove %s%s", container, detail(r))
+			if err := h.Docker.Remove(container); err != nil {
+				return fmt.Errorf("could not remove %s: %w", container, err)
 			}
 		}
 	}

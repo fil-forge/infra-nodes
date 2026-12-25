@@ -24,6 +24,30 @@ the checkout. The rules it shares with the bash scripts, such as what the OpenBa
 gates are, are in
 `appliancectl/internal/node` and in `scripts/host/lib.sh` and `lib/openbao.sh`.
 
+## How the commands reach OpenBao, Docker and systemd
+
+The commands use Go clients, so they need no `docker`, `bao`, `curl` or `systemctl` program for the
+calls below:
+
+| What | How |
+| --- | --- |
+| This machine's OpenBao | its API on the unix socket `/run/fil-one/bao/api.sock`, which only root and OpenBao's own user can open |
+| A peer's OpenBao | its API over HTTPS on port 8210. The client trusts the certificate in that machine's `openbao.crt` and nothing else, not the system's certificate authorities either |
+| Docker | the engine's API on its socket, or at `DOCKER_HOST` when that is set. The client negotiates the API version and needs 1.40 or later |
+| systemd | D-Bus on systemd's own socket, `/run/systemd/private`, or on the system bus when that socket refuses |
+
+A token travels only in a request header. `BAO_TOKEN` in the environment replaces the host token,
+except for `promote` and for the calls to a peer, which always use the host token. A call to this
+machine's OpenBao under a token waits up to 90 seconds, or for as long as `BAO_CLIENT_TIMEOUT` says.
+Nothing changes the other limits: 40 seconds for the write with which `promote` looks for a leader,
+60 seconds for a call without a token, 5 seconds for each question that finds out whether a peer was
+promoted, and 10 seconds for `rejoin` to ask whether the peer leads. The clients read no other `BAO_` setting, and use
+no proxy.
+
+These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
+`node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, and the `cp -a` that copies
+a store with its owners.
+
 ## How it reaches a machine
 
 There are no releases and no version pins. A merge to `main` that changes `appliancectl/` deploys it
@@ -99,3 +123,19 @@ change in the same merge.
 `make check-appliancectl` runs them. `scripts/host/tests/active-role.test.sh` covers the script and
 the port: `appliancectl/main_test.go` runs it against the binary. On macOS it needs Homebrew's bash
 first on `PATH`.
+
+That test replaces the Go clients with ones that run the suite's stub `docker`, `systemctl` and
+`curl`, so the suite checks the port's calls as it checks the script's. The tests in
+`appliancectl/internal` cover the OpenBao and Docker clients themselves, against servers in the test.
+In `make check-appliancectl` the D-Bus calls run against a stand-in.
+
+`internal/node/systemd_live_test.go` runs them against a real systemd and compares each with
+`systemctl`. It is left out of the build unless asked for, because it needs root on a Linux machine
+with systemd, where it creates and removes units named `appliancectl-live-*`. A container that runs
+systemd will do. Build it, copy it there and run it:
+
+```bash
+cd appliancectl
+CGO_ENABLED=0 GOOS=linux go test -tags systemdlive -c -o node.test ./internal/node
+./node.test -test.run TestLive -test.v
+```

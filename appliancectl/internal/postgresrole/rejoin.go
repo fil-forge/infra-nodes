@@ -1,6 +1,7 @@
 package postgresrole
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -261,13 +262,18 @@ mv /cluster/postgresql.auto.conf.new /cluster/postgresql.auto.conf
 // replicationPassword reads the replication role's password from OpenBao, where
 // the active machine's platform deploy put it.
 func replicationPassword(h *node.Host) (string, error) {
-	r, err := h.Bao(nil, "kv", "get", "-mount=filone", "-field=replication_password", "postgres")
+	const missing = "OpenBao has no filone/postgres#replication_password"
+	client, err := h.Bao()
 	if err != nil {
 		return "", err
 	}
-	password := strings.TrimSpace(r.Stdout)
-	if !r.OK() || password == "" {
-		return "", errors.New("OpenBao has no filone/postgres#replication_password")
+	secret, err := client.KVv2("filone").Get(context.Background(), "postgres")
+	if err != nil {
+		return "", fmt.Errorf(missing+": %w", err)
+	}
+	password, _ := secret.Data["replication_password"].(string)
+	if password = strings.TrimSpace(password); password == "" {
+		return "", errors.New(missing)
 	}
 	return password, nil
 }

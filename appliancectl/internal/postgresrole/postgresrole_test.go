@@ -2,8 +2,12 @@ package postgresrole
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -53,6 +57,7 @@ type fakeHost struct {
 
 	holdsRole bool
 	baoLeads  bool
+	password  string // the replication role's, in OpenBao
 
 	fail map[string]bool // a call that fails: read, promote, reload, stop, start, seed
 
@@ -131,11 +136,6 @@ func (f *fakeHost) answer(c node.Command) node.Result {
 		last = c.Args[len(c.Args)-1]
 	}
 	switch {
-	case strings.HasPrefix(line, "systemctl is-active"):
-		if f.holdsRole {
-			return ok("")
-		}
-		return node.Result{Code: 3}
 	case strings.HasPrefix(line, "mv "):
 		f.call("mv %s", filepath.Base(c.Args[0]))
 		if err := os.Rename(c.Args[0], c.Args[1]); err != nil {
@@ -178,13 +178,6 @@ func (f *fakeHost) answer(c node.Command) node.Result {
 		}
 		f.running = true
 		return ok("")
-	case strings.HasPrefix(line, "docker exec ") && strings.Contains(line, " bao "):
-		if strings.Contains(line, "sys/leader") {
-			return ok(fmt.Sprintln(f.baoLeads))
-		}
-		if strings.Contains(line, "-field=replication_password postgres") {
-			return ok(anySecret + "\n")
-		}
 	case strings.HasPrefix(line, "docker run "):
 		switch {
 		case strings.Contains(line, "pg_controldata"):
@@ -240,6 +233,29 @@ func (f *fakeHost) answer(c node.Command) node.Result {
 	return node.Result{}
 }
 
+// bao is this machine's OpenBao API.
+func (f *fakeHost) bao(w http.ResponseWriter, r *http.Request) {
+	switch r.Method + " " + r.URL.Path {
+	case "GET /v1/sys/leader":
+		fmt.Fprintf(w, `{"is_self":%t}`, f.baoLeads)
+	case "GET /v1/filone/data/postgres":
+		if token := r.Header.Get("X-Vault-Token"); token != "host-token" {
+			f.t.Errorf("read the replication password under the token %q", token)
+		}
+		fmt.Fprintf(w, `{"data":{"data":{"replication_password":%q},"metadata":{"version":1}}}`, f.password)
+	default:
+		f.t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+	}
+}
+
+// systemd answers for the active target alone.
+type systemd struct {
+	node.Systemd
+	*fakeHost
+}
+
+func (s systemd) IsActive(unit string) bool { return unit == node.ActiveTarget && s.holdsRole }
+
 // aStandby is machine b under the runtime role: its Postgres is a standby that
 // has received and replayed up to 0/5000060 on timeline 3, its OpenBao leads the
 // node, and machine a's Postgres does not answer.
@@ -248,7 +264,7 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 	f := &fakeHost{
 		t: t, root: t.TempDir(), running: true, container: anyContainerID,
 		inRecovery: true, received: "0/5000060", replayed: "0/5000060", timeline: "3",
-		pastPosition: true, baoLeads: true, fail: map[string]bool{},
+		pastPosition: true, baoLeads: true, password: anySecret, fail: map[string]bool{},
 	}
 	f.conf(true)
 	f.write("etc/fil-one/bao-token", "host-token\n")
@@ -270,6 +286,15 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 			return 1, nil
 		}
 		return 2, nil
+	}
+	h.Systemd = systemd{fakeHost: f}
+	bao := httptest.NewServer(http.HandlerFunc(f.bao))
+	t.Cleanup(bao.Close)
+	h.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "unix" || address != f.path("run/fil-one/bao/api.sock") {
+			return nil, fmt.Errorf("%s %s does not answer", network, address)
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", bao.Listener.Addr().String())
 	}
 	h.Answers = func(string, string) bool { return f.peerAnswers }
 	h.Run = func(c node.Command) node.Result {
@@ -706,6 +731,7 @@ func TestRejoin(t *testing.T) {
 		change func(*fakeHost)
 		says   string
 	}{
+		{"an OpenBao without the replication password", func(f *fakeHost) { f.password = "" }, "OpenBao has no filone/postgres#replication_password"},
 		{"a new primary that does not say which cluster it is", func(f *fakeHost) { f.peerIdentity = "" }, "did not say which cluster"},
 		{"the other machine still on this cluster's timeline, so never promoted", func(f *fakeHost) { f.peerIdentity = anySystem + "|3|0/6000100|" }, "has not been promoted"},
 	} {

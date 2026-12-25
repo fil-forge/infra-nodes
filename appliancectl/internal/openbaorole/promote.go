@@ -4,21 +4,26 @@ package openbaorole
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/openbao/openbao/api/v2"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
 
-const (
-	// How long a write may wait for a leader before this machine counts as having
-	// none. A leader that is frozen with its connections open holds a forwarded
-	// write for 20 to 30 seconds.
-	leaderProbeTimeout = "40s"
+// How long a write may wait for a leader before this machine counts as having
+// none. A leader that is frozen with its connections open holds a forwarded
+// write for 20 to 30 seconds.
+var leaderProbeTimeout = 40 * time.Second
 
+const (
 	// Each wait below looks this many times, two seconds apart: for a restarted
 	// OpenBao to lead, for autopilot to change who votes, which it does within ten
 	// seconds, and for another machine to become active, which takes one or two.
@@ -126,11 +131,12 @@ func finishInterrupted(h *node.Host) error {
 // rewriteConfiguration is steps 2 to 4: OpenBao's peers.json recovery.
 func rewriteConfiguration(h *node.Host, id, address string) error {
 	h.Printf("[2/5] Checking that no leader answers a write")
-	renewed, err := h.Bao([]string{"BAO_CLIENT_TIMEOUT=" + leaderProbeTimeout, "BAO_MAX_RETRIES=0"}, "token", "renew")
+	client, err := h.Bao()
 	if err != nil {
 		return err
 	}
-	if renewed.OK() {
+	client.SetClientTimeout(leaderProbeTimeout)
+	if _, err := client.Auth().Token().RenewSelf(0); err == nil {
 		return fmt.Errorf(`OpenBao accepted a write, so a leader is working and there is nothing to promote.
        To move leadership away from a working leader, run 'appliancectl openbao switchover' there.`)
 	}
@@ -167,9 +173,9 @@ func rewriteConfiguration(h *node.Host, id, address string) error {
 	if err := node.WriteDurably(peersFile, string(content)+"\n", 0o600, own); err != nil {
 		return fmt.Errorf("could not write %s: %w", peersFile, err)
 	}
-	if r := h.RestartOpenBao(); !r.OK() {
-		return fmt.Errorf("could not restart %s; %s is in place for its next start: %s",
-			node.BaoContainer, peersFile, strings.TrimSpace(r.Stderr))
+	if err := h.RestartOpenBao(); err != nil {
+		return fmt.Errorf("could not restart %s; %s is in place for its next start: %w",
+			node.BaoContainer, peersFile, err)
 	}
 
 	h.Printf("[4/5] Waiting for this machine to lead as the only voter")
@@ -195,25 +201,37 @@ func rewriteConfiguration(h *node.Host, id, address string) error {
        means the file named another id than the one OpenBao runs under.`, peersFile, node.BaoContainer)
 }
 
+// requestVote asks autopilot to make a member a voter or a non-voter, as
+// `bao operator raft promote` and demote do.
+func requestVote(client *api.Client, id string, vote bool) error {
+	path := "sys/storage/raft/demote"
+	if vote {
+		path = "sys/storage/raft/promote"
+	}
+	_, err := client.Logical().Write(path, map[string]any{"server_id": id})
+	return err
+}
+
 // correctAutopilot makes this machine a voter in autopilot's record, which the
 // recovery leaves saying non-voter.
 func correctAutopilot(h *node.Host, id string) error {
-	r, err := h.Bao(nil, "operator", "raft", "promote", id)
+	client, err := h.Bao()
 	if err != nil {
 		return err
 	}
-	output := strings.TrimSpace(r.Stdout + r.Stderr)
+	err = requestVote(client, id, true)
+	var refused *api.ResponseError
 	switch {
-	case r.OK():
+	case err == nil:
 		h.Printf("  done")
-	case strings.Contains(output, "is not a non-voter"):
+	case strings.Contains(err.Error(), "is not a non-voter"):
 		h.Printf("  it is one already")
-	case strings.Contains(output, "Code: 403"):
+	case errors.As(err, &refused) && refused.StatusCode == http.StatusForbidden:
 		return fmt.Errorf(`this machine leads, and the host token may not correct autopilot's record: the
        filone-host policy in this store predates promotions. Run
        provision-host-token.sh, which writes the policy, and run this again.`)
 	default:
-		return fmt.Errorf("this machine leads, and autopilot's record could not be corrected: %s", output)
+		return fmt.Errorf("this machine leads, and autopilot's record could not be corrected: %w", err)
 	}
 	return nil
 }

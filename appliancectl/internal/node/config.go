@@ -258,7 +258,7 @@ func (h *Host) IsActive() (bool, error) {
 	if !enforced {
 		return h.RunsPostgres()
 	}
-	return h.exec("systemctl", "is-active", "--quiet", ActiveTarget).OK(), nil
+	return h.Systemd.IsActive(ActiveTarget), nil
 }
 
 func (h *Host) shipsTelemetry() (bool, error) {

@@ -1,7 +1,6 @@
 package openbaorole
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -117,13 +116,13 @@ func (s switchover) setVote(id string, vote bool) error {
 	if vote {
 		verb = "promote"
 	}
-	r, err := s.Bao(nil, "operator", "raft", verb, id)
+	client, err := s.Bao()
 	if err != nil {
 		return err
 	}
-	output := strings.TrimSpace(r.Stdout + r.Stderr)
-	if !r.OK() && !strings.Contains(output, "is not a non-voter") && !strings.Contains(output, "is already a non-voter") {
-		return fmt.Errorf("OpenBao refused to %s %s: %s", verb, id, output)
+	err = requestVote(client, id, vote)
+	if err != nil && !strings.Contains(err.Error(), "is not a non-voter") && !strings.Contains(err.Error(), "is already a non-voter") {
+		return fmt.Errorf("OpenBao refused to %s %s: %w", verb, id, err)
 	}
 	applied := waitFor(s.Host, func() bool {
 		votes, known := s.votes(id)
@@ -151,22 +150,18 @@ func (s switchover) makeTargetVote() error {
 		return nil
 	}
 	s.Printf("[2/4] Making machine %s a voter", s.target)
-	r, err := s.Bao(nil, "read", "-format=json", "sys/storage/raft/autopilot/state")
+	client, err := s.Bao()
 	if err != nil {
 		return err
 	}
-	var state struct {
-		Data struct {
-			Servers map[string]struct{ Healthy bool }
-		}
+	state, err := client.Sys().RaftAutopilotState()
+	if err == nil && state == nil {
+		err = errors.New("OpenBao has none")
 	}
-	if !r.OK() {
-		return fmt.Errorf("could not read autopilot's state: %s", strings.TrimSpace(r.Stderr))
-	}
-	if err := json.Unmarshal([]byte(r.Stdout), &state); err != nil {
+	if err != nil {
 		return fmt.Errorf("could not read autopilot's state: %w", err)
 	}
-	if !state.Data.Servers[s.targetID].Healthy {
+	if server := state.Servers[s.targetID]; server == nil || !server.Healthy {
 		return fmt.Errorf(`autopilot does not report %s as healthy, so machine %s may be behind
        or unreachable. 'bao operator raft autopilot state' on this machine says more.`, s.targetID, s.target)
 	}
@@ -179,13 +174,13 @@ func (s switchover) makeTargetVote() error {
 func (s switchover) stepDown() error {
 	s.Printf("[3/4] Stepping down")
 	for attempt := 1; ; attempt++ {
-		r, err := s.Bao(nil, "operator", "step-down")
+		client, err := s.Bao()
 		if err != nil {
 			return err
 		}
-		if !r.OK() {
+		if err := client.Sys().StepDown(); err != nil {
 			return fmt.Errorf(`OpenBao refused the step-down, and machine %s votes already:
-       the node has two voters. Run this again. (%s)`, s.target, strings.TrimSpace(r.Stderr))
+       the node has two voters. Run this again. (%w)`, s.target, err)
 		}
 		kept := false
 		for range tries {

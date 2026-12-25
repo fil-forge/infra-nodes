@@ -7,6 +7,7 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -38,7 +39,14 @@ type Host struct {
 	Out  io.Writer
 	Err  io.Writer
 
-	Run    func(Command) Result
+	// Run runs what has no Go client: docker compose, bash for the
+	// configuration, the host scripts and cp.
+	Run     func(Command) Result
+	Docker  Docker
+	Systemd Systemd
+	// Dial opens every connection to OpenBao: ("unix", <socket>) for this
+	// machine's, ("tcp", "<address>:8210") for a peer's.
+	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 	Euid   func() int
 	Device func(path string) (uint64, error)
 	Chown  func(path string, uid, gid int) error
@@ -59,15 +67,19 @@ type Host struct {
 	MachineDir string // empty on a node without machines/
 	ControlDir string
 
-	vars map[string]string
-	env  []string
-	lock *os.File
+	limits baoLimits
+	vars   map[string]string
+	env    []string
+	lock   *os.File
 }
 
 func New() *Host {
 	return &Host{
 		In: os.Stdin, Out: os.Stdout, Err: os.Stderr,
 		Run:      runCommand,
+		Docker:   newDocker(),
+		Systemd:  newSystemd(),
+		Dial:     (&net.Dialer{}).DialContext,
 		Euid:     os.Geteuid,
 		Device:   device,
 		Chown:    os.Chown,
@@ -76,6 +88,7 @@ func New() *Host {
 		Answers:  answers,
 		BaoToken: os.Getenv("BAO_TOKEN"),
 		env:      os.Environ(),
+		limits:   defaultBaoLimits,
 	}
 }
 
@@ -134,14 +147,6 @@ func (h *Host) Exec(c Command) Result { return h.run(c) }
 
 func (h *Host) exec(name string, args ...string) Result {
 	return h.run(Command{Name: name, Args: args})
-}
-
-// Systemctl runs systemctl and returns its error output as the error.
-func (h *Host) Systemctl(args ...string) error {
-	if r := h.exec("systemctl", args...); !r.OK() {
-		return fmt.Errorf("systemctl %s failed%s", strings.Join(args, " "), detail(r))
-	}
-	return nil
 }
 
 func (h *Host) Printf(format string, args ...any) { fmt.Fprintf(h.Out, format+"\n", args...) }
