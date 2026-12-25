@@ -973,6 +973,15 @@ func TestServeRefusesWhileThisMachineIsStillStoppingItsApps(t *testing.T) {
 	m.made()
 }
 
+func TestServeRefusesWhenSystemdDoesNotSayWhetherItsAppsAreStopping(t *testing.T) {
+	m := newMachine(t, "a")
+	m.original = pulls
+	m.at("active-role-claimed", 5)
+	m.claim = ""
+	m.refuses(m.run(Serve), "systemd does not say whether its apps have stopped")
+	m.made()
+}
+
 func TestServeTellsItsPeerWhatThisMachineIs(t *testing.T) {
 	for name, test := range map[string]struct {
 		change func(*machine)
