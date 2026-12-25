@@ -80,6 +80,9 @@ services:
       - archive_command=/usr/local/bin/filone-wal-push %p
       - -c
       - archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:?versions.env sets POSTGRES_ARCHIVE_TIMEOUT}
+      # Whoever connects to the unix socket is admin without a password.
+      - -c
+      - unix_socket_permissions=0700
     environment:
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
@@ -115,6 +118,13 @@ services:
         source: /run/fil-one/walg
         target: /etc/wal-g
         read_only: true
+      # The unix socket, for root on the host: appliancectl asks Postgres over
+      # it. No other service may bind it (scripts/ci/check-postgres-socket.sh).
+      # One Docker may create, for the same reason as above; the image hands
+      # it to its postgres user.
+      - type: bind
+        source: /run/fil-one/postgres
+        target: /var/run/postgresql
     healthcheck:
       # -h 127.0.0.1 forces a TCP check. On a fresh data directory the image
       # runs a temporary bootstrap server on the unix socket only while initdb

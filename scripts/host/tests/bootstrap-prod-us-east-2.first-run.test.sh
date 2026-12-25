@@ -54,6 +54,7 @@ check "leaves the running ARC alone" not_called '/sys/module/zfs'
 check "looks for the zfs module in the running kernel's initramfs" called '^lsinitramfs /boot/initrd\.img-7\.0\.0-1-generic$'
 check "leaves an initramfs without the zfs module alone" not_called '^update-initramfs'
 check "writes the tmpfiles.d entries" grep -qx 'd /run/fil-one/secrets 0700 root root -' "$ROOT/etc/tmpfiles.d/filone.conf"
+check "gives Postgres the directory of its socket" test -d "$ROOT/run/fil-one/postgres"
 check "creates the secrets tmpfs directory" test -d "$ROOT/run/fil-one/secrets"
 check "installs the systemd units" test -f "$ROOT/etc/systemd/system/filone-reconcile.timer"
 check "does not enable any unit" not_called '^systemctl enable'

@@ -40,18 +40,22 @@ type Host struct {
 	Err  io.Writer
 
 	// Run runs what has no Go client: docker compose, bash for the
-	// configuration, the host scripts and cp.
-	Run     func(Command) Result
-	Docker  Docker
-	Systemd Systemd
-	// Dial opens every connection to OpenBao: ("unix", <socket>) for this
-	// machine's, ("tcp", "<address>:8210") for a peer's.
+	// configuration, the host scripts, cp and mv.
+	Run      func(Command) Result
+	Docker   Docker
+	Systemd  Systemd
+	Postgres Postgres
+	// Dial opens every connection to OpenBao and Postgres: ("unix", <socket>)
+	// for this machine's, ("tcp", "<address>:<port>") for a peer's.
 	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 	Euid   func() int
 	Device func(path string) (uint64, error)
 	Chown  func(path string, uid, gid int) error
 	Sleep  func(time.Duration)
 	Now    func() time.Time
+	// Answers says whether something listens on an address and port. Refused
+	// and not answered within three seconds both count as no.
+	Answers func(address, port string) bool
 
 	// BaoToken is what calls to OpenBao run under. The host token when empty.
 	BaoToken string
@@ -71,7 +75,7 @@ type Host struct {
 }
 
 func New() *Host {
-	return &Host{
+	h := &Host{
 		In: os.Stdin, Out: os.Stdout, Err: os.Stderr,
 		Run:      runCommand,
 		Docker:   newDocker(),
@@ -82,10 +86,13 @@ func New() *Host {
 		Chown:    os.Chown,
 		Sleep:    time.Sleep,
 		Now:      time.Now,
+		Answers:  answers,
 		BaoToken: os.Getenv("BAO_TOKEN"),
 		env:      os.Environ(),
 		limits:   defaultBaoLimits,
 	}
+	h.Postgres = postgresServers{h}
+	return h
 }
 
 // Command is one call of another program. Its output is captured unless Stream
@@ -137,6 +144,10 @@ func (h *Host) run(c Command) Result {
 	return h.Run(c)
 }
 
+// Exec runs a command for a package outside this one, with this machine's
+// environment and, when it streams, this process's output.
+func (h *Host) Exec(c Command) Result { return h.run(c) }
+
 func (h *Host) exec(name string, args ...string) Result {
 	return h.run(Command{Name: name, Args: args})
 }
@@ -156,6 +167,15 @@ func detail(r Result) string {
 	return ""
 }
 
+func answers(address, port string) bool {
+	connection, err := net.DialTimeout("tcp", net.JoinHostPort(address, port), 3*time.Second)
+	if err != nil {
+		return false
+	}
+	connection.Close()
+	return true
+}
+
 func device(path string) (uint64, error) {
 	var stat syscall.Stat_t
 	if err := syscall.Stat(path, &stat); err != nil {
@@ -170,14 +190,17 @@ func exists(path string) bool {
 }
 
 // ensureRootDir makes a directory that only root can enter.
-func (h *Host) ensureRootDir(path string) error {
+func (h *Host) ensureRootDir(path string) error { return h.ensurePrivateDir(path, 0) }
+
+// ensurePrivateDir makes a directory that only root and its owner can enter.
+func (h *Host) ensurePrivateDir(path string, owner int) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
 	}
 	if err := os.Chmod(path, 0o700); err != nil {
 		return err
 	}
-	return h.Chown(path, 0, 0)
+	return h.Chown(path, owner, owner)
 }
 
 // syncPath flushes a file or a directory to disk.

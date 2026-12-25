@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -191,6 +192,22 @@ func (h *Host) platformProject() (args, profiles []string, err error) {
 		args = append(args, "--env-file", pins)
 	}
 	return args, profiles, nil
+}
+
+// platformCompose runs docker compose on the platform's project, with the
+// secrets writeOpenBaoEnv puts in place, on the terminal.
+func (h *Host) platformCompose(command ...string) error {
+	args, _, err := h.platformProject()
+	if err != nil {
+		return err
+	}
+	args = append(append([]string{"compose"}, args...),
+		"--env-file", filepath.Join(h.secretsDir(), "openbao.env"),
+		"--env-file", filepath.Join(h.secretsDir(), "platform.env"))
+	if r := h.run(Command{Name: "docker", Args: append(args, command...), Stream: true}); !r.OK() {
+		return errors.New("docker compose says why above")
+	}
+	return nil
 }
 
 // writeOpenBaoGateOverride writes the compose file that gives OpenBao its gate.

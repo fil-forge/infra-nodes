@@ -18,6 +18,7 @@ import (
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/activerole"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/openbaorole"
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/postgresrole"
 )
 
 // version is the commit a published build was made from.
@@ -30,6 +31,9 @@ const usage = `Usage:
   appliancectl openbao promote
   appliancectl openbao switchover <letter of the machine to hand over to>
   appliancectl openbao rejoin <letter of the machine to join>
+  appliancectl postgres promote [--after <position>]
+  appliancectl postgres step-down
+  appliancectl postgres rejoin <letter of the machine to follow>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
   appliancectl version
@@ -84,6 +88,17 @@ func parse(h *node.Host, args []string) func() error {
 			}
 		case "rejoin":
 			return func() error { return openbaorole.Rejoin(h, rest) }
+		}
+	case "postgres":
+		switch args[1] {
+		case "promote":
+			return func() error { return postgresrole.Promote(h, rest) }
+		case "step-down":
+			if len(rest) == 0 {
+				return func() error { return postgresrole.StepDown(h, rest) }
+			}
+		case "rejoin":
+			return func() error { return postgresrole.Rejoin(h, rest) }
 		}
 	}
 	return nil

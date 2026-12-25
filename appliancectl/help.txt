@@ -6,6 +6,9 @@ Usage:
   appliancectl openbao promote
   appliancectl openbao switchover <letter of the machine to hand over to>
   appliancectl openbao rejoin <letter of the machine to join>
+  appliancectl postgres promote [--after <position>]
+  appliancectl postgres step-down
+  appliancectl postgres rejoin <letter of the machine to follow>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
   appliancectl version
@@ -116,6 +119,87 @@ leader follows that leader already, since the old store lists no other
 machine to follow: the command then skips to step 3, whose membership check
 runs again. Any other state goes through every step, and moves the store
 aside again; a store that has joined and does not answer is not one to keep.
+
+=== postgres ===
+
+Moves the Postgres primary between a node's two machines. One machine's
+Postgres is the primary and takes the writes; the other's is a standby that
+streams from it. It touches Postgres alone: OpenBao moves first, with the
+commands above, and the apps follow with the active role.
+
+A planned move from machine a to machine b, after OpenBao's switchover:
+  a: appliancectl active-role stand-down
+  a: appliancectl postgres step-down
+  b: appliancectl postgres promote --after <the position a printed>
+  b: appliancectl active-role resume
+  a: appliancectl postgres rejoin b
+
+--- promote -------------------------------------------------------------------
+
+Makes this machine's Postgres the primary. Run it on the standby, after the
+primary is lost.
+
+It refuses unless this machine is under the runtime role, its Postgres is a
+running standby, its OpenBao already leads the node, and the other machine's
+Postgres does not answer. A machine that comes back asks the leading OpenBao
+whether it was replaced, so OpenBao is promoted first. The probe cannot tell
+a machine that is powered off from one that is cut off and still running:
+make sure the old primary is off, or its Postgres stopped.
+
+What it does, in order:
+  1. Records the positions the standby had received and replayed, in
+     postgres-promotions.log on the control volume. They say what a primary
+     that had fallen back to asynchronous replication may have committed
+     alone.
+  2. Promotes, and waits for Postgres to finish.
+  3. Clears synchronous_standby_names. The cluster is a copy of the old
+     primary's and inherits its setting, which names this machine, so commits
+     would wait for a standby that no machine is.
+
+A second run on a machine that is the primary already does step 3 alone.
+
+With --after <position>, in a planned move, it first refuses until the
+standby has received the WAL past that position: the shutdown checkpoint that
+step-down printed on the old primary.
+
+--- step-down -----------------------------------------------------------------
+
+Stops this machine's Postgres cleanly. Run it on the primary, to move the
+primary on purpose while both machines are up.
+
+It refuses unless this machine has given up the active role, so that no app
+writes any more, its Postgres is the primary, and a standby streams from it.
+
+What it does, in order:
+  1. Stops Postgres. A clean stop waits until the standby has received
+     everything, the shutdown checkpoint included.
+  2. Reads that checkpoint's position from the stopped cluster and prints the
+     promote command for the other machine. A cluster that did not shut down
+     cleanly is refused: the standby may then lack writes.
+
+A second run reads the position again and stops nothing.
+
+--- rejoin --------------------------------------------------------------------
+
+Makes this machine's Postgres the standby of the machine named. Run it on the
+machine that was the primary, once the other one has been promoted.
+
+It refuses unless this machine is without the active role, its OpenBao has
+been rejoined as a non-voter, and the other machine's Postgres answers on a
+later timeline than this cluster's. A Postgres that still runs here as a
+primary is stopped first, unless a standby streams from it.
+
+What it does:
+  1. A cluster that stopped cleanly follows in place: it gets a slot on the
+     new primary, standby.signal and the connection to it, and is started.
+     Postgres itself decides whether it can follow: a cluster that holds
+     writes the new primary never received does not start streaming.
+  2. A cluster that crashed, or one that does not stream within a minute, is
+     moved aside, beside the directory it was in, and
+     scripts/host/seed-postgres-standby.sh copies the new primary's. Nothing
+     is deleted.
+  3. The slot left from when this machine was the primary is dropped, so that
+     it holds no WAL back here.
 
 === active-role ===
 

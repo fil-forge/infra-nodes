@@ -12,8 +12,8 @@
 SHELL := /bin/bash
 
 .PHONY: check
-check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-import-replicas \
-  check-import-ca check-appliancectl
+check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-postgres-socket \
+  check-import-replicas check-import-ca check-appliancectl
 
 # -backend=false because validating a root does not need its state, and reaching
 # the state bucket would need credentials the CI job does not have.
@@ -129,6 +129,12 @@ check-compose:
 .PHONY: check-bind-mounts
 check-bind-mounts:
 	scripts/ci/render-compose.sh scripts/ci/check-bind-mounts.sh
+
+# Only Postgres's own service may bind its unix socket, which it has to create
+# for its own user alone; scripts/ci/check-postgres-socket.sh says why.
+.PHONY: check-postgres-socket
+check-postgres-socket:
+	scripts/ci/render-compose.sh scripts/ci/check-postgres-socket.sh
 
 # The import service's load balancer and PgBouncer configs, which
 # check-compose validates neither of: the pinned HAProxy checks its config,
