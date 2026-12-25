@@ -211,7 +211,8 @@ whether:
                        ZFS pool, if it is on one, is ONLINE
   blob_copy            the copy of the Piri blobs is complete up to less than
                        15 minutes ago, or this machine ran the apps since it
-                       last pulled; left out where blobs are in object storage
+                       last pulled and the other was not promoted; left out
+                       where blobs are in object storage
   postgres_synchronous the other machine's Postgres names this one its
                        synchronous standby
   commit               both machines have reconciled to the same commit

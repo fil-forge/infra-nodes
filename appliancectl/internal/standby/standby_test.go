@@ -61,7 +61,9 @@ type machine struct {
 	document    string // in place of the status document, when set
 	peerCommit  string
 	chainStatus int
-	unreachable string // an address nothing answers at
+	unreachable []string // addresses nothing answers at
+	peerLeads   string   // what machine a's OpenBao says to whether it leads
+	peerVotes   bool
 
 	hangs   string // which question never gets an answer
 	release chan struct{}
@@ -101,7 +103,7 @@ func newMachine(t *testing.T) *machine {
 		row: []string{"t", "streaming"}, lookup: `{"data":{"ttl":259200}}`, free: 100,
 		images: map[string]bool{"any/piri:main@sha256:1": true, "any/ingot:main@sha256:1": true},
 		pool:   node.Result{Stdout: "ONLINE\n"},
-		names:  "machine_b", documentBy: "a", peerCommit: commit, chainStatus: http.StatusSwitchingProtocols,
+		names:  "machine_b", documentBy: "a", peerLeads: `{"is_self":true}`, peerCommit: commit, chainStatus: http.StatusSwitchingProtocols,
 		release: make(chan struct{}),
 	}
 	m.write("checkout/nodes/staging/test/node.env", nodeEnv)
@@ -124,19 +126,26 @@ func newMachine(t *testing.T) *machine {
 
 	api := httptest.NewServer(http.HandlerFunc(m.bao))
 	t.Cleanup(api.Close) // waits for the calls that hang
-	public, roots := httptest.NewUnstartedServer(http.HandlerFunc(m.public)), x509.NewCertPool()
-	public.TLS = &tls.Config{}
-	public.Config.ErrorLog = log.New(io.Discard, "", 0) // one case refuses its certificate
-	for _, name := range []string{piriHost, chainHost, registrarHost} {
-		certificate, pem, err := testcert.New(name)
-		if err != nil {
-			t.Fatal(err)
+	roots := x509.NewCertPool()
+	serve := func(handler http.HandlerFunc, trust func(pem string), names ...string) *httptest.Server {
+		server := httptest.NewUnstartedServer(handler)
+		server.TLS = &tls.Config{}
+		server.Config.ErrorLog = log.New(io.Discard, "", 0) // one case refuses its certificate
+		for _, name := range names {
+			certificate, pem, err := testcert.New(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server.TLS.Certificates = append(server.TLS.Certificates, certificate)
+			trust(pem)
 		}
-		public.TLS.Certificates = append(public.TLS.Certificates, certificate)
-		roots.AppendCertsFromPEM([]byte(pem))
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		return server
 	}
-	public.StartTLS()
-	t.Cleanup(public.Close)
+	addRoot := func(pem string) { roots.AppendCertsFromPEM([]byte(pem)) }
+	public := serve(m.public, addRoot, piriHost, chainHost, registrarHost)
+	peerBao := serve(m.peerBao, func(pem string) { m.write("checkout/nodes/staging/test/machines/a/openbao.crt", pem) }, "192.0.2.10")
 	t.Cleanup(func() { close(m.release) })
 	h := node.New()
 	run := h.Run
@@ -162,11 +171,13 @@ func newMachine(t *testing.T) *machine {
 	h.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		server := api
 		switch {
-		case address == m.unreachable:
+		case slices.Contains(m.unreachable, address):
 			return nil, errors.New("connection refused")
 		case network == "unix" && address == m.path("run/fil-one/bao/api.sock") && !m.baoDown:
 		case network == "tcp" && (address == peerAddress || address == chainHost+":443" || address == registrarHost+":443"):
 			server = public
+		case network == "tcp" && address == "192.0.2.10:8210":
+			server = peerBao
 		default:
 			return nil, fmt.Errorf("%s %s does not answer", network, address)
 		}
@@ -212,7 +223,8 @@ func (m *machine) remove(name string) {
 
 func (m *machine) addMachine(letter, address string) {
 	m.write("checkout/nodes/staging/test/machines/"+letter+"/machine.env", fmt.Sprintf(
-		"FILONE_CONTROL_DIR=%s\nFILONE_DATA_DIR=%s\nOPENBAO_ADDRESS=%[3]s\nPOSTGRES_ADDRESS=%[3]s\n", m.path("control"), m.path("data"), address))
+		"FILONE_CONTROL_DIR=%s\nFILONE_DATA_DIR=%s\nOPENBAO_ADDRESS=%[3]s\nPOSTGRES_ADDRESS=%[3]s\nOPENBAO_NODE_ID=any-%[4]s\n",
+		m.path("control"), m.path("data"), address, letter))
 }
 
 // mount puts the data directory on a filesystem, given as its type and source.
@@ -252,6 +264,14 @@ func (m *machine) recordCopy(ago time.Duration) {
 	m.write(pulled, m.now.Add(-ago).UTC().Format(time.RFC3339)+"\n")
 }
 
+// runAppsAfterPull records a claim of the role after the last pull.
+func (m *machine) runAppsAfterPull(pulledAgo time.Duration) {
+	m.t.Helper()
+	m.recordCopy(pulledAgo)
+	m.write("control/active-role-claimed", "")
+	m.age("control/active-role-claimed", -time.Hour)
+}
+
 func (m *machine) wait(who string) {
 	if m.hangs == who {
 		<-m.release
@@ -286,6 +306,17 @@ func (m *machine) dropPostgresAddress(letter string) {
 		m.t.Fatal(err)
 	}
 	m.write(name, strings.Replace(string(content), "POSTGRES_ADDRESS", "ANY", 1))
+}
+
+func (m *machine) peerBao(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/v1/sys/leader":
+		fmt.Fprint(w, m.peerLeads)
+	case "/v1/sys/storage/raft/configuration":
+		fmt.Fprintf(w, `{"data":{"config":{"servers":[{"node_id":"any-a","voter":%t}]}}}`, m.peerVotes)
+	default:
+		http.NotFound(w, r)
+	}
 }
 
 func (m *machine) secret(w http.ResponseWriter, r *http.Request, field, value string) {
@@ -510,15 +541,16 @@ func TestCheckPassesWith(t *testing.T) {
 			m.recordCopy(-30 * time.Second)
 		},
 		"a blob copy just under 15 minutes behind": func(m *machine) { m.recordCopy(14 * time.Minute) },
-		"blobs of its own, since it ran the apps after its last pull": func(m *machine) {
-			m.recordCopy(time.Hour)
-			m.write("control/active-role-claimed", "")
-			claimed := m.now.Add(time.Hour)
-			if err := os.Chtimes(m.path("control/active-role-claimed"), claimed, claimed); err != nil {
-				m.t.Fatal(err)
-			}
+		"blobs of its own, beside a peer that was not promoted": func(m *machine) {
+			m.runAppsAfterPull(time.Hour)
+			m.peerLeads = `{"is_self":false}`
 		},
-		"free space at the reserve of the blob sync": func(m *machine) { m.free = 50 },
+		"blobs of its own, beside a peer that gives no answer": func(m *machine) {
+			m.runAppsAfterPull(time.Hour)
+			m.unreachable = []string{"192.0.2.10:8210"}
+		},
+		"a fresh copy, though it ran the apps before the peer was promoted": func(m *machine) { m.runAppsAfterPull(14 * time.Minute) },
+		"free space at the reserve of the blob sync":                        func(m *machine) { m.free = 50 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMachine(t)
@@ -636,6 +668,21 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"no mount table":     {"storage", func(m *machine) { m.remove("proc") }, "mountinfo: no such file"},
 		"both disk and pool": {"storage", func(m *machine) { m.free, m.pool.Stdout = 1, "DEGRADED\n" }, "50 GiB; the ZFS pool tank is DEGRADED"},
 
+		"blobs of its own that a leading peer has replaced": {"blob_copy", func(m *machine) { m.runAppsAfterPull(time.Hour) },
+			"machine a holds the role, and this machine has not pulled from it since it last ran the apps"},
+		"blobs of its own that a voting peer has replaced": {"blob_copy", func(m *machine) {
+			m.runAppsAfterPull(time.Hour)
+			m.peerLeads, m.peerVotes = `{"is_self":false}`, true
+		}, "machine a holds the role, and this machine has not pulled from it since it last ran the apps"},
+		"blobs of its own that a peer has replaced, its copy being built again": {"blob_copy", func(m *machine) {
+			m.runAppsAfterPull(time.Minute)
+			m.write("control/blob-sync-seeding", "")
+		}, "machine a holds the role, and this machine has not pulled from it since it last ran the apps"},
+		"blobs of its own, never a copy, that a peer has replaced": {"blob_copy", func(m *machine) {
+			m.runAppsAfterPull(0)
+			m.remove(pulled)
+		}, "machine a holds the role, and this machine has not pulled from it since it last ran the apps"},
+
 		"no Postgres peer link": {"postgres_synchronous", func(m *machine) { m.dropPostgresAddress("b") },
 			"this machine's machine.env sets no POSTGRES_ADDRESS"},
 		"a peer off the Postgres link": {"postgres_synchronous", func(m *machine) { m.dropPostgresAddress("a") },
@@ -651,7 +698,7 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"no revision of its own": {"commit", func(m *machine) { m.remove(reconciled) }, "this machine has recorded no reconcile revision"},
 		"another commit": {"commit", func(m *machine) { m.peerCommit = anotherCommit },
 			"machine a is at commit 99999999 and this machine at 11111111"},
-		"a peer that never answered": {"commit", func(m *machine) { m.unreachable = peerAddress },
+		"a peer that never answered": {"commit", func(m *machine) { m.unreachable = []string{peerAddress} },
 			"machine a's commit has never been read: connection refused"},
 		"a peer whose certificate is not trusted": {"commit", func(m *machine) {
 			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "SUFFIX=node", "SUFFIX=another", 1))
@@ -669,14 +716,14 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 			chainHost + " answered with status 403, not 101"},
 		"a chain RPC that opens no WebSocket": {"chain_rpc", func(m *machine) { m.chainStatus = http.StatusOK },
 			chainHost + " answered with status 200, not 101"},
-		"an unreachable chain RPC": {"chain_rpc", func(m *machine) { m.unreachable = chainHost + ":443" }, chainHost + " does not answer: "},
+		"an unreachable chain RPC": {"chain_rpc", func(m *machine) { m.unreachable = []string{chainHost + ":443"} }, chainHost + " does not answer: "},
 		"no chain token":           {"chain_rpc", func(m *machine) { m.withoutSecret = "chain_rpc_token" }, "OpenBao has no filone/external#chain_rpc_token"},
 		"an empty chain token":     {"chain_rpc", func(m *machine) { m.emptySecret = true }, "OpenBao has no filone/external#chain_rpc_token"},
 		"no chain RPC URL": {"chain_rpc", func(m *machine) {
 			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "wss://", "https://", 1))
 		}, "LOTUS_RPC_URL in node.env is no wss:// URL"},
 
-		"an unreachable registrar": {"registrar", func(m *machine) { m.unreachable = registrarHost + ":443" }, registrarHost + " does not answer: "},
+		"an unreachable registrar": {"registrar", func(m *machine) { m.unreachable = []string{registrarHost + ":443"} }, registrarHost + " does not answer: "},
 		"no registrar": {"registrar", func(m *machine) {
 			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "REGISTRAR_URL", "ANY", 1))
 		}, "REGISTRAR_URL in node.env is no URL"},
