@@ -128,7 +128,7 @@ func (h *Host) Init() error {
 			return err
 		}
 	}
-	return nil
+	return h.ensurePrivateDir(h.PostgresSocketDir(), PostgresUID)
 }
 
 func (h *Host) secretsDir() string { return h.path("/run/fil-one/secrets") }
