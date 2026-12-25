@@ -344,10 +344,15 @@ func TestEachCheckSaysWhatItFound(t *testing.T) {
 
 func TestCheckPassesWith(t *testing.T) {
 	for name, change := range map[string]func(*machine){
-		"a host token that never expires":            func(m *machine) { m.lookup = `{"data":{"creation_ttl":0,"expire_time":null,"ttl":0}}` },
-		"a host token with just over a day left":     func(m *machine) { m.lookup = `{"data":{"ttl":86401}}` },
-		"a seal token renewed just under 48 h ago":   func(m *machine) { m.renewSealToken(48*time.Hour - time.Minute) },
-		"a Caddy report just under an hour old":      func(m *machine) { m.age(caddyReport, 59*time.Minute) },
+		"a host token that never expires":          func(m *machine) { m.lookup = `{"data":{"creation_ttl":0,"expire_time":null,"ttl":0}}` },
+		"a host token with just over a day left":   func(m *machine) { m.lookup = `{"data":{"ttl":86401}}` },
+		"a seal token renewed just under 48 h ago": func(m *machine) { m.renewSealToken(48*time.Hour - time.Minute) },
+		"a Caddy report just under an hour old":    func(m *machine) { m.age(caddyReport, 59*time.Minute) },
+		"times half a minute ahead of the clock": func(m *machine) {
+			m.renewSealToken(-30 * time.Second)
+			m.age(caddyReport, -30*time.Second)
+			m.recordCopy(-30 * time.Second)
+		},
 		"a blob copy just under 15 minutes behind":   func(m *machine) { m.recordCopy(14 * time.Minute) },
 		"free space at the reserve of the blob sync": func(m *machine) { m.free = 50 },
 	} {
@@ -416,6 +421,8 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 			"no readable report of the seal token's renewal; enable filone-seal-token-renew.timer"},
 		"a seal token never renewed": {"tokens", func(m *machine) { m.write(sealReport, "openbao_seal_token_renew_success 0\n") },
 			"no run has renewed the seal token; the journal of filone-seal-token-renew.service says why"},
+		"a seal token renewed in the future": {"tokens", func(m *machine) { m.renewSealToken(-2 * time.Minute) },
+			", which is in the future"},
 		"a seal token renewed 48 h ago": {"tokens", func(m *machine) { m.renewSealToken(2 * day) }, "the seal token was last renewed at "},
 		"both tokens": {"tokens", func(m *machine) { m.lookup = `{"data":{"ttl":60}}`; m.remove(sealReport) },
 			"the host token has 1m0s left; no readable report of the seal token's renewal"},
@@ -431,6 +438,8 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 			"no readable report of Caddy's certificates; enable filone-caddy-certs.timer"},
 		"an unreadable Caddy report": {"certificates", func(m *machine) { m.write(caddyReport, "caddy_site_tls_probe_success{host=\"any\"} yes\n") },
 			"no readable report of Caddy's certificates; enable filone-caddy-certs.timer"},
+		"a Caddy report from the future": {"certificates", func(m *machine) { m.age(caddyReport, -2*time.Minute) },
+			", which is in the future"},
 		"a Caddy report an hour old": {"certificates", func(m *machine) { m.age(caddyReport, time.Hour) },
 			"the report of Caddy's certificates is 1h0m0s old; check filone-caddy-certs.timer"},
 		"a Caddy report without a hostname": {"certificates", func(m *machine) { m.write(caddyReport, "") },
@@ -467,6 +476,8 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"a copy never complete":    {"blob_copy", func(m *machine) { m.remove(pulled) }, "the copy has never been complete"},
 		"a copy being built again": {"blob_copy", func(m *machine) { m.write("control/blob-sync-seeding", "") }, "the copy has never been complete, or is being built again"},
 		"an empty stamp":           {"blob_copy", func(m *machine) { m.write(pulled, "") }, "blob-sync-pulled does not say up to when the copy is complete"},
+		"a copy complete up to the future": {"blob_copy", func(m *machine) { m.recordCopy(-2 * time.Minute) },
+			", which is in the future"},
 		"a copy 15 minutes behind": {"blob_copy", func(m *machine) { m.recordCopy(15 * time.Minute) }, "the copy is complete only up to "},
 	} {
 		t.Run(name, func(t *testing.T) {

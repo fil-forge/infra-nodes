@@ -30,6 +30,14 @@ const (
 	caddyExpiresAt = "caddy_site_tls_not_after_timestamp_seconds"
 )
 
+// isFresh reports whether a recorded time is less than limit ago. One ahead of
+// the clock is not, but for a minute that covers a small step of the clock.
+func isFresh(now, at time.Time, limit time.Duration) bool {
+	return !isAhead(now, at) && now.Sub(at) < limit
+}
+
+func isAhead(now, at time.Time) bool { return now.Sub(at) < -time.Minute }
+
 // failWith is the error of a check with several parts, or nil when none failed.
 func failWith(problems []string) error {
 	if len(problems) == 0 {
@@ -112,7 +120,9 @@ func checkTokens(h *node.Host) (string, error) {
 	// A failed run keeps the time of the last good one.
 	case says && succeeded != 1:
 		problems = append(problems, "the last run could not renew the seal token; the journal of filone-seal-token-renew.service says why")
-	case h.Now().Sub(at) >= sealTokenAge:
+	case isAhead(h.Now(), at):
+		problems = append(problems, fmt.Sprintf("the seal token's last renewal is recorded at %s, which is in the future", formatTime(at)))
+	case !isFresh(h.Now(), at, sealTokenAge):
 		problems = append(problems, fmt.Sprintf("the seal token was last renewed at %s; the journal of filone-seal-token-renew.service says why", formatTime(at)))
 	default:
 		found = append(found, "the seal token was renewed at "+formatTime(at))
@@ -187,8 +197,11 @@ func checkCaddyCertificates(h *node.Host) (hosts int, first time.Time, problems 
 	if err != nil {
 		return 0, first, []string{"no readable report of Caddy's certificates; enable filone-caddy-certs.timer"}
 	}
-	if age := h.Now().Sub(info.ModTime()); age >= caddyReportAge {
-		problems = append(problems, fmt.Sprintf("the report of Caddy's certificates is %s old; check filone-caddy-certs.timer", age.Round(time.Second)))
+	now, written := h.Now(), info.ModTime()
+	if isAhead(now, written) {
+		problems = append(problems, fmt.Sprintf("the report of Caddy's certificates was written at %s, which is in the future", formatTime(written)))
+	} else if !isFresh(now, written, caddyReportAge) {
+		problems = append(problems, fmt.Sprintf("the report of Caddy's certificates is %s old; check filone-caddy-certs.timer", now.Sub(written).Round(time.Second)))
 	}
 	for _, name := range slices.Sorted(maps.Keys(series)) {
 		labels, probed := strings.CutPrefix(name, caddyAnswered)
@@ -276,7 +289,9 @@ func checkBlobCopy(h *node.Host) (string, error) {
 		return "", errors.New("the copy has never been complete, or is being built again")
 	case until.IsZero():
 		return "", errors.New("blob-sync-pulled does not say up to when the copy is complete")
-	case h.Now().Sub(until) >= blobCopyAge:
+	case isAhead(h.Now(), until):
+		return "", fmt.Errorf("the copy is recorded as complete up to %s, which is in the future", formatTime(until))
+	case !isFresh(h.Now(), until, blobCopyAge):
 		return "", fmt.Errorf("the copy is complete only up to %s", formatTime(until))
 	}
 	return "complete up to " + formatTime(until), nil
