@@ -580,6 +580,31 @@ const sender = "rsync --server --sender -WtrRe.LsfxCIvu --timeout=120 . "
 
 const pulls = sender + "piri-0/pdp/datastore/ piri-0/ipni/ piri-1/pdp/datastore/ piri-1/ipni/"
 
+func TestRanAppsLastTellsAMachinesOwnBlobsFromACopy(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*machine)
+		want   bool
+	}{
+		"holds the role":                   {func(m *machine) { m.active = true }, true},
+		"claimed the role since its pull":  {func(m *machine) { m.at("blob-sync-pulled", 10); m.at("active-role-claimed", 5) }, true},
+		"pulled since it claimed the role": {func(m *machine) { m.at("active-role-claimed", 10); m.at("blob-sync-pulled", 5) }, false},
+		"never claimed the role":           {func(*machine) {}, false},
+	} {
+		m := newMachine(t, "b")
+		test.change(m)
+		var ran bool
+		err := m.run(func(h *node.Host) (err error) {
+			if err = h.Init(); err == nil {
+				ran, err = RanAppsLast(h)
+			}
+			return err
+		})
+		if err != nil || ran != test.want {
+			t.Errorf("%s: %t %v, not %t", name, ran, err, test.want)
+		}
+	}
+}
+
 func TestServeHandsThePeerTheStoresOfTheMachineThatRanTheAppsLast(t *testing.T) {
 	for name, change := range map[string]func(*machine){
 		"the machine that holds the role": func(m *machine) { m.active = true },

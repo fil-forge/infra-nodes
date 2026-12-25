@@ -283,8 +283,14 @@ func checkBlobCopy(h *node.Host) (string, error) {
 	if h.IsSet("PIRI_S3_ENDPOINT") {
 		return "", errDoesNotApply // the Piris keep their blobs in object storage
 	}
+	ran, err := blobsync.RanAppsLast(h)
+	if err != nil {
+		return "", err
+	}
 	until, seeding := blobsync.ReadCopy(h)
 	switch {
+	case ran:
+		return "this machine ran the apps since it last pulled, so it holds its own blobs and no copy", nil
 	case seeding:
 		return "", errors.New("the copy has never been complete, or is being built again")
 	case until.IsZero():

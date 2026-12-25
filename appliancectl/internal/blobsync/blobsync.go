@@ -58,9 +58,9 @@ func partner(h *node.Host) (peer node.Peer, reason string, err error) {
 	return peers[0], "", nil
 }
 
-// ranAppsLast reports whether this machine's blobs are the node's: it holds the
+// RanAppsLast reports whether this machine's blobs are the node's: it holds the
 // active role, or it claimed the role since it last pulled from its peer.
-func ranAppsLast(h *node.Host) (bool, error) {
+func RanAppsLast(h *node.Host) (bool, error) {
 	active, err := h.IsActive()
 	if err != nil || active {
 		return active, err
