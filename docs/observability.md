@@ -1070,6 +1070,10 @@ journal source the [runbook](RUNBOOK.md) lists:
 {service_name="appliance-staging-eu-central-3-host", unit="filone-standby-check.service"}
 ```
 
+`appliancectl standby status` runs the same checks on the standby for an operator, and writes no
+report. [Decide whether to fail over](runbook/decide-failover.md) says how to read it and what to do
+about each check that fails.
+
 The alerts are the "Forge standby readiness" group in fil-forge/infra-central: a standby whose
 Postgres has not streamed for ten minutes, a check that has failed for an hour, and a report that is
 missing or stale.
