@@ -1,75 +1,170 @@
 package node
 
 import (
-	"encoding/json"
+	"context"
+	"crypto/x509"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/hashicorp/go-secure-stdlib/parseutil"
+	"github.com/openbao/openbao/api/v2"
 )
 
 // --- Running OpenBao -------------------------------------------------------
 
 func (h *Host) tokenFile() string { return h.path("/etc/fil-one/bao-token") }
 
-// Bao runs the bao CLI in the OpenBao container, under BaoToken or, when that is
-// empty, the host token. The token goes to docker by name, so its value is never
-// on a command line. env adds to or replaces the settings of one call.
-func (h *Host) Bao(env []string, args ...string) (Result, error) {
+// baoSocket is the unix socket OpenBao listens on. Only root and OpenBao's own
+// user can connect to it.
+func (h *Host) baoSocket() string { return h.path("/run/fil-one/bao/api.sock") }
+
+// baoLimits is how long calls to OpenBao may take.
+type baoLimits struct {
+	anonymous time.Duration
+	// withToken covers a write on a node with a peer, which can wait out the 15 to
+	// 30 seconds a restarted leader takes to win its election.
+	withToken   time.Duration
+	peerLeads   time.Duration
+	peerConnect time.Duration
+	peerState   time.Duration
+}
+
+var defaultBaoLimits = baoLimits{
+	anonymous:   60 * time.Second,
+	withToken:   90 * time.Second,
+	peerLeads:   10 * time.Second,
+	peerConnect: 2 * time.Second,
+	peerState:   5 * time.Second,
+}
+
+// newBaoConfig is the configuration of a client that takes nothing from the
+// environment and retries nothing, and the transport it connects with.
+func newBaoConfig(address string, limit time.Duration) (*api.Config, *http.Transport, error) {
+	config := api.NewConfig()
+	if config.Error != nil {
+		return nil, nil, config.Error
+	}
+	config.Address, config.Timeout, config.MaxRetries = address, limit, 0
+	transport := config.HttpClient.Transport.(*http.Transport)
+	transport.DisableKeepAlives = true
+	return config, transport, nil
+}
+
+// baoAnonymous is a client of this machine's OpenBao for calls that need no
+// token.
+func (h *Host) baoAnonymous() (*api.Client, error) {
+	config, transport, err := newBaoConfig("http://localhost", h.limits.anonymous)
+	if err != nil {
+		return nil, err
+	}
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
+		// A standby that cannot forward a write redirects it to the leader. That is
+		// no answer of this machine's.
+		if address != "localhost:80" {
+			return nil, fmt.Errorf("OpenBao could not reach the leader and named %s", address)
+		}
+		return h.Dial(ctx, "unix", h.baoSocket())
+	}
+	return api.NewClient(config)
+}
+
+// Bao is a client of this machine's OpenBao under BaoToken or, when that is
+// empty, the host token. BAO_CLIENT_TIMEOUT in the environment replaces its time
+// limit.
+func (h *Host) Bao() (*api.Client, error) {
 	token := h.BaoToken
 	if token == "" {
 		content, _ := os.ReadFile(h.tokenFile())
 		token = strings.TrimRight(string(content), "\n")
 	}
 	if token == "" {
-		return Result{}, fmt.Errorf("no OpenBao token; run provision-platform.sh first")
+		return nil, fmt.Errorf("no OpenBao token; run provision-platform.sh first")
 	}
-	// The CLI's own timeout is too short on a node with a peer, where a write can
-	// wait out the 15 to 30 seconds a restarted leader takes to win its election.
-	settings := []string{"BAO_CLIENT_TIMEOUT=90s"}
-	if timeout := os.Getenv("BAO_CLIENT_TIMEOUT"); timeout != "" {
-		settings[0] = "BAO_CLIENT_TIMEOUT=" + timeout
+	client, err := h.baoAnonymous()
+	if err != nil {
+		return nil, err
 	}
-	settings = append(append(settings, env...), "BAO_TOKEN="+token)
-	return h.run(Command{
-		Name: "docker",
-		Args: append([]string{"exec", "-i", "-e", "BAO_ADDR=http://127.0.0.1:8200",
-			"-e", "BAO_CLIENT_TIMEOUT", "-e", "BAO_MAX_RETRIES", "-e", "BAO_TOKEN",
-			BaoContainer, "bao"}, args...),
-		Env: settings,
-	}), nil
+	client.SetToken(token)
+	client.SetClientTimeout(h.limits.withToken)
+	if value := os.Getenv("BAO_CLIENT_TIMEOUT"); value != "" {
+		limit, err := parseutil.ParseDurationSecond(value)
+		if err != nil || limit <= 0 {
+			return nil, fmt.Errorf("BAO_CLIENT_TIMEOUT is '%s', not a duration such as 90s", value)
+		}
+		client.SetClientTimeout(limit)
+	}
+	return client, nil
 }
 
-// baoAnonymous runs a bao command that needs no token.
-func (h *Host) baoAnonymous(args ...string) Result {
-	return h.exec("docker", append([]string{"exec", "-i", "-e", "BAO_ADDR=http://127.0.0.1:8200",
-		BaoContainer, "bao"}, args...)...)
+// readBao reads a path of the API into answer.
+func readBao(client *api.Client, path string, answer any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), client.ClientTimeout())
+	defer cancel()
+	response, err := client.Logical().ReadRawWithContext(ctx, path)
+	if response != nil {
+		defer response.Body.Close()
+	}
+	if err != nil {
+		return err
+	}
+	return response.DecodeJSON(answer)
 }
 
-func (h *Host) BaoIsUnsealed() bool { return h.baoAnonymous("status").OK() }
+// baoAnswers reports whether this machine's OpenBao answers, and whether it is
+// sealed.
+func (h *Host) baoAnswers() (answers, sealed bool) {
+	client, err := h.baoAnonymous()
+	if err != nil {
+		return false, false
+	}
+	status, err := client.Sys().SealStatus()
+	if err != nil {
+		return false, false
+	}
+	return true, status.Sealed
+}
+
+func (h *Host) BaoIsUnsealed() bool {
+	answers, sealed := h.baoAnswers()
+	return answers && !sealed
+}
+
+// baoLeader is what this machine's OpenBao says about the leader, which is
+// nothing when it does not answer.
+func (h *Host) baoLeader() api.LeaderResponse {
+	client, err := h.baoAnonymous()
+	if err != nil {
+		return api.LeaderResponse{}
+	}
+	leader, err := client.Sys().Leader()
+	if err != nil {
+		return api.LeaderResponse{}
+	}
+	return *leader
+}
 
 // BaoIsActive reports whether this machine's OpenBao is the leader. Only is_self
 // says so: a standby goes on naming the leader it last followed after that
 // leader has died.
-func (h *Host) BaoIsActive() bool {
-	r := h.baoAnonymous("read", "-field=is_self", "sys/leader")
-	return strings.TrimSpace(r.Stdout) == "true"
-}
+func (h *Host) BaoIsActive() bool { return h.baoLeader().IsSelf }
 
 // BaoLeaderAddress is the API address of the leader as this machine's OpenBao
 // names it, or "" when it names none.
-func (h *Host) BaoLeaderAddress() string {
-	r := h.baoAnonymous("read", "-field=leader_address", "sys/leader")
-	return strings.TrimSpace(r.Stdout)
-}
+func (h *Host) BaoLeaderAddress() string { return h.baoLeader().LeaderAddress }
 
 // WaitForBaoLeader waits up to 90 seconds for this machine's OpenBao to lead or
 // to name a leader. A leader restarted next to a peer takes 15 to 30 seconds to
 // win its election.
 func (h *Host) WaitForBaoLeader() bool {
 	for range 45 {
-		if r := h.baoAnonymous("read", "-field=leader_address", "sys/leader"); r.OK() && strings.TrimSpace(r.Stdout) != "" {
+		if h.BaoLeaderAddress() != "" {
 			return true
 		}
 		h.Pause(2)
@@ -98,8 +193,7 @@ func (h *Host) StartOpenBao() error {
 		return fmt.Errorf("could not start OpenBao; docker compose says why above")
 	}
 	for range 30 {
-		// 0 is unsealed and 2 sealed: it answers either way.
-		if code := h.baoAnonymous("status").Code; code == 0 || code == 2 {
+		if answers, _ := h.baoAnswers(); answers {
 			break
 		}
 		h.Pause(2)
@@ -186,22 +280,31 @@ func (h *Host) PeerPin(letter string) string {
 	return filepath.Join(h.NodeDir, "machines", letter, "openbao.crt")
 }
 
-// askPeer reads a path of a peer's API. The token, when there is one, goes to
-// curl on stdin, never on its command line.
-func (h *Host) askPeer(peer Peer, path, token string, answer any, timeouts ...string) error {
-	args := append([]string{"-sS"}, timeouts...)
-	args = append(args, "--cacert", h.PeerPin(peer.Letter))
-	command := Command{Name: "curl"}
-	if token != "" {
-		args = append(args, "-H", "@-")
-		command.Stdin = strings.NewReader("X-Vault-Token: " + token + "\n")
+// peerBao is a client of a peer's OpenBao. It trusts only the certificate that
+// peer committed.
+func (h *Host) peerBao(peer Peer, connect, total time.Duration) (*api.Client, error) {
+	config, transport, err := newBaoConfig(peer.URL(), total)
+	if err != nil {
+		return nil, err
 	}
-	command.Args = append(args, peer.URL()+path)
-	r := h.run(command)
-	if !r.OK() {
-		return fmt.Errorf("could not ask machine %s's OpenBao%s", peer.Letter, detail(r))
+	pin, err := os.ReadFile(h.PeerPin(peer.Letter))
+	if err != nil {
+		return nil, err
 	}
-	return json.Unmarshal([]byte(r.Stdout), answer)
+	// Not through config.ConfigureTLS, which trusts the system's CAs as well.
+	transport.TLSClientConfig.RootCAs = x509.NewCertPool()
+	if !transport.TLSClientConfig.RootCAs.AppendCertsFromPEM(pin) {
+		return nil, fmt.Errorf("%s holds no certificate", h.PeerPin(peer.Letter))
+	}
+	// An answer counts only as the peer's own.
+	config.DisableRedirects = true
+	transport.TLSHandshakeTimeout = connect
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, connect)
+		defer cancel()
+		return h.Dial(ctx, network, address)
+	}
+	return api.NewClient(config)
 }
 
 type leaderAnswer struct {
@@ -210,8 +313,12 @@ type leaderAnswer struct {
 
 // PeerLeads reports whether a peer says that it is the leader.
 func (h *Host) PeerLeads(peer Peer) bool {
+	client, err := h.peerBao(peer, h.limits.peerLeads, h.limits.peerLeads)
+	if err != nil {
+		return false
+	}
 	var leader leaderAnswer
-	err := h.askPeer(peer, "/v1/sys/leader", "", &leader, "--max-time", "10")
+	err = readBao(client, "sys/leader", &leader)
 	return err == nil && leader.IsSelf != nil && *leader.IsSelf
 }
 
@@ -230,9 +337,12 @@ const (
 // a non-voter whose leader is gone does, and only its vote tells them apart. The
 // store is shared, so this machine's host token can read that.
 func (h *Host) PeerState(peer Peer) PeerState {
-	limits := []string{"--connect-timeout", "2", "--max-time", "5"}
+	client, err := h.peerBao(peer, h.limits.peerConnect, h.limits.peerState)
+	if err != nil {
+		return PeerUnknown
+	}
 	var leader leaderAnswer
-	if err := h.askPeer(peer, "/v1/sys/leader", "", &leader, limits...); err != nil || leader.IsSelf == nil {
+	if err := readBao(client, "sys/leader", &leader); err != nil || leader.IsSelf == nil {
 		return PeerUnknown
 	}
 	if *leader.IsSelf {
@@ -242,9 +352,9 @@ func (h *Host) PeerState(peer Peer) PeerState {
 	if err != nil {
 		return PeerUnknown
 	}
+	client.SetToken(strings.TrimRight(string(token), "\n"))
 	var configuration RaftConfiguration
-	if err := h.askPeer(peer, "/v1/sys/storage/raft/configuration",
-		strings.TrimRight(string(token), "\n"), &configuration, limits...); err != nil {
+	if err := readBao(client, raftConfigurationPath, &configuration); err != nil {
 		return PeerUnknown
 	}
 	server, listed := configuration.Server(h.MachineSetting(peer.Letter, "OPENBAO_NODE_ID"))
@@ -258,6 +368,8 @@ func (h *Host) PeerState(peer Peer) PeerState {
 }
 
 // --- The Raft configuration ------------------------------------------------
+
+const raftConfigurationPath = "sys/storage/raft/configuration"
 
 // RaftConfiguration is who takes part in the node's OpenBao and who votes.
 type RaftConfiguration struct {
@@ -298,15 +410,12 @@ func (c RaftConfiguration) Voters() string {
 // standby answers from its own copy, with or without a leader.
 func (h *Host) RaftConfiguration() (RaftConfiguration, error) {
 	var configuration RaftConfiguration
-	r, err := h.Bao(nil, "read", "-format=json", "sys/storage/raft/configuration")
+	client, err := h.Bao()
 	if err != nil {
 		return configuration, err
 	}
-	if !r.OK() {
-		return configuration, fmt.Errorf("OpenBao refused to show its Raft configuration%s", detail(r))
-	}
-	if err := json.Unmarshal([]byte(r.Stdout), &configuration); err != nil {
-		return configuration, fmt.Errorf("cannot read the Raft configuration OpenBao returned: %w", err)
+	if err := readBao(client, raftConfigurationPath, &configuration); err != nil {
+		return configuration, fmt.Errorf("OpenBao refused to show its Raft configuration: %w", err)
 	}
 	if configuration.Data.Config.Servers == nil {
 		return configuration, fmt.Errorf("the Raft configuration OpenBao returned lists no servers")
@@ -394,10 +503,10 @@ func (h *Host) PauseTimers() ([]string, error) {
 	const snapshot = "filone-openbao-snapshot"
 	var paused []string
 	for _, timer := range []string{"filone-reconcile.timer", snapshot + ".timer", "filone-seal-token-renew.timer"} {
-		if h.Systemctl("is-enabled", "--quiet", timer) != nil {
+		if !h.Systemd.IsEnabled(timer) {
 			continue
 		}
-		if h.Systemctl("disable", "--now", timer) != nil {
+		if h.Systemd.DisableNow(timer) != nil {
 			return paused, fmt.Errorf("could not disable %s", timer)
 		}
 		paused = append(paused, timer)
@@ -406,11 +515,11 @@ func (h *Host) PauseTimers() ([]string, error) {
 	// A run in flight outlives its timer. A snapshot only reads, so it is stopped.
 	// A reconcile pass may be part-way through a deploy, so this waits for it on
 	// the lock, then cancels the retry systemd may have queued.
-	_ = h.Systemctl("stop", snapshot+".service")
+	_ = h.Systemd.Stop(snapshot + ".service")
 	if err := h.TakeDeployLock(); err != nil {
 		return paused, err
 	}
-	_ = h.Systemctl("stop", "filone-reconcile.service")
+	_ = h.Systemd.Stop("filone-reconcile.service")
 	return paused, nil
 }
 
@@ -472,7 +581,7 @@ func (h *Host) MoveStoreAside(destination string) error {
 }
 
 // RestartOpenBao restarts the container, as after its configuration changed.
-func (h *Host) RestartOpenBao() Result { return h.exec("docker", "restart", BaoContainer) }
+func (h *Host) RestartOpenBao() error { return h.Docker.Restart(BaoContainer) }
 
 // JoinOpenBao runs join-openbao.sh, which asks the operator for the root token,
 // on the terminal.

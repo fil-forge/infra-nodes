@@ -2,13 +2,21 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/testcert"
 )
 
 // With FILONE_TEST_ROOT set, this test binary is appliancectl active-role on a
@@ -30,7 +38,163 @@ func TestMain(m *testing.M) {
 		}
 		return 2, nil
 	}
+	stubs := stubPrograms{h, map[string]stubPeer{}}
+	if err := stubs.certify(); err != nil {
+		panic(err)
+	}
+	h.Docker, h.Systemd, h.Dial = stubDocker{stubs}, stubSystemd{stubs}, stubs.dial
 	os.Exit(run(h, append([]string{"active-role"}, os.Args[1:]...)))
+}
+
+// stubPrograms answers what the commands ask of Docker, systemd and OpenBao by
+// running the docker, systemctl and curl that the suite puts on PATH, with the
+// command lines active-role.sh runs. The suite holds the script and the port to
+// the same calls that way.
+type stubPrograms struct {
+	*node.Host
+	peers map[string]stubPeer // by the address of their API
+}
+
+type stubPeer struct {
+	pin         string // the file with the certificate the machine committed
+	certificate tls.Certificate
+}
+
+// certify gives each machine of the node a certificate of its own and commits
+// it, in place of the suite's text file.
+func (s stubPrograms) certify() error {
+	pins, err := filepath.Glob(s.Root + "/opt/fil-one/nodes/*/*/machines/*/openbao.crt")
+	if err != nil {
+		return err
+	}
+	for _, pin := range pins {
+		settings, err := os.ReadFile(filepath.Join(filepath.Dir(pin), "machine.env"))
+		if err != nil {
+			return err
+		}
+		_, address, _ := strings.Cut(string(settings), "OPENBAO_ADDRESS=")
+		address, _, _ = strings.Cut(address, "\n")
+		certificate, committed, err := testcert.New(address)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(pin, []byte(committed), 0o644); err != nil {
+			return err
+		}
+		s.peers[address+":"+node.OpenBaoAPIPort] = stubPeer{pin, certificate}
+	}
+	return nil
+}
+
+func (s stubPrograms) run(stdin, name string, args ...string) (string, error) {
+	r := s.Run(node.Command{Name: name, Args: args, Env: os.Environ(), Stdin: strings.NewReader(stdin)})
+	if !r.OK() {
+		return r.Stdout, fmt.Errorf("%s exited with %d: %s", name, r.Code, r.Stderr)
+	}
+	return r.Stdout, nil
+}
+
+type stubDocker struct{ stubPrograms }
+
+func (d stubDocker) IsRunning(container string) (bool, error) {
+	output, err := d.run("", "docker", "inspect", "-f", "{{.State.Running}}", container)
+	return strings.TrimSpace(output) == "true", err
+}
+
+func (d stubDocker) MountSources(container string) ([]string, error) {
+	output, err := d.run("", "docker", "inspect", "-f", "{{range .Mounts}}{{println .Source}}{{end}}", container)
+	return strings.Split(output, "\n"), err
+}
+
+func (d stubDocker) call(args ...string) error {
+	_, err := d.run("", "docker", args...)
+	return err
+}
+
+func (d stubDocker) Stop(container string) error    { return d.call("stop", container) }
+func (d stubDocker) Restart(container string) error { return d.call("restart", container) }
+func (d stubDocker) Remove(container string) error  { return d.call("rm", container) }
+
+func (d stubDocker) ListProject(project string) ([]string, error) {
+	output, err := d.run("", "docker", "ps", "-a", "--filter", "label=com.docker.compose.project="+project,
+		"--format", "{{.Names}}")
+	return strings.Fields(output), err
+}
+
+type stubSystemd struct{ stubPrograms }
+
+func (s stubSystemd) call(args ...string) error {
+	_, err := s.run("", "systemctl", args...)
+	return err
+}
+
+func (s stubSystemd) Start(unit string) error { return s.call("start", unit) }
+func (s stubSystemd) StartWithoutWaiting(unit string) error {
+	return s.call("start", "--no-block", unit)
+}
+func (s stubSystemd) Stop(units ...string) error {
+	return s.call(append([]string{"stop"}, units...)...)
+}
+func (s stubSystemd) EnableNow(unit string) error  { return s.call("enable", "--now", unit) }
+func (s stubSystemd) DisableNow(unit string) error { return s.call("disable", "--now", unit) }
+func (s stubSystemd) IsActive(unit string) bool    { return s.call("is-active", "--quiet", unit) == nil }
+func (s stubSystemd) IsEnabled(unit string) bool   { return s.call("is-enabled", "--quiet", unit) == nil }
+
+// dial connects to a server that lives as long as this process and answers for
+// the OpenBao at the address.
+func (s stubPrograms) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(s.bao))
+	peer, isPeer := s.peers[address]
+	switch {
+	case network == "unix" && address == s.Root+"/run/fil-one/bao/api.sock":
+		server.Start()
+	case network == "tcp" && isPeer:
+		server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.peerBao(w, r, peer.pin, address) })
+		server.TLS = &tls.Config{Certificates: []tls.Certificate{peer.certificate}}
+		server.StartTLS()
+	default:
+		return nil, fmt.Errorf("no OpenBao listens on %s %s", network, address)
+	}
+	return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+}
+
+func (s stubPrograms) bao(w http.ResponseWriter, r *http.Request) {
+	bao := func(args ...string) (string, error) {
+		return s.run("", "docker", append([]string{"exec", "-i", "-e", "BAO_ADDR=http://127.0.0.1:8200",
+			"-e", "BAO_TOKEN", node.BaoContainer, "bao"}, args...)...)
+	}
+	var answer string
+	var err error
+	switch r.URL.Path {
+	case "/v1/sys/seal-status":
+		_, err = bao("status")
+		answer = `{"sealed":false}`
+	case "/v1/sys/leader":
+		answer, err = bao("read", "-field=leader_address", "sys/leader")
+		answer = fmt.Sprintf(`{"leader_address":%q}`, strings.TrimSpace(answer))
+	case "/v1/sys/storage/raft/configuration":
+		answer, err = bao("read", "-format=json", "sys/storage/raft/configuration")
+	default:
+		err = fmt.Errorf("unexpected request: %s", r.URL)
+	}
+	reply(w, answer, err)
+}
+
+func reply(w http.ResponseWriter, answer string, err error) {
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	fmt.Fprint(w, answer)
+}
+
+func (s stubPrograms) peerBao(w http.ResponseWriter, r *http.Request, pin, address string) {
+	args, header := []string{"-sS", "--cacert", pin}, ""
+	if token := r.Header.Get("X-Vault-Token"); token != "" {
+		args, header = append(args, "-H", "@-"), "X-Vault-Token: "+token
+	}
+	answer, err := s.run(header, "curl", append(args, "https://"+address+r.URL.Path)...)
+	reply(w, answer, err)
 }
 
 func TestActiveRoleSuite(t *testing.T) {
@@ -70,6 +234,7 @@ func TestCommandLine(t *testing.T) {
 			h.Out, h.Err = &out, &errors
 			h.Euid = func() int { return 1000 }
 			h.Run = func(c node.Command) node.Result { t.Fatalf("ran %s", c.Name); return node.Result{} }
+			h.Docker, h.Systemd = nil, nil
 			code := run(h, test.args)
 			if code != test.code || out.String() != test.out || errors.String() != test.error {
 				t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errors.String())
