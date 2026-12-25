@@ -108,7 +108,7 @@ services:
           create_host_path: false
       - &piri-entrypoint ./config/piri/entrypoint.sh:/entrypoint.sh:ro
       - type: bind
-        source: /mnt/data/fil-one/data/piri-0
+        source: ${FILONE_DATA_DIR}/piri-0
         target: /data/piri
         bind:
           create_host_path: false
@@ -138,7 +138,7 @@ services:
       - *piri-base-config
       - *piri-entrypoint
       - type: bind
-        source: /mnt/data/fil-one/data/piri-1
+        source: ${FILONE_DATA_DIR}/piri-1
         target: /data/piri
         bind:
           create_host_path: false
@@ -176,7 +176,7 @@ services:
       - *piri-base-config
       - *piri-entrypoint
       - type: bind
-        source: /mnt/data/fil-one/data/piri-2
+        source: ${FILONE_DATA_DIR}/piri-2
         target: /data/piri
         bind:
           create_host_path: false
@@ -209,7 +209,7 @@ services:
       - *piri-base-config
       - *piri-entrypoint
       - type: bind
-        source: /mnt/data/fil-one/data/piri-3
+        source: ${FILONE_DATA_DIR}/piri-3
         target: /data/piri
         bind:
           create_host_path: false
@@ -242,7 +242,7 @@ services:
       - *piri-base-config
       - *piri-entrypoint
       - type: bind
-        source: /mnt/data/fil-one/data/piri-4
+        source: ${FILONE_DATA_DIR}/piri-4
         target: /data/piri
         bind:
           create_host_path: false
@@ -275,7 +275,7 @@ services:
       - *piri-base-config
       - *piri-entrypoint
       - type: bind
-        source: /mnt/data/fil-one/data/piri-5
+        source: ${FILONE_DATA_DIR}/piri-5
         target: /data/piri
         bind:
           create_host_path: false
@@ -369,7 +369,7 @@ services:
       # No tmpfs file stops Docker restarting it at boot, so
       # create_host_path: false is what keeps it off an unmounted volume.
       - type: bind
-        source: /mnt/data/fil-one/data/rag-embed
+        source: ${FILONE_DATA_DIR}/rag-embed
         target: /data
         bind:
           create_host_path: false

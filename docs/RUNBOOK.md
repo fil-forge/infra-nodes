@@ -168,7 +168,7 @@ with this node's own values:
 | Shell on the node | `ssh root@23.83.66.244` | SSH through the jump host |
 | Checkout | `/root/fil-one/infra-nodes` | `/opt/fil-one/infra-nodes`, on the OS disk |
 | Platform services | Postgres 18; the host owns Caddy and Alloy | Postgres 18, Caddy, Alloy |
-| Piris | `piri-0` to `piri-5`, in `/mnt/data/fil-one/data/piri-<n>`, on loopback ports 15100 to 15105 | `piri-0`, in `piri-0/` on the `piri` dataset at `/mnt/data/fil-one/piri` |
+| Piris | `piri-0` to `piri-5`, in `piri-<n>` under the machine's `FILONE_DATA_DIR`, `/mnt/data/fil-one/data` on machine a, on loopback ports 15100 to 15105 | `piri-0`, in `piri-0/` on the `piri` dataset at `/mnt/data/fil-one/piri` |
 | Piri hostnames | `piri-<n>.eu-central-3.staging.fil-forge.com` | `piri-0.us-east-2.fil-forge.com` |
 | `provision-platform.sh` also asks for | nothing; Alloy is the host's | the Grafana Cloud token |
 | `provision-apps.sh` asks for | the chain.love token | the chain.love token and the object storage credentials |
@@ -1968,7 +1968,7 @@ and prod, with these values:
 | | staging/eu-central-3 | prod/us-east-2 |
 |---|---|---|
 | Piris today | `piri-0` to `piri-5` | `piri-0` |
-| Data directory | `/mnt/data/fil-one/data/piri-<n>` | `/mnt/data/fil-one/piri/piri-<n>`, on the `piri` dataset |
+| Data directory | `piri-<n>` under the machine's `FILONE_DATA_DIR`, `/mnt/data/fil-one/data` on machine a | `/mnt/data/fil-one/piri/piri-<n>`, on the `piri` dataset |
 | Hostname | `piri-<n>.eu-central-3.staging.fil-forge.com` | `piri-<n>.us-east-2.fil-forge.com` |
 | DNS record | add `piri-<n>` to the list in `terraform/envs/staging/eu-central-3/main.tf` and apply | not in Terraform: add an A record to `162.43.174.98` beside `piri-0`'s |
 | Site block | `nodes/staging/eu-central-3/platform/config/caddy/host-caddy.caddy` | `nodes/prod/us-east-2/platform/config/caddy/Caddyfile`, plus an alias on Caddy |
@@ -4057,8 +4057,8 @@ flock /run/fil-one/deploy.lock sh -c 'scripts/host/pdp-gate.sh piri-0 \
   && docker restart filone-piri-0'
 ```
 
-Those are staging's checkout and `piri-0`'s service, data directory and container; the other Piris
-are `piri-1` to `piri-5`. On prod/us-east-2 the checkout is `/opt/fil-one/infra-nodes` and
+Those are staging's checkout and `piri-0`'s service, data directory and container on machine a; the
+other Piris are `piri-1` to `piri-5`. On prod/us-east-2 the checkout is `/opt/fil-one/infra-nodes` and
 `piri-0`'s data directory is `/mnt/data/fil-one/piri/piri-0/`.
 Deleting the file without the restart retries on the next start of any kind, gated or not;
 `deploy-apps.sh` does not recreate Piri when nothing has changed.

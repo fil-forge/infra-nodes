@@ -382,33 +382,19 @@ require_state_mount() {
        'zfs list -o name,mounted,mountpoint' which dataset is not."
 }
 
-# Create the bind sources a compose project keeps on the control and data
-# volumes. compose.yml sets create_host_path: false on them, so Docker no longer
-# creates a missing one. Only under a mounted volume, so nothing lands on the
-# root disk. Never a Piri's data directory: provision-apps.sh creates those on
-# an empty volume only, and a missing one means the Piri's data is gone, which
-# an empty directory would hide.
+# Expand the path variables in bind sources read with `config
+# --no-interpolate`, one per line on stdin, as this machine sets them. Only
+# FILONE_CONTROL_DIR and FILONE_DATA_DIR: a source that names any other
+# variable fails, so that no caller acts on a path it cannot know.
 #
-# Read from project_definition, which runs before the secrets env files exist,
-# so the two path variables a source may name are expanded here. A source that
-# names any other variable stops the deploy: it may lie under either volume,
-# and skipping it would leave the service unable to start.
-#
-# Usage: create_volume_dirs <platform|apps>
-create_volume_dirs() {
-  local project="$1" root roots=() dirs
-  for root in "$FILONE_CONTROL_DIR" "$FILONE_DATA_DIR"; do
-    ! is_mounted "$root" || roots+=("$root/")
-  done
-  [ "${#roots[@]}" -gt 0 ] || return 0
+# Usage: expand_bind_sources <platform|apps>
+expand_bind_sources() {
   # SC2016: the Python program is quoted whole; nothing in it is for bash.
   # shellcheck disable=SC2016
-  dirs="$(project_definition "$project" |
-    FILONE_CONTROL_DIR="$FILONE_CONTROL_DIR" FILONE_DATA_DIR="$FILONE_DATA_DIR" \
-    PROJECT_DIR="$FILONE_NODE_DIR/$project" python3 -c '
-import json, os, re, sys
+  FILONE_CONTROL_DIR="$FILONE_CONTROL_DIR" FILONE_DATA_DIR="$FILONE_DATA_DIR" \
+    PROJECT_DIR="$FILONE_NODE_DIR/$1" python3 -c '
+import os, re, sys
 
-roots = sys.argv[1:]
 known = {name: os.environ[name] for name in ("FILONE_CONTROL_DIR", "FILONE_DATA_DIR")}
 # Compose takes a source that starts with an unexpanded variable for a
 # relative path and puts the project directory in front of it.
@@ -423,21 +409,45 @@ def expand(source):
         return known[name]
     return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", substitute, source)
 
+for source in sys.stdin.read().splitlines():
+    if source.startswith(project_prefix + "$"):
+        source = source[len(project_prefix):]
+    print(expand(source))
+'
+}
+
+# Create the bind sources a compose project keeps on the control and data
+# volumes. compose.yml sets create_host_path: false on them, so Docker no longer
+# creates a missing one. Only under a mounted volume, so nothing lands on the
+# root disk. Never a Piri's data directory: provision-apps.sh creates those on
+# an empty volume only, and a missing one means the Piri's data is gone, which
+# an empty directory would hide.
+#
+# Read from project_definition, which runs before the secrets env files exist.
+# A source expand_bind_sources refuses stops the deploy: it may lie under
+# either volume, and skipping it would leave the service unable to start.
+#
+# Usage: create_volume_dirs <platform|apps>
+create_volume_dirs() {
+  local project="$1" root roots=() sources dirs dir
+  for root in "$FILONE_CONTROL_DIR" "$FILONE_DATA_DIR"; do
+    ! is_mounted "$root" || roots+=("$root")
+  done
+  [ "${#roots[@]}" -gt 0 ] || return 0
+  sources="$(project_definition "$project" | python3 -c '
+import json, sys
+
 for service in json.load(sys.stdin)["services"].values():
     for volume in service.get("volumes") or []:
-        if volume.get("type") != "bind" or volume.get("target") == "/data/piri":
-            continue
-        source = volume["source"]
-        if source.startswith(project_prefix + "$"):
-            source = source[len(project_prefix):]
-        source = expand(source)
-        if any(source.startswith(root) for root in roots):
-            print(source)
-' "${roots[@]}")" ||
-    die "could not read the bind mounts in nodes/$FILONE_NODE/$project/compose.yml"
-  local dir
+        if volume.get("type") == "bind" and volume.get("target") != "/data/piri":
+            print(volume["source"])
+')" || die "could not read the bind mounts in nodes/$FILONE_NODE/$project/compose.yml"
+  dirs="$(expand_bind_sources "$project" <<<"$sources")" ||
+    die "could not expand the bind mounts in nodes/$FILONE_NODE/$project/compose.yml"
   while IFS= read -r dir; do
-    [ -z "$dir" ] || mkdir -p "$dir" || die "could not create $dir"
+    for root in "${roots[@]}"; do
+      [[ "$dir" != "$root"/* ]] || mkdir -p "$dir" || die "could not create $dir"
+    done
   done <<<"$dirs"
 }
 
@@ -1615,8 +1625,8 @@ piri_failure_domain() {
 }
 
 # The host directory a Piri service mounts at /data/piri, read from compose.yml
-# because it differs per node: a directory on the shared data disk on staging,
-# one on the piri dataset on prod.
+# because it differs per node: a directory on the machine's data disk on
+# staging, one on the piri dataset on prod.
 piri_data_dir() {
   local service="$1" definition dir
   definition="$(docker compose --project-directory "$FILONE_NODE_DIR/apps" -p filone-apps \
@@ -1629,6 +1639,8 @@ for volume in service.get("volumes") or []:
     if isinstance(volume, dict) and volume.get("target") == "/data/piri":
         print(volume["source"])
 ' "$service" <<<"$definition")" || die "could not read $service's volumes from compose.yml"
+  dir="$(expand_bind_sources apps <<<"$dir")" ||
+    die "could not expand $service's data directory from compose.yml"
   [ -n "$dir" ] || die "$service in nodes/$FILONE_NODE/apps/compose.yml mounts nothing at /data/piri"
   printf '%s' "$dir"
 }
@@ -1794,6 +1806,8 @@ for name, service in sorted(json.load(sys.stdin)["services"].items()):
         if isinstance(volume, dict) and volume.get("target") == target:
             print(volume["source"])
 ' <<<"$definition")" || die "could not read the apps' data directories from compose.yml"
+  dirs="$(expand_bind_sources apps <<<"$dirs")" ||
+    die "could not expand the apps' data directories from compose.yml"
   [ -n "$dirs" ] || die "nodes/$FILONE_NODE/apps/compose.yml names no app data directory"
 
   # A missing directory counts as holding data: it may be a volume that is not
