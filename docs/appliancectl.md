@@ -19,6 +19,26 @@ The binary still runs `join-openbao.sh` and `openbao-firewall.sh` from the check
 shares with the bash scripts, such as what the OpenBao permit and the gates are, are in
 `appliancectl/internal/node` and in `scripts/host/lib.sh` and `lib/openbao.sh`.
 
+## How the commands reach OpenBao, Docker and systemd
+
+The commands use Go clients, so they need no `docker`, `bao`, `curl` or `systemctl` program for the
+calls below:
+
+| What | How |
+| --- | --- |
+| This machine's OpenBao | its API on the unix socket `/run/fil-one/bao/api.sock`, which only root and OpenBao's own user can open |
+| A peer's OpenBao | its API over HTTPS on port 8210. The client trusts the certificate in that machine's `openbao.crt` and nothing else, not the system's certificate authorities either |
+| Docker | the engine's API on its socket, or at `DOCKER_HOST` when that is set. The client negotiates the API version and needs 1.40 or later |
+| systemd | D-Bus |
+
+A token travels only in a request header. A call under a token waits up to 90 seconds, and
+`BAO_CLIENT_TIMEOUT` in the environment changes that. The clients read no other `BAO_` setting,
+except `BAO_TOKEN`, which replaces the host token.
+
+These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
+`node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, and the `cp -a` that copies
+a store with its owners.
+
 ## How it reaches a machine
 
 There are no releases and no version pins. A merge to `main` that changes `appliancectl/` deploys it
@@ -94,3 +114,8 @@ change in the same merge.
 `make check-appliancectl` runs them. `scripts/host/tests/active-role.test.sh` covers the script and
 the port: `appliancectl/main_test.go` runs it against the binary. On macOS it needs Homebrew's bash
 first on `PATH`.
+
+That test replaces the Go clients with ones that run the suite's stub `docker`, `systemctl` and
+`curl`, so the suite checks the port's calls as it checks the script's. The tests in
+`appliancectl/internal` cover the OpenBao and Docker clients themselves, against servers in the test.
+Nothing runs the D-Bus calls against a real systemd.
