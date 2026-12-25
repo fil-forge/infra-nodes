@@ -67,15 +67,22 @@ Test the management path yourself, then find the row:
 |---|---|
 | `postgres_streaming` | The copy of Postgres stands still. Expected once machine `a` is down. With `a` up, look at `docker logs` of the Postgres container; a standby that cannot catch up is seeded again, on the page about seeding a Postgres standby. "is a primary" means it was promoted already |
 | `openbao_unsealed` | No secret can be read, so nothing deploys. [Recover from an expired unseal token](recover-expired-unseal-token.md) when `docker logs filone-openbao` says the seal token was refused |
-| `tokens` | A token is close to expiring. Start `filone-reconcile.service` for the host token and `filone-seal-token-renew.service` for the seal token, and read why they failed |
+| `tokens` | A token is close to expiring, or central refused to renew the seal token. A promotion restarts OpenBao, which then cannot unseal. Start `filone-reconcile.service` for the host token and `filone-seal-token-renew.service` for the seal token, and read why they failed |
 | `images` | The apps' first deploy would pull the listed images. `docker pull` them now, while the registry answers |
 | `certificates` | Clients would get an expired certificate, or the peers would refuse this OpenBao. See Caddy's log, or [rotate the peer certificate](rotate-openbao-peer-certificate.md) |
 | `storage` | Fix the mount, the space or the pool first: the apps write here from their first minute |
-| `blob_copy` | Blobs newer than the time it gives are missing here. [When the copy is behind](sync-piri-blobs.md#when-the-copy-is-behind) |
+| `blob_copy` | Blobs newer than the time it gives are missing here. "holds the role" means this machine ran the apps last and has pulled nothing since the other took over. [When the copy is behind](sync-piri-blobs.md#when-the-copy-is-behind) |
 | `postgres_synchronous` | Machine `a` may have acknowledged writes that machine `b` lacks. See the next section |
 | `commit` | The machines run different configuration. Wait one reconcile pass, then read the journal of `filone-reconcile.service` on the machine behind |
 | `chain_rpc` | Piri could not prove from here. 403 is a refused token: "A Piri crash-loops on the chain endpoint" in the [runbook](../RUNBOOK.md) |
 | `registrar` | Piri could not register from here. Check this machine's way out to the internet |
+
+Two things a passing or failing check does not tell:
+
+- `openbao_unsealed` and `tokens` pass on a machine whose OpenBao is cut off from its leader, for about
+  two days. The OpenBao peer alerts and a stale reconcile stamp show that.
+- `images` fails after every change of a pin, because nothing pulls the apps' images on a machine that
+  runs no apps. Pull each one by hand.
 
 A failed check is a reason to wait only if waiting can bring machine `a` back or fix the check. The
 checks that need machine `a` fail ten minutes after its last answer, whatever state `b` is in.
