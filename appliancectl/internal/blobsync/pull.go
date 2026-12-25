@@ -41,8 +41,13 @@ func runsApps(h *node.Host) (bool, error) {
 	}
 	// The target is inactive while the claim takes the role, and already
 	// inactive again while the claim's release is still stopping the apps.
-	state := h.Exec(node.Command{Name: "systemctl", Args: []string{"is-active", claimService}}).Stdout
-	return strings.TrimSpace(state) != "inactive" && strings.TrimSpace(state) != "failed", nil
+	state := claimState(h)
+	return state != "inactive" && state != "failed", nil
+}
+
+// claimState is filone-claim.service's state, as systemctl is-active prints it.
+func claimState(h *node.Host) string {
+	return strings.TrimSpace(h.Exec(node.Command{Name: "systemctl", Args: []string{"is-active", claimService}}).Stdout)
 }
 
 // Pull is one pass: it makes this machine's copy of every Piri's blob stores

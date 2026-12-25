@@ -891,6 +891,17 @@ func TestInstallDisablesTheTimerAndRemovesTheReportWhereBlobsAreNotSynced(t *tes
 
 // --- what a machine is ---------------------------------------------------------
 
+func TestServeRefusesWhileThisMachineIsStillStoppingItsApps(t *testing.T) {
+	m := newMachine(t, "a")
+	m.original = pulls
+	// The target has stopped and the claim's release has not: the apps still
+	// write, and a pass taken now would pass for the last one.
+	m.at("active-role-claimed", 5)
+	m.claim = "deactivating"
+	m.refuses(m.run(Serve), "its apps are still stopping")
+	m.made()
+}
+
 func TestServeTellsItsPeerWhatThisMachineIs(t *testing.T) {
 	for name, test := range map[string]struct {
 		change func(*machine)
