@@ -16,9 +16,11 @@ local_blob_max_bytes: ${INGOT_LOCAL_BLOB_MAX_BYTES}
 # write delay was over 5 ms a third of the time. At 1 GB/s on 2026-12-23 it
 # stayed under 3 ms almost all day. At 1.25 GB/s it was fine for most of a
 # day, then on 2026-12-25 it was 9 to 15 ms for hours at a time and uploads
-# slowed with it. The burst is Ingot's default, 1 GiB, under the 40% of
-# zfs_dirty_data_max it must stay below.
-cache_write_rate: 1000000000
+# slowed with it. Later that day, back at 1 GB/s, a burst of import reads slowed
+# the drives again and uploads fell to 0.6 GB/s for ten minutes. At 0.5 GB/s
+# about three quarters of import reads go to Piri. The burst is Ingot's default,
+# 1 GiB, under the 40% of zfs_dirty_data_max it must stay below.
+cache_write_rate: 500000000
 log_level: info
 # Idle connections Ingot keeps to the Piri for its blob PUTs and retrieval
 # GETs (HTTP/1.1, one connection per transfer in flight), so a transfer reuses
