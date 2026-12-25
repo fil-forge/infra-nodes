@@ -1019,11 +1019,22 @@ checks every five minutes whether it could take it, from `filone-standby-check.t
 |---|---|
 | `postgres_streaming` | the machine's Postgres is in recovery and its WAL receiver is streaming. The check connects to the socket in `/run/fil-one/postgres`, and fails with "Postgres does not answer" on a machine whose Postgres container does not bind that directory |
 | `openbao_unsealed` | the machine's OpenBao answers and is unsealed |
-| `tokens` | the host token has more than 24 hours left or does not expire, and `seal_token_renew.prom` says the seal token, which lives 72 hours, was renewed less than 48 hours ago |
+| `tokens` | the host token has more than 24 hours left or does not expire, and `seal_token_renew.prom` says the last run of the seal token's timer renewed it, less than 48 hours ago. That token lives 72 hours |
 | `images` | every image pinned in the node's `apps/versions.env` is on the machine. A pin that is empty or `PLACEHOLDER` is left out |
 | `certificates` | `caddy_certs.prom` is less than an hour old, and Caddy serves a certificate that has not expired for every host in it. The machine's own OpenBao peer certificate has not expired either |
 | `storage` | the data directory is mounted and has the 50 GiB free that the blob sync keeps in reserve. Where it is on ZFS, its pool is `ONLINE` |
 | `blob_copy` | the machine's copy of the Piri blobs is not seeding, and is complete up to less than 15 minutes ago. Missing on a node whose Piris keep their blobs in object storage |
+
+Two limits:
+
+- `openbao_unsealed` and `tokens` do not show whether the machine's OpenBao still follows its leader.
+  A non-voter cut off from its leader stays unsealed and answers from its own copy. The host token
+  shows it only once it has under 24 hours left, about two days later. The signals for it are the
+  alerts on [the OpenBao peer link](#the-openbao-peer-link) and a reconcile stamp that goes stale
+  ([The deploy stamp](#the-deploy-stamp)).
+- Nothing pulls the apps' images on a machine that runs no apps, so `images` fails on a standby after
+  every change of a pin. Until the pull is automated, run `docker pull` there for each pin the
+  journal lists; the import service's image is private and needs a registry login first.
 
 A standby that is not ready, which check says why, and how old each report is:
 

@@ -202,7 +202,8 @@ whether:
   postgres_streaming   Postgres is a standby and streams from the primary
   openbao_unsealed     OpenBao is unsealed
   tokens               the host token has over 24 hours left, and the seal
-                       token was renewed less than 48 hours ago
+                       token was renewed less than 48 hours ago, by the last
+                       run of its timer
   images               every image the apps project pins is on this machine
   certificates         Caddy serves a valid certificate for each hostname, and
                        OpenBao's peer certificate has not expired
@@ -210,6 +211,13 @@ whether:
                        ZFS pool, if it is on one, is ONLINE
   blob_copy            the copy of the Piri blobs is complete up to less than
                        15 minutes ago; left out where blobs are in object storage
+
+openbao_unsealed and tokens do not show whether this machine's OpenBao still
+follows its leader: cut off, it stays unsealed and answers from its own copy,
+and the host token shows it about two days later.
+
+Nothing pulls the apps' images on a machine that runs no apps, so images fails
+after every change of a pin until 'docker pull' has fetched each one here.
 
 It writes standby_readiness.prom for Alloy and prints one line for each check
 that fails. A standby that is not ready is no failure: check exits 0 whenever
