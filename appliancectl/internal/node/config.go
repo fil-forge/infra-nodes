@@ -150,6 +150,34 @@ func (h *Host) RecordClaim() error {
 	return WriteDurably(h.ClaimRecord(), h.Now().UTC().Format(time.RFC3339)+"\n", 0o644, nil)
 }
 
+const roleGauge = `# HELP filone_active_role Whether this machine holds the node's active role and runs the apps.
+# TYPE filone_active_role gauge
+filone_active_role %d
+`
+
+// StampActiveRole publishes whether this machine holds the active role, for
+// Alloy's textfile collector. A machine without the switch publishes nothing,
+// and its old file is removed. stamp_active_role in scripts/host/lib.sh writes
+// the same file. Call it after Init.
+func (h *Host) StampActiveRole(active bool) error {
+	path := filepath.Join(h.ControlDir, "state", "metrics", "role.prom")
+	enforced, err := h.EnforcesActiveRole()
+	if err != nil {
+		return err
+	}
+	if !enforced {
+		if err := os.Remove(path); !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	value := 0
+	if active {
+		value = 1
+	}
+	return WriteDurably(path, fmt.Sprintf(roleGauge, value), 0o644, nil)
+}
+
 // loadMachine reads machines/<letter>/machine.env after node.env, on a node
 // that has machines.
 func (h *Host) loadMachine(nodeEnv string) error {

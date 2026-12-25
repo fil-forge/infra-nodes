@@ -318,23 +318,27 @@ release_apps() {
 
 # Publish whether this machine holds the active role, for Alloy's textfile
 # collector: filone_active_role 1 or 0, in role.prom. A machine without the
-# switch publishes nothing, and its old file is removed.
-stamp_active_role() {
-  local value=0 tmp
+# switch publishes nothing, and its old file is removed. The value is the
+# caller's, or without one whether the target runs.
+stamp_active_role() { # stamp_active_role [1|0]
+  local value="${1:-}" tmp
   if ! is_active_role_enforced; then
     rm -f "$FILONE_METRICS_DIR/role.prom"
     return 0
   fi
-  ! machine_is_active || value=1
-  mkdir -p "$FILONE_METRICS_DIR"
-  tmp="$(mktemp "$FILONE_METRICS_DIR/.role.XXXXXX")"
-  {
-    echo "# HELP filone_active_role Whether this machine holds the node's active role and runs the apps."
-    echo "# TYPE filone_active_role gauge"
-    echo "filone_active_role $value"
-  } >"$tmp"
-  chmod 0644 "$tmp"
-  mv "$tmp" "$FILONE_METRICS_DIR/role.prom"
+  if [ -z "$value" ]; then
+    value=0
+    ! machine_is_active || value=1
+  fi
+  # One chain: claim and release call this where set -e is off.
+  mkdir -p "$FILONE_METRICS_DIR" &&
+    tmp="$(mktemp "$FILONE_METRICS_DIR/.role.XXXXXX")" &&
+    printf '%s\n' \
+      "# HELP filone_active_role Whether this machine holds the node's active role and runs the apps." \
+      "# TYPE filone_active_role gauge" \
+      "filone_active_role $value" >"$tmp" &&
+    chmod 0644 "$tmp" &&
+    mv "$tmp" "$FILONE_METRICS_DIR/role.prom"
 }
 
 # Stop a script that runs or provisions the apps on a machine without the
