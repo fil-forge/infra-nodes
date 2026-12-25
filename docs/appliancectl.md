@@ -29,11 +29,15 @@ calls below:
 | This machine's OpenBao | its API on the unix socket `/run/fil-one/bao/api.sock`, which only root and OpenBao's own user can open |
 | A peer's OpenBao | its API over HTTPS on port 8210. The client trusts the certificate in that machine's `openbao.crt` and nothing else, not the system's certificate authorities either |
 | Docker | the engine's API on its socket, or at `DOCKER_HOST` when that is set. The client negotiates the API version and needs 1.40 or later |
-| systemd | D-Bus |
+| systemd | D-Bus on systemd's own socket, `/run/systemd/private`, or on the system bus when that socket refuses |
 
-A token travels only in a request header. A call under a token waits up to 90 seconds, and
-`BAO_CLIENT_TIMEOUT` in the environment changes that. The clients read no other `BAO_` setting,
-except `BAO_TOKEN`, which replaces the host token.
+A token travels only in a request header. `BAO_TOKEN` in the environment replaces the host token,
+except for `promote` and for the calls to a peer, which always use the host token. A call to this
+machine's OpenBao under a token waits up to 90 seconds, or for as long as `BAO_CLIENT_TIMEOUT` says.
+Nothing changes the other limits: 40 seconds for the write with which `promote` looks for a leader,
+60 seconds for a call without a token, 5 seconds for each question that finds out whether a peer was
+promoted, and 10 seconds for `rejoin` to ask whether the peer leads. The clients read no other `BAO_` setting, and use
+no proxy.
 
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
 `node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, and the `cp -a` that copies
@@ -118,4 +122,4 @@ first on `PATH`.
 That test replaces the Go clients with ones that run the suite's stub `docker`, `systemctl` and
 `curl`, so the suite checks the port's calls as it checks the script's. The tests in
 `appliancectl/internal` cover the OpenBao and Docker clients themselves, against servers in the test.
-Nothing runs the D-Bus calls against a real systemd.
+The D-Bus calls run against a stand-in too, never against a real systemd.
