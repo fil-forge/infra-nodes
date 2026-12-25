@@ -1,6 +1,7 @@
 package blobsync
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,12 +9,22 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
 
-const claimService = "filone-claim.service"
+const (
+	claimService = "filone-claim.service"
+
+	// What a pass leaves free on the data directory's disk, which the control
+	// volume may share: OpenBao and Postgres stop working on a full one.
+	reserveBytes = 50 << 30
+	// How often a pass looks. The reserve is far more than a link writes in
+	// this time.
+	reserveCheck = 5 * time.Second
+)
 
 var (
 	transferredPattern = regexp.MustCompile(`(?m)^Total transferred file size: ([0-9]+) bytes`)
@@ -92,7 +103,7 @@ type pass struct {
 	h        *node.Host
 	lock     *os.File
 	start    time.Time
-	exit     int // rsync's, or -1 when the pass ended before rsync ran
+	exit     int // rsync's, or -1 when the pass copied nothing
 	received int64
 	// idle is a pass with nothing to pull: this machine's blobs are the node's.
 	idle bool
@@ -189,21 +200,80 @@ func (p *pass) run(peer node.Peer) error {
 	// a blob never changes, so there is no delta to look for. --delete-before,
 	// so that the space a deleted blob held is there for the new ones. .temp is
 	// where flatfs writes a blob before it renames it into place.
-	args := []string{"-rtR", "--whole-file", "--delete-before", "--exclude=.temp/", "--timeout=" + timeout,
-		"--stats", "--no-human-readable", "-e", "ssh " + strings.Join(ssh, " ")}
-	args = append(append(args, sources...), data+"/")
+	//
 	// rsync holds the lock too, so that it lasts as long as rsync does, whatever
 	// becomes of this process.
-	r := h.Exec(node.Command{Name: "rsync", Args: args, Env: []string{"LC_ALL=C"}, ExtraFiles: []*os.File{p.lock}})
-	p.exit = r.Code
-	if match := transferredPattern.FindStringSubmatch(r.Stdout); match != nil {
-		p.received, _ = strconv.ParseInt(match[1], 10, 64)
+	rsync := func(ctx context.Context, mode ...string) node.Result {
+		args := append([]string{"-rtR", "--whole-file", "--delete-before"}, mode...)
+		args = append(args, "--exclude=.temp/", "--timeout="+timeout,
+			"--stats", "--no-human-readable", "-e", "ssh "+strings.Join(ssh, " "))
+		args = append(append(args, sources...), data+"/")
+		r := h.Exec(node.Command{Name: "rsync", Args: args, Env: []string{"LC_ALL=C"},
+			ExtraFiles: []*os.File{p.lock}, Context: ctx})
+		p.exit = r.Code
+		return r
 	}
 	// 24: files that were listed had gone when rsync came to send them, as when
 	// Piri deletes blobs during a pass.
-	if r.Code != 0 && r.Code != 24 {
+	failed := func(r node.Result) error {
+		if r.Code == 0 || r.Code == 24 {
+			return nil
+		}
 		fmt.Fprint(h.Err, r.Stderr)
 		return fmt.Errorf("rsync ended with status %d, so the copy is not known to be complete", r.Code)
+	}
+
+	free, err := h.FreeBytes(data)
+	if err != nil {
+		return err
+	}
+	if free < reserveBytes {
+		// --existing and --ignore-existing together copy nothing, so this only
+		// deletes what the other machine no longer has, which may make room.
+		if err := failed(rsync(context.Background(), "--existing", "--ignore-existing")); err != nil {
+			return err
+		}
+		p.exit = -1
+		if free, err = h.FreeBytes(data); err != nil {
+			return err
+		}
+	}
+	if free < reserveBytes {
+		return fmt.Errorf("the data directory %s has %d GiB free, under the reserve of %d GiB, so no blob is copied until there is room",
+			data, free>>30, reserveBytes>>30)
+	}
+
+	// The pass is stopped once the disk falls under the reserve, or can no
+	// longer be measured.
+	ctx, stop := context.WithCancel(context.Background())
+	var low atomic.Bool
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		for {
+			if free, err := h.FreeBytes(data); err != nil || free < reserveBytes {
+				low.Store(true)
+				stop()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(reserveCheck):
+			}
+		}
+	}()
+	r := rsync(ctx)
+	stop()
+	<-watched
+	if match := transferredPattern.FindStringSubmatch(r.Stdout); match != nil {
+		p.received, _ = strconv.ParseInt(match[1], 10, 64)
+	}
+	if low.Load() {
+		return fmt.Errorf("stopped the pass: the data directory %s fell under its reserve of %d GiB free", data, reserveBytes>>30)
+	}
+	if err := failed(r); err != nil {
+		return err
 	}
 	// The copy holds every blob the other machine had when the pass started.
 	stamp := p.start.UTC().Format(time.RFC3339) + "\n"
@@ -242,7 +312,7 @@ func (p *pass) report() error {
 	}
 	b.WriteString(gauge("piri_blob_sync_seeding", seedingHelp, seeding))
 	b.WriteString(gauge("piri_blob_sync_last_pass_timestamp_seconds", "Unix time the last pass ended.", end.Unix()))
-	b.WriteString(gauge("piri_blob_sync_last_pass_exit_code", "rsync's exit status in the last pass, or -1 when the pass ended before rsync ran.", int64(p.exit)))
+	b.WriteString(gauge("piri_blob_sync_last_pass_exit_code", "rsync's exit status in the last pass, or -1 when the pass copied nothing.", int64(p.exit)))
 	b.WriteString(gauge("piri_blob_sync_pass_duration_seconds", "How long the last pass took.", int64(end.Sub(p.start).Seconds())))
 	b.WriteString(gauge("piri_blob_sync_pass_received_bytes", "Bytes of the files the last pass copied.", p.received))
 	return node.WriteDurably(promFile(p.h), b.String(), 0o644, nil)

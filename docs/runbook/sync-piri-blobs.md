@@ -30,6 +30,9 @@ last pass ended. Reconcile enables the timer once a machine has its key and trus
   machine holds the role, the next pass makes this one a copy of it. Every claim of the role is
   recorded in `active-role-claimed` on the control volume, and a machine that claimed since its
   last pull is the one that ran the apps last, however it gave the role up.
+- A pass leaves 50 GiB free on the disk of the data directory, which the control volume may share
+  with OpenBao and Postgres. Under that it copies nothing and only deletes what the other machine
+  deleted, which may make room; a pass that reaches it while copying is stopped.
 - A machine's first copy takes hours. Until its first pass succeeds the machine holds
   `blob-sync-seeding` on its control volume, and refuses to serve: a partial copy must not become
   the source that the full one is cut down to.
@@ -151,7 +154,8 @@ journalctl -u filone-blob-sync.service -n 50
 | Exit code | Meaning |
 |---|---|
 | 0, 24 | The pass succeeded. 24 means blobs were deleted on the other machine while it ran |
-| -1 | The pass copied nothing. The journal says why: no key, the other machine's host key not installed, the data directory not mounted, a Piri running on a machine without the role, or both machines saying that they ran the apps last |
+| -1 | The pass copied nothing. The journal says why: no key, the other machine's host key not installed, the data directory not mounted, a Piri running on a machine without the role, both machines saying that they ran the apps last, or less than the reserve free on the disk |
+| 20 | The pass was stopped because the disk reached its reserve while it copied |
 | 255 | SSH could not connect: port 22 is closed between the machines, the other machine does not trust this one's key, or it serves another host key than the committed one |
 | 12 | The other machine refused. Its reason follows `refusing to serve blobs:` in the journal: it did not run the apps last, its apps are still stopping or its systemd does not say whether they have, its first copy never finished, or a store has no `SHARDING` file |
 | 23 | Some files could not be read or written, such as on a full disk |
