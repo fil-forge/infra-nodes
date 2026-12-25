@@ -64,10 +64,15 @@ filone_init() {
   FILONE_REPLICATION_ROLE=replicator FILONE_POSTGRES_PORT=5432 FILONE_POSTGRES_UID=999
   POSTGRES_ADDRESS="$STUB_OWN_ADDRESS"
 }
-take_deploy_lock() { echo "take deploy lock" >>"$STUB_STATE/calls"; }
+# while-waiting, when a case leaves one, is what happens on the machine while
+# the script waits for the lock.
+take_deploy_lock() {
+  echo "take deploy lock" >>"$STUB_STATE/calls"
+  [ ! -x "$STUB_STATE/while-waiting" ] || "$STUB_STATE/while-waiting"
+}
 is_active_role_enforced() { [ "$STUB_ROLE" -eq 1 ]; }
 machine_runs_postgres() { [ "$STUB_POSTGRES" -eq 1 ]; }
-machine_is_active() { [ "$STUB_ACTIVE" -eq 1 ]; }
+machine_is_active() { [ "$STUB_ACTIVE" -eq 1 ] || [ -e "$STUB_STATE/became-active" ]; }
 postgres_peer_link() { [ -n "$POSTGRES_ADDRESS" ]; }
 machine_setting() { [ "$2 $3" != "a POSTGRES_ADDRESS" ] || printf '%s' "$STUB_PRIMARY_ADDRESS"; }
 is_ipv4() { [[ "$1" =~ ^[0-9.]+$ ]]; }
@@ -183,6 +188,32 @@ show_output_on_failure() {
   [ "$failures" -eq "$1" ] && return 0
   sed 's/^/       | /' "$STUB_STATE/output"
 }
+
+setup "a seed that waited for another seed to finish"
+cat >"$STUB_STATE/while-waiting" <<'WAIT'
+#!/usr/bin/env bash
+mkdir -p "$STUB_STATE/postgresql/18/docker"
+echo 18 >"$STUB_STATE/postgresql/18/docker/PG_VERSION"
+touch "$STUB_STATE/postgresql/18/docker/standby.signal"
+echo cid-postgres >"$STUB_STATE/container"
+WAIT
+chmod +x "$STUB_STATE/while-waiting"
+seed a
+check "succeeds" succeeded
+check "takes no base backup over the standby that is there" not_called "pg_basebackup"
+check "and leaves no marker beside it" [ ! -e "$STUB_STATE/postgresql/seed-in-progress" ]
+check "says the cluster is a standby's already" said "holds a standby's cluster already"
+
+setup "a machine that took the active role while the seed waited"
+cat >"$STUB_STATE/while-waiting" <<'WAIT'
+#!/usr/bin/env bash
+touch "$STUB_STATE/became-active"
+WAIT
+chmod +x "$STUB_STATE/while-waiting"
+seed a
+check "fails" failed
+check "says its Postgres is the primary" said "holds the active role"
+check "takes no base backup" not_called "pg_basebackup"
 
 before_count=$failures
 setup "an empty machine"

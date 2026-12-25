@@ -79,8 +79,6 @@ is_active_role_enforced ||
        Postgres runs the apps too, and a standby must not."
 machine_runs_postgres ||
   die "FILONE_POSTGRES=false in /etc/fil-one/node.conf keeps Postgres off this machine. Remove the line."
-! machine_is_active ||
-  die "this machine holds the active role, so its Postgres is the node's primary"
 [ "$primary" != "$FILONE_MACHINE" ] || die "this is machine $primary; name the machine to replicate from"
 postgres_peer_link ||
   die "machines/$FILONE_MACHINE/machine.env sets no POSTGRES_ADDRESS, so this machine is not on the
@@ -95,6 +93,15 @@ host_dir="$(postgres_host_dir)"
 [ -d "$host_dir" ] ||
   die "$host_dir does not exist. It is where the platform's compose.yml keeps Postgres's
        cluster; create it on the volume that is to hold the cluster."
+
+echo "=== seed Postgres on machine $FILONE_MACHINE from machine $primary ($FILONE_NODE) ==="
+# Held to the end, so no reconcile pass deploys the platform halfway. Taken
+# before the machine's state is read: the wait can be long, and a deploy or
+# another seed that ran meanwhile changes what the refusals below would find.
+take_deploy_lock
+
+! machine_is_active ||
+  die "this machine holds the active role, so its Postgres is the node's primary"
 container="$(postgres_container)" || die "could not ask Docker for the Postgres container"
 
 marker="$(postgres_seed_marker)"
@@ -117,10 +124,6 @@ elif [ -n "$leftover" ]; then
        This script never moves or deletes a cluster. If the data is what a base backup
        that was killed left behind, empty the directory and run this again."
 fi
-
-echo "=== seed Postgres on machine $FILONE_MACHINE from machine $primary ($FILONE_NODE) ==="
-# Held to the end, so no reconcile pass deploys the platform halfway.
-take_deploy_lock
 
 echo "[1/3] The peer link"
 prepare_postgres_peer_link
