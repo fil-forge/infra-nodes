@@ -18,9 +18,9 @@ import (
 const (
 	claimService = "filone-claim.service"
 
-	// What a pass leaves free on the data directory's disk, which the control
+	// ReserveBytes is what a pass leaves free on the data directory's disk, which the control
 	// volume may share: OpenBao and Postgres stop working on a full one.
-	reserveBytes = 50 << 30
+	ReserveBytes = 50 << 30
 	// How often a pass looks. The reserve is far more than a link writes in
 	// this time.
 	reserveCheck = 5 * time.Second
@@ -43,9 +43,9 @@ func forget(h *node.Host) error {
 	return nil
 }
 
-// runsApps reports whether this machine runs the apps or is about to: it holds
+// RunsApps reports whether this machine runs the apps or is about to: it holds
 // the role, its apps gate is open, or its claim is starting or stopping them.
-func runsApps(h *node.Host) (bool, error) {
+func RunsApps(h *node.Host) (bool, error) {
 	active, err := h.IsActive()
 	if err != nil || active || node.IsOpen(h.AppsGate()) {
 		return true, err
@@ -80,7 +80,7 @@ func Pull(h *node.Host) error {
 		return fmt.Errorf("another pass, or a claim of the active role, holds %s", h.Path(lockFile))
 	}
 	defer lock.Close()
-	runs, err := runsApps(h)
+	runs, err := RunsApps(h)
 	if err != nil {
 		return err
 	}
@@ -227,7 +227,7 @@ func (p *pass) run(peer node.Peer) error {
 	if err != nil {
 		return err
 	}
-	if free < reserveBytes {
+	if free < ReserveBytes {
 		// --existing and --ignore-existing together copy nothing, so this only
 		// deletes what the other machine no longer has, which may make room.
 		if err := failed(rsync(context.Background(), "--existing", "--ignore-existing")); err != nil {
@@ -238,9 +238,9 @@ func (p *pass) run(peer node.Peer) error {
 			return err
 		}
 	}
-	if free < reserveBytes {
+	if free < ReserveBytes {
 		return fmt.Errorf("the data directory %s has %d GiB free, under the reserve of %d GiB, so no blob is copied until there is room",
-			data, free>>30, reserveBytes>>30)
+			data, free>>30, ReserveBytes>>30)
 	}
 
 	// The pass is stopped once the disk falls under the reserve, or can no
@@ -251,7 +251,7 @@ func (p *pass) run(peer node.Peer) error {
 	go func() {
 		defer close(watched)
 		for {
-			if free, err := h.FreeBytes(data); err != nil || free < reserveBytes {
+			if free, err := h.FreeBytes(data); err != nil || free < ReserveBytes {
 				low.Store(true)
 				stop()
 				return
@@ -270,7 +270,7 @@ func (p *pass) run(peer node.Peer) error {
 		p.received, _ = strconv.ParseInt(match[1], 10, 64)
 	}
 	if low.Load() {
-		return fmt.Errorf("stopped the pass: the data directory %s fell under its reserve of %d GiB free", data, reserveBytes>>30)
+		return fmt.Errorf("stopped the pass: the data directory %s fell under its reserve of %d GiB free", data, ReserveBytes>>30)
 	}
 	if err := failed(r); err != nil {
 		return err
@@ -292,6 +292,15 @@ const seedingHelp = "1 while this machine's copy of the Piri blobs has never bee
 // has succeeded, or the copy is marked as being built again.
 func isSeeding(h *node.Host) bool { return !exists(pulledStamp(h)) || exists(seedingMarker(h)) }
 
+// ReadCopy reads how complete this machine's copy is: the time it is complete up
+// to, which is zero when no pass left one that can be read, and whether it is
+// seeding.
+func ReadCopy(h *node.Host) (until time.Time, seeding bool) {
+	content, _ := os.ReadFile(pulledStamp(h))
+	until, _ = time.Parse(time.RFC3339, strings.TrimSpace(string(content)))
+	return until, isSeeding(h)
+}
+
 func gauge(name, help string, value int64) string {
 	return fmt.Sprintf("# HELP %[1]s %[2]s\n# TYPE %[1]s gauge\n%[1]s %[3]d\n", name, help, value)
 }
@@ -302,13 +311,11 @@ func (p *pass) report() error {
 	end := p.h.Now()
 	var b strings.Builder
 	seeding := int64(0)
-	if isSeeding(p.h) {
+	if until, partial := ReadCopy(p.h); partial {
 		seeding = 1
-	} else if content, err := os.ReadFile(pulledStamp(p.h)); err == nil {
-		if until, err := time.Parse(time.RFC3339, strings.TrimSpace(string(content))); err == nil {
-			b.WriteString(gauge("piri_blob_sync_complete_until_timestamp_seconds",
-				"Unix time this machine's copy of the Piri blobs is complete up to: the start of its last pass that succeeded.", until.Unix()))
-		}
+	} else if !until.IsZero() {
+		b.WriteString(gauge("piri_blob_sync_complete_until_timestamp_seconds",
+			"Unix time this machine's copy of the Piri blobs is complete up to: the start of its last pass that succeeded.", until.Unix()))
 	}
 	b.WriteString(gauge("piri_blob_sync_seeding", seedingHelp, seeding))
 	b.WriteString(gauge("piri_blob_sync_last_pass_timestamp_seconds", "Unix time the last pass ended.", end.Unix()))

@@ -78,6 +78,19 @@ func TestDockerChangesAContainerWithTheEnginesDefaults(t *testing.T) {
 	}
 }
 
+func TestDockerSaysWhetherItHasAnImage(t *testing.T) {
+	docker, _ := newEngine(t, map[string]string{"GET /images/any/image:main@sha256:1/json": `{"Id":"sha256:2"}`})
+	for image, want := range map[string]string{"any/image:main@sha256:1": "true <nil>", "any/missing": "false <nil>"} {
+		if has, err := docker.HasImage(image); fmt.Sprint(has, " ", err) != want {
+			t.Errorf("%s: %t %v, not %s", image, has, err, want)
+		}
+	}
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
+	if has, err := newDocker().HasImage("any/image"); has || err == nil {
+		t.Errorf("an engine that does not answer: %t %v", has, err)
+	}
+}
+
 func TestDockerListsTheRunningContainersByTheirOwnNames(t *testing.T) {
 	// Without all=1 the engine lists only the ones that run.
 	docker, _ := newEngine(t, map[string]string{"GET /containers/json": `[{"Names":["/other/link","/first"]},{"Names":["/second"]}]`})

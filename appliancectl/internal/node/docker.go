@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
 )
 
@@ -23,6 +24,8 @@ type Docker interface {
 	ListRunning() ([]string, error)
 	// ListProject names the containers of a compose project, running or not.
 	ListProject(project string) ([]string, error)
+	// HasImage reports whether an image is on this machine.
+	HasImage(image string) (bool, error)
 }
 
 // dockerEngine is the engine DOCKER_HOST names, or the one on this machine. It
@@ -99,6 +102,18 @@ func (d dockerEngine) ListProject(project string) ([]string, error) {
 		All:     true,
 		Filters: client.Filters{}.Add("label", "com.docker.compose.project="+project),
 	})
+}
+
+func (d dockerEngine) HasImage(image string) (bool, error) {
+	engine, err := d.client()
+	if err != nil {
+		return false, err
+	}
+	_, err = engine.ImageInspect(context.Background(), image)
+	if errdefs.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (d dockerEngine) list(options client.ContainerListOptions) ([]string, error) {

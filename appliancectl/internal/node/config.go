@@ -2,9 +2,11 @@ package node
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -128,7 +130,7 @@ func (h *Host) Init() error {
 			return err
 		}
 	}
-	return nil
+	return h.ensurePrivateDir(h.PostgresSocketDir(), PostgresUID)
 }
 
 func (h *Host) secretsDir() string { return h.path("/run/fil-one/secrets") }
@@ -238,6 +240,25 @@ func checkImagePins(path string) error {
 	return nil
 }
 
+// ListAppsImages lists the images the node's apps project pins, leaving out a
+// pin that is empty or PLACEHOLDER, which is not set. A machine cannot override
+// them. apps_pin in scripts/host/lib.sh reads the same file.
+func (h *Host) ListAppsImages() ([]string, error) {
+	content, err := os.ReadFile(filepath.Join(h.NodeDir, "apps", "versions.env"))
+	if err != nil {
+		return nil, err
+	}
+	pins := map[string]string{}
+	for _, line := range strings.Split(string(content), "\n") {
+		if imagePinPattern.MatchString(line) {
+			name, image, _ := strings.Cut(line, "=")
+			pins[name] = image
+		}
+	}
+	maps.DeleteFunc(pins, func(_, image string) bool { return image == "" || image == "PLACEHOLDER" })
+	return slices.Compact(slices.Sorted(maps.Values(pins))), nil
+}
+
 // IsMounted reports whether a directory is on another filesystem than the root
 // one. fstab mounts the volumes nofail, so a volume that does not attach leaves
 // an empty directory on the root disk.
@@ -248,6 +269,39 @@ func (h *Host) IsMounted(dir string) bool {
 	}
 	root, err := h.Device("/")
 	return err == nil && own != root
+}
+
+// mountinfo writes a space, a tab, a newline and a backslash in a path as octal.
+var mountPointEscapes = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
+// FindFilesystem finds the filesystem a directory is on: its type, such as zfs,
+// and its source, which is the dataset for ZFS and a device for most others.
+func (h *Host) FindFilesystem(dir string) (kind, source string, err error) {
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", "", err
+	}
+	path := h.path("/proc/self/mountinfo")
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", err
+	}
+	longest := ""
+	for _, line := range strings.Split(string(content), "\n") {
+		mount, filesystem, _ := strings.Cut(line, " - ")
+		mounted, on := strings.Fields(mount), strings.Fields(filesystem)
+		if len(mounted) < 5 || len(on) < 2 {
+			continue
+		}
+		point := strings.TrimSuffix(mountPointEscapes.Replace(mounted[4]), "/") + "/"
+		// Of two mounts at one point, the later one covers the earlier.
+		if strings.HasPrefix(dir+"/", point) && len(point) >= len(longest) {
+			longest, kind, source = point, on[0], on[1]
+		}
+	}
+	if longest == "" {
+		return "", "", fmt.Errorf("%s lists no filesystem for %s", path, dir)
+	}
+	return kind, source, nil
 }
 
 // isMountRoot reports whether a directory is a mount point, such as a ZFS
