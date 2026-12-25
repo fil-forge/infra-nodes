@@ -76,6 +76,7 @@ set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
+MAX_HOLD_MINUTES=1440
 command="${1:-watch}" hold_minutes=""
 case "$command" in
   watch) [ "$#" -le 1 ] || die "unknown argument: $2" ;;
@@ -88,7 +89,7 @@ case "$command" in
       die "pass how many minutes to hold for, such as: $(basename "$0") hold 30"
     # A hold that outlives the work it was for leaves the node asynchronous
     # with nobody watching.
-    [ "$2" -le 1440 ] || die "a hold lasts a day at most; $2 minutes is longer"
+    [ "$2" -le "$MAX_HOLD_MINUTES" ] || die "a hold lasts a day at most; $2 minutes is longer"
     hold_minutes="$2"
     ;;
   release) [ "$#" -eq 1 ] || die "release takes no argument" ;;
@@ -311,6 +312,12 @@ case "$command" in
     ;;
 esac
 hold_until="$(read_count hold-until)"
+if [ -n "$hold_until" ] && [ "$hold_until" -gt $((now + MAX_HOLD_MINUTES * 60)) ]; then
+  # No hold ends that far ahead, so the clock was set back since it was
+  # stored. Kept, it would hold for as long as the step.
+  echo "The hold is forgotten: it ends further ahead than a hold can last, so the clock was set back since it was set."
+  hold_until="$now"
+fi
 if [ -n "$hold_until" ] && [ "$now" -ge "$hold_until" ]; then
   forget_count hold-until
   hold_until=""

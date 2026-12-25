@@ -592,6 +592,32 @@ check "and no longer reporting it" not grep -q '^postgres_replication_hold_until
 show_output_on_failure "$before"
 
 before=$failures
+setup "a hold, when the clock is then set back by more than a hold can last"
+watch hold 30
+forget_calls
+standby "" streaming report-2
+at -604800
+watch
+check "is forgotten: kept, it would last as long as the step" test -z "$(held_until)"
+check "says so" said "the clock was set back"
+watch_at -604780 report-3
+watch_at -604769 report-4
+check "and the watcher restores synchronous mode once the standby has been healthy for the set time" restored
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold, when the clock is then set back by less than a hold can last"
+watch hold 30
+forget_calls
+standby "" streaming report-2
+at -3600
+watch
+watch_at -3500 report-3
+check "is kept, since a hold may end that far ahead" test "$(held_until)" = "$((T0 + 1800))"
+check "and the primary stays asynchronous" changed_nothing
+show_output_on_failure "$before"
+
+before=$failures
 setup "a hold that is released early"
 watch hold 60
 forget_calls
