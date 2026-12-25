@@ -94,14 +94,36 @@ The standby's `postgresql.auto.conf` can hold more than one `primary_conninfo` l
 copies the primary's file, which keeps the line from when that machine was itself a standby, and
 adds its own at the end. Postgres uses the last one.
 
+## Before stopping a standby on purpose
+
+A standby that stops while the primary is synchronous stalls every write on the node for 30 to 40
+seconds, until the watcher falls back. A merge that recreates the standby's Postgres, such as a new
+image or a changed setting, is such a stop: its next reconcile pass makes it. Before a planned stop
+or reboot of the standby, or such a merge, put a hold on the primary, for longer than the work
+takes:
+
+```sh
+scripts/host/postgres-sync.sh hold 30
+```
+
+The command returns once Postgres has applied the switch, which it confirms with a checkpoint, so
+it can take as long as one does. From then the primary commits alone and stays that way for 30
+minutes, whatever the standby does. If it fails, do not stop the standby: its message says whether
+the hold was stored, and running it again until it succeeds is safe either way.
+`scripts/host/postgres-sync.sh release` ends the hold sooner. After either, the primary waits for
+the standby again once it has been healthy for 30 seconds. While the hold lasts, "Postgres primary
+commits without its standby" fires: the writes made then are on the primary alone.
+
 ## A standby that fell too far behind
 
 The primary keeps the WAL a missing standby still needs, up to `max_slot_wal_keep_size`. A standby
 that was away for longer cannot catch up by streaming: its log says the requested WAL segment has
 been removed, and its slot on the primary is lost. Seed it again:
 
-1. On the standby, stop reconcile, which would start a stopped Postgres again, then stop Postgres
-   and move its cluster aside. Move it within the volume it is on, so nothing is copied: on
+1. The primary is asynchronous already, since its standby is away. If it is not, because the
+   standby went away within the last minute, put a hold on it first: the copy streams under the
+   standby's name, and the primary's commits would wait on it. On the standby, stop reconcile,
+   which would start a stopped Postgres again, then stop Postgres and move its cluster aside. Move it within the volume it is on, so nothing is copied: on
    staging's machine `b` that is `/mnt/dbstorage`. Delete it once the new one streams.
 
    ```sh

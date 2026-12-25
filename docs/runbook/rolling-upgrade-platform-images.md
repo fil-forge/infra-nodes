@@ -9,7 +9,9 @@ else. [The machines record](../decisions/2026-12-machines-of-a-node.md) says why
 deploy. Postgres moves this way by minor versions only: streaming replication needs both machines
 on one major version, so a major upgrade is its own procedure.
 
-1. Pin the new image on the standby, staging's machine `b` today:
+1. Pin the new image on the standby, staging's machine `b` today. For a Postgres image, first put
+   a hold on the primary, so that the standby's restart does not stall the node's writes
+   ([Before stopping a standby on purpose](seed-postgres-standby.md#before-stopping-a-standby-on-purpose)):
 
    ```sh
    # nodes/staging/eu-central-3/machines/b/platform-versions.env

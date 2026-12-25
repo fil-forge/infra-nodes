@@ -31,6 +31,12 @@
 # On a standby it changes nothing: after a promotion the new primary's own
 # copy takes over. It never promotes, stops or restarts anything.
 #
+# Before a standby is stopped on purpose, `hold <minutes>` on the primary
+# switches it to asynchronous replication at once and keeps it there until the
+# time is up, so that the stop stalls no write. `release` ends a hold early.
+# After either, the primary waits for the standby again once it has been
+# healthy for the usual time. A hold is forgotten at a reboot.
+#
 # It reports to Alloy's textfile collector, as postgres_replication.prom:
 #
 #   postgres_replication_primary                 1 on a primary, 0 on a standby
@@ -47,6 +53,9 @@
 #   postgres_replication_last_switch_timestamp_seconds
 #                                                when this machine last
 #                                                switched, since its last boot
+#   postgres_replication_hold_until_timestamp_seconds
+#                                                when a hold ends, while one
+#                                                lasts
 #
 # A standby reports the first alone. A machine that publishes no Postgres to
 # its peers, or whose node.conf turns Postgres off, gets no file, and a
@@ -59,18 +68,31 @@
 # hand, as root, to act now.
 #
 # Usage:
-#   scripts/host/postgres-sync.sh
+#   scripts/host/postgres-sync.sh                   one run of the watcher
+#   scripts/host/postgres-sync.sh hold <minutes>    asynchronous for that long
+#   scripts/host/postgres-sync.sh release           end a hold
 set -euo pipefail
 
 # shellcheck source=lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
-case "${1:-}" in
-  "") ;;
+MAX_HOLD_MINUTES=1440
+command="${1:-watch}" hold_minutes=""
+case "$command" in
+  watch) [ "$#" -le 1 ] || die "unknown argument: $2" ;;
   -h | --help)
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
     exit 0
     ;;
+  hold)
+    [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] && [ "$#" -eq 2 ] ||
+      die "pass how many minutes to hold for, such as: $(basename "$0") hold 30"
+    # A hold that outlives the work it was for leaves the node asynchronous
+    # with nobody watching.
+    [ "$2" -le "$MAX_HOLD_MINUTES" ] || die "a hold lasts a day at most; $2 minutes is longer"
+    hold_minutes="$2"
+    ;;
+  release) [ "$#" -eq 1 ] || die "release takes no argument" ;;
   *) die "unknown argument: $1" ;;
 esac
 [ "$(id -u)" -eq 0 ] || die "must run as root"
@@ -88,10 +110,15 @@ filone_init
 PROM="$FILONE_METRICS_DIR/postgres_replication.prom"
 watching=1
 { postgres_peer_link && machine_runs_postgres; } || watching=0
+if [ "$watching" -eq 0 ] && [ "$command" != watch ]; then
+  rm -f "$PROM"
+  die "this machine publishes no Postgres to the node's other machines"
+fi
 
 container="$(postgres_container)" || die "could not ask Docker for the Postgres container"
 if [ -z "$container" ]; then
   [ "$watching" -eq 1 ] || rm -f "$PROM"
+  [ "$command" = watch ] || die "Postgres is not running on this machine"
   exit 0
 fi
 
@@ -107,6 +134,17 @@ for peer in $peers; do
 done
 [[ "$wanted" != *,* ]] || wanted="FIRST 1 ($wanted)"
 [ -n "$peer_list" ] || peer_list="''"
+
+# One run at a time, from the read below to the change: the timer's run and a
+# hold each read the setting, decide and change it, and a run that decided
+# before a hold must not restore synchronous mode after the hold has answered.
+# The lock is beside the counts' directory, which a standby removes.
+lock="$FILONE_POSTGRES_SYNC_DIR.lock"
+install -d -m 0700 "$(dirname "$lock")"
+exec 8>"$lock"
+flock -w 10 8 ||
+  die "another run has held $lock for 10s, so this one changed nothing.
+       'fuser -v $lock' names the process holding it."
 
 psql_admin() { # psql_admin <statement>
   postgres_docker exec -e PGOPTIONS='-c statement_timeout=5s' "$container" \
@@ -173,6 +211,8 @@ if [ "$in_recovery" = t ]; then
   else
     rm -f "$PROM"
   fi
+  [ "$command" = watch ] ||
+    die "this machine's Postgres is a standby, which waits for no one. Run it on the machine whose Postgres is the primary."
   exit 0
 fi
 [ "$in_recovery" = f ] || die "Postgres did not say whether it is in recovery: '$in_recovery'"
@@ -257,6 +297,32 @@ else
   fi
 fi
 
+# A hold: until when the primary stays asynchronous whatever the standby does.
+case "$command" in
+  hold)
+    write_count hold-until $((now + hold_minutes * 60))
+    # A count that is not stored only costs the watcher a run. This one is
+    # what the answer below promises.
+    [ "$(read_count hold-until)" = "$((now + hold_minutes * 60))" ] ||
+      die "could not store the hold in $FILONE_POSTGRES_SYNC_DIR, so synchronous replication is not on hold: do not stop the standby"
+    ;;
+  release)
+    forget_count hold-until
+    echo "The hold is released: the primary waits for its standby again once it has been healthy for $FILONE_POSTGRES_SYNC_SETTLE seconds."
+    ;;
+esac
+hold_until="$(read_count hold-until)"
+if [ -n "$hold_until" ] && [ "$hold_until" -gt $((now + MAX_HOLD_MINUTES * 60)) ]; then
+  # No hold ends that far ahead, so the clock was set back since it was
+  # stored. Kept, it would hold for as long as the step.
+  echo "The hold is forgotten: it ends further ahead than a hold can last, so the clock was set back since it was set."
+  hold_until="$now"
+fi
+if [ -n "$hold_until" ] && [ "$now" -ge "$hold_until" ]; then
+  forget_count hold-until
+  hold_until=""
+fi
+
 # --- The switch --------------------------------------------------------------
 
 # set_names <value, or "" to clear> <what stays true if it fails>
@@ -273,7 +339,7 @@ set_names() {
 synchronous=1
 if [ -z "$names" ]; then
   synchronous=0
-  if [ -n "$wanted" ] && [ "$healthy" -eq 1 ] &&
+  if [ -z "$hold_until" ] && [ -n "$wanted" ] && [ "$healthy" -eq 1 ] &&
     [ $((now - healthy_since)) -ge "$FILONE_POSTGRES_SYNC_SETTLE" ]; then
     set_names "$wanted" "the primary still commits alone"
     synchronous=1
@@ -283,6 +349,11 @@ elif [ "$names" != "$wanted" ]; then
   set_names "" "commits still wait for a standby that '$names' does not name"
   synchronous=0
   echo "synchronous_standby_names was '$names', which names no standby of this node: cleared, and the primary now commits alone (asynchronous replication)"
+elif [ -n "$hold_until" ]; then
+  set_names "" "commits still wait for the standby"
+  synchronous=0
+  [ "$command" = hold ] ||
+    echo "synchronous replication is on hold: cleared synchronous_standby_names again, and the primary commits alone (asynchronous replication)"
 elif [ "$available" -eq 0 ]; then
   silent=$((now - unavailable_since))
   if [ "$silent" -ge "$FILONE_POSTGRES_SYNC_SILENCE" ]; then
@@ -308,8 +379,51 @@ report=(
 switched="$(read_count last-switch)"
 [ -z "$switched" ] || report+=("$(gauge postgres_replication_last_switch_timestamp_seconds "$switched" \
   "When this machine last switched between synchronous and asynchronous replication, Unix time.")")
+[ -z "$hold_until" ] || report+=("$(gauge postgres_replication_hold_until_timestamp_seconds "$hold_until" \
+  "When the hold that keeps the primary asynchronous ends, Unix time.")")
 if [ "$watching" -eq 1 ]; then
   write_report "${report[@]}"
 else
   rm -f "$PROM"
+fi
+
+# A hold answers only once it holds. Postgres applies a changed setting when
+# its checkpointer next looks, which a checkpoint in progress delays, and until
+# then a new commit waits for the standby, though none may be waiting now. So
+# two things are checked. A new session sees the setting cleared: Postgres has
+# read it and told the checkpointer. Then a checkpoint asked for now ends only
+# once the checkpointer has been round its loop, where it applies the setting
+# before anything else. The lock is given up first: from here this only waits,
+# and the timer's runs should not queue behind a long checkpoint. Docker is
+# called without postgres_docker's limit, which is shorter than a checkpoint.
+if [ "$command" = hold ]; then
+  exec 8>&-
+  seen="$(psql_admin "SHOW synchronous_standby_names")" ||
+    die "could not ask Postgres which setting it has read, so the switch is not confirmed: do not
+       stop the standby yet. The hold is stored; run this again."
+  [ -z "$seen" ] ||
+    die "Postgres has not read the cleared setting yet, it still says '$seen': do not stop the
+       standby. The hold is stored; run this again."
+  docker exec -e PGOPTIONS='-c statement_timeout=120s' "$container" \
+    timeout 130 psql -X -U admin -d admin -v ON_ERROR_STOP=1 -qAt -c CHECKPOINT >/dev/null ||
+    die "could not confirm that Postgres has applied the switch: the checkpoint that shows it did not
+       finish within two minutes. Do not stop the standby yet. The hold is stored; run this again."
+  # The wait can outlast a short hold, and the lock was given up for it: a run
+  # of the timer may have ended the hold and restored synchronous mode
+  # meanwhile. Under the lock again, so that none does between this look and
+  # the answer.
+  exec 8>"$lock"
+  flock -w 10 8 ||
+    die "another run has held $lock for 10s, so the hold could not be checked again: do not stop the
+       standby. Run this again."
+  held_until=$((now + hold_minutes * 60))
+  { [ "$(read_count hold-until)" = "$held_until" ] && [ "$(date +%s)" -lt "$held_until" ]; } ||
+    die "the hold ended while its switch was being confirmed, so synchronous replication may be back:
+       do not stop the standby. Run this again, with a hold longer than a checkpoint takes."
+  seen="$(psql_admin "SHOW synchronous_standby_names")" ||
+    die "could not ask Postgres which setting it has now: do not stop the standby. Run this again."
+  [ -z "$seen" ] ||
+    die "synchronous replication is back, the setting says '$seen': do not stop the standby. The
+       watcher clears it again within seconds; run this again."
+  echo "Synchronous replication is on hold for $hold_minutes minutes: the primary commits alone, so its standby can be stopped. '$(basename "$0") release' ends the hold sooner."
 fi
