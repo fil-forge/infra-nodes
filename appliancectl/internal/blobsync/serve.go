@@ -110,6 +110,11 @@ func Serve(h *node.Host) error {
 	if !ran {
 		return errors.New("refusing to serve blobs: this machine did not run the apps last, so its blobs are a copy")
 	}
+	// The apps write until the claim's release has stopped them, so a pass
+	// taken now would pass for the last one before a switchover.
+	if claimState(h) == "deactivating" {
+		return errors.New("refusing to serve blobs: this machine is giving up the active role and its apps are still stopping")
+	}
 	if exists(seedingMarker(h)) {
 		return fmt.Errorf("refusing to serve blobs: this machine never finished its first copy of them. %s says what to do", runbook)
 	}
