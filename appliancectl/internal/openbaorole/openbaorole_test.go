@@ -100,7 +100,7 @@ func newCluster(t *testing.T, own string) *cluster {
 
 	h := node.New()
 	run := h.Run
-	h.Docker, h.Systemd = docker{c}, systemd{c}
+	h.Docker, h.Systemd = docker{cluster: c}, systemd{c}
 	peerAddress := strings.TrimSuffix(c.address[peer], "8201") + node.OpenBaoAPIPort
 	h.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		var api *httptest.Server
@@ -206,7 +206,12 @@ func (c *cluster) answer(command node.Command) node.Result {
 	return fails(127, "")
 }
 
-type docker struct{ *cluster }
+// docker answers what the OpenBao commands ask; a call of another command
+// panics.
+type docker struct {
+	node.Docker
+	*cluster
+}
 
 func (d docker) IsRunning(string) (bool, error) { return d.running, nil }
 

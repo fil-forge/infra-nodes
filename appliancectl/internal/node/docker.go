@@ -1,10 +1,15 @@
 package node
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
 
@@ -21,6 +26,29 @@ type Docker interface {
 	Remove(container string) error
 	// ListProject names the containers of a compose project, running or not.
 	ListProject(project string) ([]string, error)
+	// ServiceContainer is the short id of the newest running container of a
+	// compose service, or with stopped set of the newest one, running or not. It is
+	// "" when there is none.
+	ServiceContainer(project, service string, stopped bool) (string, error)
+	// Image is the id of the image a container was created from.
+	Image(container string) (string, error)
+	Start(container string) error
+	// StopWithin gives a container some seconds to stop before the engine kills
+	// it.
+	StopWithin(container string, seconds int) error
+	Signal(container, signal string) error
+	// RunOneOff runs a container to its end, removes it and returns what it
+	// wrote to its standard output. When it fails, the error is what it wrote to
+	// its standard error.
+	RunOneOff(OneOff) (string, error)
+}
+
+// OneOff is a container that runs one program, of an image that is on this
+// machine.
+type OneOff struct {
+	Image, User, Program string
+	Args, Env            []string
+	Binds                []string // <host path>:<container path>[:ro]
 }
 
 // dockerEngine is the engine DOCKER_HOST names, or the one on this machine. It
@@ -110,4 +138,110 @@ func (d dockerEngine) ListProject(project string) ([]string, error) {
 		}
 	}
 	return containers, nil
+}
+
+func (d dockerEngine) ServiceContainer(project, service string, stopped bool) (string, error) {
+	engine, err := d.client()
+	if err != nil {
+		return "", err
+	}
+	// The engine lists the newest first.
+	result, err := engine.ContainerList(context.Background(), client.ContainerListOptions{
+		All: stopped,
+		Filters: client.Filters{}.Add("label",
+			"com.docker.compose.project="+project, "com.docker.compose.service="+service),
+	})
+	if err != nil || len(result.Items) == 0 {
+		return "", err
+	}
+	id := result.Items[0].ID
+	return id[:min(len(id), 12)], nil
+}
+
+func (d dockerEngine) Image(container string) (string, error) {
+	result, err := d.inspect(container)
+	return result.Container.Image, err
+}
+
+func (d dockerEngine) Start(container string) error {
+	engine, err := d.client()
+	if err != nil {
+		return err
+	}
+	_, err = engine.ContainerStart(context.Background(), container, client.ContainerStartOptions{})
+	return err
+}
+
+func (d dockerEngine) StopWithin(container string, seconds int) error {
+	engine, err := d.client()
+	if err != nil {
+		return err
+	}
+	_, err = engine.ContainerStop(context.Background(), container, client.ContainerStopOptions{Timeout: &seconds})
+	return err
+}
+
+func (d dockerEngine) Signal(container, signal string) error {
+	engine, err := d.client()
+	if err != nil {
+		return err
+	}
+	_, err = engine.ContainerKill(context.Background(), container, client.ContainerKillOptions{Signal: signal})
+	return err
+}
+
+func (d dockerEngine) RunOneOff(run OneOff) (string, error) {
+	engine, err := d.client()
+	if err != nil {
+		return "", err
+	}
+	// Ends the wait for a container that does not start.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	created, err := engine.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
+			Image: run.Image, User: run.User, Entrypoint: []string{run.Program}, Cmd: run.Args, Env: run.Env,
+			AttachStdout: true, AttachStderr: true,
+		},
+		HostConfig: &container.HostConfig{Binds: run.Binds, AutoRemove: true},
+	})
+	if err != nil {
+		return "", err
+	}
+	started := false
+	defer func() {
+		if !started {
+			_, _ = engine.ContainerRemove(context.Background(), created.ID, client.ContainerRemoveOptions{Force: true})
+		}
+	}()
+	// Both before the start, or the output and the end of a quick one are missed.
+	stream, err := engine.ContainerAttach(ctx, created.ID, client.ContainerAttachOptions{Stream: true, Stdout: true, Stderr: true})
+	if err != nil {
+		return "", err
+	}
+	defer stream.Close()
+	ended := engine.ContainerWait(ctx, created.ID, client.ContainerWaitOptions{Condition: container.WaitConditionRemoved})
+	if _, err := engine.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
+		return "", err
+	}
+	started = true
+	var stdout, stderr bytes.Buffer
+	if _, err := stdcopy.StdCopy(&stdout, &stderr, stream.Reader); err != nil {
+		return "", fmt.Errorf("could not read the container's output: %w", err)
+	}
+	select {
+	case err := <-ended.Error:
+		return "", err
+	case end := <-ended.Result:
+		if end.Error != nil {
+			return "", errors.New(end.Error.Message)
+		}
+		if end.StatusCode == 0 {
+			return stdout.String(), nil
+		}
+		if said := strings.TrimSpace(stderr.String()); said != "" {
+			return "", errors.New(said)
+		}
+		return "", fmt.Errorf("exit status %d", end.StatusCode)
+	}
 }
