@@ -77,6 +77,7 @@ func TestCheckKeepsTheAnswersOfAPeerThatStopsAnswering(t *testing.T) {
 	m := newMachine(t)
 	m.pass(0)
 	first := m.now.UTC().Format(time.RFC3339)
+	at := formatTime(m.now)
 	keptThen := m.readAnswersFile()
 	want := fmt.Sprintf(`{
   "synchronous_standby_names": {
@@ -105,7 +106,7 @@ func TestCheckKeepsTheAnswersOfAPeerThatStopsAnswering(t *testing.T) {
 		t.Errorf("a peer that does not answer changed the kept answers to\n%s", got)
 	}
 	wantOut := fmt.Sprintf("postgres_synchronous: machine a's last answer, at %[1]s, is older than 10 minutes and named this machine; now: any failure\n"+
-		"commit: machine a's commit was last read at %[1]s, over 10 minutes ago; now: dial tcp 192.0.2.10:443", first)
+		"commit: machine a's commit was last read at %[1]s, over 10 minutes ago; now: dial tcp 192.0.2.10:443", at)
 	wantOut = strings.Split(wantOut, "dial tcp")[0]
 	if !strings.HasPrefix(m.out.String(), wantOut) {
 		t.Errorf("printed\n%s\nnot\n%s", m.out.String(), wantOut)

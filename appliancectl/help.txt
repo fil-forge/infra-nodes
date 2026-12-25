@@ -10,6 +10,7 @@ Usage:
   appliancectl active-role boot | reclaim | claim | release
   appliancectl blob-sync keygen | pull
   appliancectl blob-sync install | serve
+  appliancectl standby status
   appliancectl standby check
   appliancectl version
   appliancectl --help
@@ -192,8 +193,17 @@ and tells a machine that gave up the role whether this one holds it.
 
 === standby ===
 
+  appliancectl standby status     show whether to fail over to this machine,
+                                  and what a promotion keeps
   appliancectl standby check      report whether this machine could take the
                                   active role
+
+status is for the operator, on the machine that does not hold the active role.
+It shows which paths to the other machine work and what that means, runs the
+checks below, and says how far this machine's Postgres got. It takes up to half
+a minute when the other machine does not answer, and writes nothing. It exits 0
+when every check passes, and 1 when one fails or this machine is no standby.
+docs/runbook/decide-failover.md says how to decide with it.
 
 check is what filone-standby-check.timer runs, every five minutes, on both
 machines of a node. On the one that does not hold the active role it asks

@@ -52,9 +52,13 @@ type nodeStatus struct {
 	}
 }
 
-func readNodeStatus(client *http.Client, host string) (nodeStatus, error) {
+// otherAnswer is why an answer at a public name is no status document. Whatever
+// it says, something answered there.
+type otherAnswer struct{ error }
+
+func readNodeStatus(ctx context.Context, client *http.Client, host string) (nodeStatus, error) {
 	var status nodeStatus
-	request, err := http.NewRequest(http.MethodGet, "https://"+host+"/.well-known/filone-node-status.json", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/.well-known/filone-node-status.json", nil)
 	if err != nil {
 		return status, err
 	}
@@ -64,10 +68,10 @@ func readNodeStatus(client *http.Client, host string) (nodeStatus, error) {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return status, fmt.Errorf("%s answered with status %d", host, response.StatusCode)
+		return status, otherAnswer{fmt.Errorf("%s answered with status %d", host, response.StatusCode)}
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&status); err != nil {
-		return status, fmt.Errorf("%s serves no status document: %w", host, err)
+		return status, otherAnswer{fmt.Errorf("%s serves no status document: %w", host, err)}
 	}
 	return status, nil
 }

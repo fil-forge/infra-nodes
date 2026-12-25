@@ -13,9 +13,14 @@ more than they run commands in order. It is a port of four scripts in `scripts/h
 `appliancectl blob-sync` has no script either. Reconcile and sshd call it, so
 [syncing the Piri blobs](runbook/sync-piri-blobs.md) needs both machines to have installed it.
 
-`appliancectl standby check` has no script. `filone-standby-check.timer` runs it every five minutes
-on both machines of a node, and it reports whether the one without the active role could take it.
-It keeps the other machine's last answers in `standby-peer-answers.json` on the control volume.
+`appliancectl standby status` and `check` have no script. `status` shows an operator what decides a
+failover, and writes no file. It exits 1 when the standby is not ready or the machine is not a
+standby, with no `ERROR:` line, because the screen says why.
+[Decide whether to fail over](runbook/decide-failover.md) says how to read it.
+
+`filone-standby-check.timer` runs `check` every five minutes on both machines of a node, and it
+reports whether the one without the active role could take it. It keeps the other machine's last
+answers in `standby-peer-answers.json` on the control volume.
 [Standby readiness](observability.md#standby-readiness) lists the checks and the metrics. Reconcile
 enables the timer once `appliancectl --help` lists the command.
 

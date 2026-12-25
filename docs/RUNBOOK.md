@@ -1281,7 +1281,9 @@ staging's clients to machine b and back.
 the machine that does not run the apps, and says what to do with it at a switchover and after a
 failover.
 
-When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
+When the active machine does not answer, [Decide whether to fail over](runbook/decide-failover.md)
+says how to tell a dead machine from one that is cut off, and lists the steps of a failover.
+When it is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
 the standby's OpenBao the leader.
 [Rejoin the machine that led before](runbook/rejoin-openbao.md) then brings that machine back as a
 non-voter.

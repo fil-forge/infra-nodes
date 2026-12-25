@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,8 +63,13 @@ type machine struct {
 	peerCommit  string
 	chainStatus int
 	unreachable []string // addresses nothing answers at
+	entryText   string   // in place of a document
+	entryStatus int      // the HTTP status it answers with in place of a document
+	entryPoint  string   // the machine a client reaches
 	peerLeads   string   // what machine a's OpenBao says to whether it leads
 	peerVotes   bool
+	leaderAsked atomic.Int32
+	wal         []string
 
 	hangs   string // which question never gets an answer
 	release chan struct{}
@@ -103,7 +109,8 @@ func newMachine(t *testing.T) *machine {
 		row: []string{"t", "streaming"}, lookup: `{"data":{"ttl":259200}}`, free: 100,
 		images: map[string]bool{"any/piri:main@sha256:1": true, "any/ingot:main@sha256:1": true},
 		pool:   node.Result{Stdout: "ONLINE\n"},
-		names:  "machine_b", documentBy: "a", peerLeads: `{"is_self":true}`, peerCommit: commit, chainStatus: http.StatusSwitchingProtocols,
+		names:  "machine_b", documentBy: "a", entryPoint: "a", peerLeads: `{"is_self":true}`,
+		wal: []string{"3/7A0001C8", "3/7A0001C0", "2026-12-25 13:58:01 UTC"}, peerCommit: commit, chainStatus: http.StatusSwitchingProtocols,
 		release: make(chan struct{}),
 	}
 	m.write("checkout/nodes/staging/test/node.env", nodeEnv)
@@ -145,6 +152,23 @@ func newMachine(t *testing.T) *machine {
 	}
 	addRoot := func(pem string) { roots.AppendCertsFromPEM([]byte(pem)) }
 	public := serve(m.public, addRoot, piriHost, chainHost, registrarHost)
+	entryPoint := serve(func(w http.ResponseWriter, _ *http.Request) {
+		m.wait("entry point")
+		if m.entryStatus != 0 {
+			http.Error(w, "any text", m.entryStatus)
+			return
+		}
+		if m.hangs == "document" {
+			w.WriteHeader(http.StatusOK)
+			_ = http.NewResponseController(w).Flush()
+			m.wait("document")
+		}
+		if m.entryText != "" {
+			fmt.Fprint(w, m.entryText)
+			return
+		}
+		fmt.Fprintf(w, `{"machine":%q}`, m.entryPoint)
+	}, addRoot, piriHost)
 	peerBao := serve(m.peerBao, func(pem string) { m.write("checkout/nodes/staging/test/machines/a/openbao.crt", pem) }, "192.0.2.10")
 	t.Cleanup(func() { close(m.release) })
 	h := node.New()
@@ -176,7 +200,13 @@ func newMachine(t *testing.T) *machine {
 		case network == "unix" && address == m.path("run/fil-one/bao/api.sock") && !m.baoDown:
 		case network == "tcp" && (address == peerAddress || address == chainHost+":443" || address == registrarHost+":443"):
 			server = public
-		case network == "tcp" && address == "192.0.2.10:8210":
+		case network == "tcp" && address == piriHost+":443":
+			if m.hangs == "connection to the entry point" {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			server = entryPoint
+		case network == "tcp" && (address == "192.0.2.10:8210" || address == "192.0.2.10:5432"):
 			server = peerBao
 		default:
 			return nil, fmt.Errorf("%s %s does not answer", network, address)
@@ -319,6 +349,10 @@ func (m *machine) dropPostgresAddress(letter string) {
 func (m *machine) peerBao(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/v1/sys/leader":
+		m.wait("leadership")
+		if m.leaderAsked.Add(1) > 1 {
+			m.wait("leadership asked again")
+		}
 		fmt.Fprint(w, m.peerLeads)
 	case "/v1/sys/storage/raft/configuration":
 		fmt.Fprintf(w, `{"data":{"config":{"servers":[{"node_id":"any-a","voter":%t}]}}}`, m.peerVotes)
@@ -382,6 +416,9 @@ func (p postgres) Query(statement string, _ time.Duration) ([]string, error) {
 		p.write("run/fil-one/gate/apps", "")
 	}
 	p.wait("postgres")
+	if statement == walPositions {
+		return p.wal, p.postgresErr
+	}
 	if statement != "SELECT pg_is_in_recovery(), (SELECT status FROM pg_stat_wal_receiver)" {
 		return nil, fmt.Errorf("unexpected statement: %s", statement)
 	}
@@ -441,12 +478,15 @@ func (s systemd) ActiveState(unit string) string {
 	return s.claim
 }
 
-func (m *machine) check() error {
+func (m *machine) check() error  { return m.run(Check) }
+func (m *machine) status() error { return m.run(Status) }
+
+func (m *machine) run(command func(*node.Host) error) error {
 	m.t.Helper()
 	m.write("etc/fil-one/node.conf", fmt.Sprintf(
 		"FILONE_NODE=staging/test\nFILONE_CHECKOUT=%s\nFILONE_MACHINE=b\nFILONE_ACTIVE_ROLE=%t\nFILONE_POSTGRES=%t\n",
 		m.path("checkout"), m.roleEnforced, m.runsPostgres))
-	return Check(m.host)
+	return command(m.host)
 }
 
 func (m *machine) readReport() string {
@@ -512,7 +552,7 @@ func TestEachCheckSaysWhatItFound(t *testing.T) {
 	if err := m.check(); err != nil {
 		t.Fatal(err)
 	}
-	when := func(moment time.Time) string { return moment.UTC().Format(time.RFC3339) }
+	when := formatTime
 	want := []result{
 		{"postgres_streaming", true, "streaming from the primary"},
 		{"openbao_unsealed", true, "unsealed"},
@@ -526,11 +566,7 @@ func TestEachCheckSaysWhatItFound(t *testing.T) {
 		{"chain_rpc", true, chainHost + " accepts the node's token"},
 		{"registrar", true, registrarHost + " answers"},
 	}
-	answers, err := askPeer(m.host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := runChecks(m.host, answers)
+	got := runChecks(m.host, askPeer(m.host, node.Peer{Letter: "a", Address: "192.0.2.10"}))
 	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 		t.Errorf("found\n%+v\nnot\n%+v", got, want)
 	}

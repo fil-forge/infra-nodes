@@ -36,6 +36,7 @@ const usage = `Usage:
   appliancectl active-role boot | reclaim | claim | release
   appliancectl blob-sync keygen | pull
   appliancectl blob-sync install | serve
+  appliancectl standby status
   appliancectl standby check
   appliancectl version
   appliancectl --help
@@ -57,7 +58,9 @@ func run(h *node.Host, args []string) int {
 		fmt.Fprint(h.Err, usage)
 		return 2
 	}
-	if err := command(); err != nil {
+	if err := command(); errors.Is(err, standby.ErrNotReady) {
+		return 1 // its screen says why
+	} else if err != nil {
 		fmt.Fprintf(h.Err, "ERROR: %v\n", err)
 		return 1
 	}

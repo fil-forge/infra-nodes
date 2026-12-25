@@ -1,6 +1,7 @@
 package standby
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,12 +70,9 @@ type peerAnswers struct {
 
 // askPeer asks the node's other machine which standby its Postgres waits for and
 // which commit it runs, and puts its answers in place of the kept ones.
-func askPeer(h *node.Host) (peerAnswers, error) {
-	peers, err := h.Peers()
-	if err != nil {
-		return peerAnswers{}, err
-	}
-	p := peerAnswers{peer: peers[0], kept: readAnswers(h)}
+func askPeer(h *node.Host, peer node.Peer) peerAnswers {
+	h.BaoToken = "" // the checks, and what they ask, are about the host token
+	p := peerAnswers{peer: peer, kept: readAnswers(h)}
 	answers := askAll(h, askSynchronousStandbyNames, func(h *node.Host) (string, error) { return askCommit(h, p.peer) })
 	now := h.Now().UTC().Truncate(time.Second)
 	if p.namesErr = answers[0].err; p.namesErr == nil {
@@ -86,7 +84,7 @@ func askPeer(h *node.Host) (peerAnswers, error) {
 	if p.commitErr = answers[1].err; p.commitErr == nil {
 		p.kept.Commit = kept{answers[1].text, now}
 	}
-	return p, nil
+	return p
 }
 
 // standbyName is what this machine's Postgres calls itself to the primary.
@@ -149,7 +147,7 @@ func askCommit(h *node.Host, peer node.Peer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	status, err := readNodeStatus(newPublicClient(h, peer.Address), host)
+	status, err := readNodeStatus(context.Background(), newPublicClient(h, peer.Address), host)
 	if err != nil {
 		return "", err
 	}

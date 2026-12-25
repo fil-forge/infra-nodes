@@ -246,6 +246,8 @@ func TestCommandLine(t *testing.T) {
 		"an unknown standby command prints the usage":     {[]string{"standby", "checks"}, 2, "", usage},
 		"standby check takes no argument":                 {[]string{"standby", "check", "now"}, 2, "", usage},
 		"standby check refuses to run without root":       {[]string{"standby", "check"}, 1, "", "ERROR: must run as root\n"},
+		"standby status takes no argument":                {[]string{"standby", "status", "now"}, 2, "", usage},
+		"standby status refuses to run without root":      {[]string{"standby", "status"}, 1, "", "ERROR: must run as root\n"},
 		"a blob-sync command refuses to run without root": {[]string{"blob-sync", "install"}, 1, "", "ERROR: must run as root\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -260,5 +262,32 @@ func TestCommandLine(t *testing.T) {
 				t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errors.String())
 			}
 		})
+	}
+}
+
+func TestStandbyStatusExitsOneWithoutAnErrorLine(t *testing.T) {
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"etc/fil-one/node.conf":       "FILONE_NODE=any\nFILONE_CHECKOUT=" + root + "/checkout\n",
+		"checkout/nodes/any/node.env": "FILONE_NODE=any\n",
+		"mnt/fil-one/control/any":     "",
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errors bytes.Buffer
+	h := node.New()
+	h.Root, h.Out, h.Err = root, &out, &errors
+	h.Euid = func() int { return 0 }
+	h.Chown = func(string, int, int) error { return nil }
+	h.Device = func(path string) (uint64, error) { return uint64(len(path)), nil }
+	code := run(h, []string{"standby", "status"})
+	if code != 1 || !strings.Contains(out.String(), "is not a standby") || errors.Len() != 0 {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errors.String())
 	}
 }

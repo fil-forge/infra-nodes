@@ -15,7 +15,7 @@ import (
 )
 
 // Commands are the subcommands by name.
-var Commands = map[string]func(*node.Host) error{"check": Check}
+var Commands = map[string]func(*node.Host) error{"check": Check, "status": Status}
 
 // check is one thing a standby needs. run says what it found, or fails with why
 // the machine is not ready.
@@ -60,24 +60,21 @@ func Check(h *node.Host) error {
 	if err := h.Init(); err != nil {
 		return err
 	}
-	standby, err := isStandby(h)
+	peer, reason, err := findPeer(h)
 	if err != nil {
 		return err
 	}
 	var answers peerAnswers
 	var results []result
-	if standby {
-		h.BaoToken = "" // the checks are about the host token
-		if answers, err = askPeer(h); err != nil {
-			return err
-		}
+	if reason == "" {
+		answers = askPeer(h, peer)
 		results = runChecks(h, answers)
 		// A claim of the role can have completed meanwhile.
-		if standby, err = isStandby(h); err != nil {
+		if _, reason, err = findPeer(h); err != nil {
 			return err
 		}
 	}
-	if !standby {
+	if reason != "" {
 		if err := os.Remove(reportFile(h)); !os.IsNotExist(err) {
 			return err
 		}
@@ -91,19 +88,39 @@ func Check(h *node.Host) error {
 	return errors.Join(writeAnswers(h, answers.kept), writeReport(h, results, answers.kept.NamedThisMachineAt))
 }
 
-// isStandby reports whether this machine is the one of two that does not hold
-// the active role, and is not taking it or giving it up either.
-func isStandby(h *node.Host) (bool, error) {
+// findPeer finds the other machine of the node this one is the standby of, or
+// why it is none: a standby is the one of two that does not hold the active role,
+// and is not taking it or giving it up either.
+func findPeer(h *node.Host) (peer node.Peer, reason string, err error) {
 	enforced, err := h.EnforcesActiveRole()
-	if err != nil || !enforced {
-		return false, err
+	if err != nil {
+		return peer, "", err
 	}
 	peers, err := h.Peers()
-	if err != nil || len(peers) != 1 {
-		return false, err
+	if err != nil {
+		return peer, "", err
+	}
+	active, err := h.IsActive()
+	if err != nil {
+		return peer, "", err
 	}
 	runs, err := blobsync.RunsApps(h)
-	return !runs, err
+	if err != nil {
+		return peer, "", err
+	}
+	switch {
+	case !enforced:
+		return peer, "the node does not enforce the active role; FILONE_ACTIVE_ROLE is not true in /etc/fil-one/node.conf", nil
+	case len(peers) == 0:
+		return peer, "the node has no other machine", nil
+	case len(peers) > 1:
+		return peer, fmt.Sprintf("the node has %d other machines, and a standby has one", len(peers)), nil
+	case active:
+		return peer, "it holds the active role", nil
+	case runs:
+		return peer, "it is taking the active role or giving it up: its apps gate is open, or its claim has not ended", nil
+	}
+	return peers[0], "", nil
 }
 
 type question func(*node.Host) (string, error)
@@ -158,10 +175,12 @@ func runChecks(h *node.Host, p peerAnswers) []result {
 			continue
 		}
 		if a.err != nil {
-			// On one line: some clients' errors have several.
-			a.text = strings.Join(strings.Fields(a.err.Error()), " ")
+			a.text = joinLines(a.err)
 		}
 		results = append(results, result{checks[i].name, a.err == nil, a.text})
 	}
 	return results
 }
+
+// joinLines puts an error on one line: some clients' errors have several.
+func joinLines(err error) string { return strings.Join(strings.Fields(err.Error()), " ") }
