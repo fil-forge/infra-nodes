@@ -28,15 +28,16 @@ type machine struct {
 	out  bytes.Buffer
 	now  time.Time
 
-	active       bool // filone-active.target runs
-	roleEnforced bool // FILONE_ACTIVE_ROLE in node.conf
-	runsPostgres bool // FILONE_POSTGRES in node.conf
-	unmounted    bool // the data directory is on the root disk
+	active       bool   // filone-active.target runs
+	claim        string // filone-claim.service's state
+	roleEnforced bool   // FILONE_ACTIVE_ROLE in node.conf
+	runsPostgres bool   // FILONE_POSTGRES in node.conf
+	unmounted    bool   // the data directory is on the root disk
 
 	row         []string // what Postgres answers
 	postgresErr error
 	asked       bool // Postgres was asked anything
-	claims      bool // the machine takes the role while the checks run
+	claims      bool // the machine opens its apps gate while the checks run
 	sealed      bool
 	baoDown     bool
 	lookup      string // what OpenBao says about the host token; "" refuses it
@@ -65,7 +66,7 @@ func newMachine(t *testing.T) *machine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &machine{t: t, root: root, now: time.Now(), roleEnforced: true, runsPostgres: true,
+	m := &machine{t: t, root: root, now: time.Now(), claim: "inactive", roleEnforced: true, runsPostgres: true,
 		row: []string{"t", "streaming"}, lookup: `{"data":{"ttl":259200}}`, free: 100,
 		images:  map[string]bool{"any/piri:main@sha256:1": true, "any/ingot:main@sha256:1": true},
 		pool:    node.Result{Stdout: "ONLINE\n"},
@@ -223,7 +224,7 @@ type postgres struct {
 func (p postgres) Query(statement string, _ time.Duration) ([]string, error) {
 	p.asked = true
 	if p.claims {
-		p.active = true
+		p.write("run/fil-one/gate/apps", "")
 	}
 	p.wait("postgres")
 	if statement != "SELECT pg_is_in_recovery(), (SELECT status FROM pg_stat_wal_receiver)" {
@@ -264,6 +265,13 @@ type systemd struct {
 }
 
 func (s systemd) IsActive(unit string) bool { return unit == node.ActiveTarget && s.active }
+
+func (s systemd) ActiveState(unit string) string {
+	if unit != "filone-claim.service" {
+		return ""
+	}
+	return s.claim
+}
 
 func (m *machine) check() error {
 	m.t.Helper()
@@ -348,6 +356,7 @@ func TestCheckPassesWith(t *testing.T) {
 		"a host token with just over a day left":   func(m *machine) { m.lookup = `{"data":{"ttl":86401}}` },
 		"a seal token renewed just under 48 h ago": func(m *machine) { m.renewSealToken(48*time.Hour - time.Minute) },
 		"a Caddy report just under an hour old":    func(m *machine) { m.age(caddyReport, 59*time.Minute) },
+		"a claim of the role that failed":          func(m *machine) { m.claim = "failed" },
 		"times half a minute ahead of the clock": func(m *machine) {
 			m.renewSealToken(-30 * time.Second)
 			m.age(caddyReport, -30*time.Second)
@@ -568,6 +577,9 @@ func TestCheckLeavesTheBlobCopyOutWhereBlobsAreInObjectStorage(t *testing.T) {
 func TestCheckRemovesTheReportAndChecksNothingOn(t *testing.T) {
 	for name, change := range map[string]func(*machine){
 		"the machine that holds the role":          func(m *machine) { m.active = true },
+		"a machine whose apps gate is open":        func(m *machine) { m.write("run/fil-one/gate/apps", "") },
+		"a machine that is taking the role":        func(m *machine) { m.claim = "activating" },
+		"a machine that is giving up the role":     func(m *machine) { m.claim = "deactivating" },
 		"a machine of a node without the switch":   func(m *machine) { m.roleEnforced = false },
 		"a machine without Postgres or the switch": func(m *machine) { m.roleEnforced, m.runsPostgres = false, false },
 		"a machine with no peer":                   func(m *machine) { m.remove("checkout/nodes/staging/test/machines/a") },

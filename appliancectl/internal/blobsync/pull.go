@@ -48,10 +48,10 @@ func forget(h *node.Host) error {
 	return nil
 }
 
-// runsApps reports whether this machine runs the apps or is about to: it holds
+// RunsApps reports whether this machine runs the apps or is about to: it holds
 // the role, its apps gate is open, or its claim is starting or stopping them. It
 // is not known when systemd gives no answer about the claim.
-func runsApps(h *node.Host) (runs, known bool, err error) {
+func RunsApps(h *node.Host) (runs, known bool, err error) {
 	active, err := h.IsActive()
 	if err != nil || active || node.IsOpen(h.AppsGate()) {
 		return true, true, err
@@ -100,7 +100,7 @@ func Pull(h *node.Host) error {
 		return fmt.Errorf("another pass, or a claim of the active role, holds %s", h.Path(lockFile))
 	}
 	defer lock.Close()
-	runs, known, err := runsApps(h)
+	runs, known, err := RunsApps(h)
 	if err != nil {
 		return err
 	}
