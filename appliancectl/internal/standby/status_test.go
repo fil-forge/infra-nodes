@@ -1,9 +1,11 @@
 package standby
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -125,29 +127,65 @@ docs/runbook/decide-failover.md says how to decide, and what comes next.
 `, false)
 }
 
-func TestReadPathsGivesTheRowsThatMatch(t *testing.T) {
-	for _, test := range []struct {
-		public  bool
-		private string
-		want    []string
-	}{
-		{true, linkUp, []string{"nothing to decide"}},
-		{true, linkDown, []string{"Change no role; repair the link."}},
-		{true, linkPart, []string{"Machine a is alive", "Change no role"}},
-		{false, linkPart, []string{"Machine a is alive", "Do not promote"}},
-		{false, linkUp, []string{"Management path down too: machine a is alive", "Do not promote; reach it through this machine.",
-			"Management path up: the entry point failed.", "Repair it in place."}},
-		{false, linkDown, []string{"Management path down too: machine a is dead", "Fail over, after making sure machine a is stopped",
-			"Management path up: machine a is alive. Do not promote."}},
+func TestStatusWhenSomethingElseAnswersClients(t *testing.T) {
+	m := newMachine(t)
+	m.entryStatus = http.StatusBadGateway
+	m.unreachable = []string{"192.0.2.10:5432", "192.0.2.10:8210"}
+	m.showStatus(`
+Machine b of staging/test, {now}
+
+Paths to machine a
+  public endpoint    OTHER  piri-0.node.example.invalid answered with status 502
+  private link       DOWN   Postgres 5432: no answer. OpenBao 8210: no answer
+  management path    test it yourself: ssh to machine a through the jump host
+
+  Something answers at the public name, so machine a may be alive.
+    Do not promote until it is known to be stopped.
+`+readyChecks, true)
+}
+
+func TestStatusWhenClientsAreRoutedToTheStandby(t *testing.T) {
+	m := newMachine(t)
+	m.entryPoint = "b"
+	m.showStatus(`
+Machine b of staging/test, {now}
+
+Paths to machine a
+  public endpoint    HERE   this machine answers: the entry point routes clients to it
+  private link       UP     Postgres 5432: answers. OpenBao 8210: leads
+  management path    test it yourself: ssh to machine a through the jump host
+
+  Machine a is alive, and clients are routed to this machine, which runs no apps.
+    Do not promote. Route clients back to machine a.
+`+readyChecks, true)
+}
+
+func TestReadPathsSaysToFailOverOnlyWhenNothingAnswers(t *testing.T) {
+	const part = "Machine a is alive: part of the private link answers. Do not promote.\n  Change no role; repair what does not answer."
+	const answered = "Something answers at the public name, so machine a may be alive.\n  Do not promote until it is known to be stopped."
+	for _, test := range []struct{ public, private, want string }{
+		{pathUp, pathUp, "Machine a is alive and serves clients. There is nothing to decide."},
+		{pathUp, pathPart, part},
+		{pathUp, pathDown, "The private link failed and replication fell back.\n  Change no role; repair the link."},
+		{pathHere, pathUp, "Machine a is alive, and clients are routed to this machine, which runs no apps.\n" +
+			"  Do not promote. Route clients back to machine a."},
+		{pathHere, pathPart, part},
+		{pathHere, pathDown, answered},
+		{pathOther, pathUp, "Machine a is alive, and the public name gives no status document of its own.\n  Do not promote; repair the entry point in place."},
+		{pathOther, pathPart, part},
+		{pathOther, pathDown, answered},
+		{pathDown, pathUp, "Management path down too: machine a is alive and lost its uplink.\n  Do not promote; reach it through this machine.\n" +
+			"Management path up: the entry point failed.\n  Repair it in place."},
+		{pathDown, pathPart, part},
+		{pathDown, pathDown, "Management path down too: machine a is dead, hung, powered off or cut off.\n" +
+			"  Fail over, after making sure machine a is stopped and stays stopped.\nManagement path up: machine a is alive. Do not promote."},
 	} {
 		got := strings.Join(readPaths("a", test.public, test.private), "\n")
-		for _, want := range test.want {
-			if !strings.Contains(got, want) {
-				t.Errorf("public %t, private %s: %q, without %q", test.public, test.private, got, want)
-			}
+		if got != test.want {
+			t.Errorf("public %s, private %s:\n%s\nnot\n%s", test.public, test.private, got, test.want)
 		}
-		if fails := strings.Contains(got, "Fail over"); fails != (!test.public && test.private == linkDown) {
-			t.Errorf("public %t, private %s: %q", test.public, test.private, got)
+		if failsOver := strings.Contains(got, "Fail over"); failsOver != (test.public == pathDown && test.private == pathDown) {
+			t.Errorf("public %s, private %s says to fail over: %t", test.public, test.private, failsOver)
 		}
 	}
 }
@@ -157,10 +195,19 @@ func TestStatusShowsAPathAs(t *testing.T) {
 		change func(*machine)
 		want   []string
 	}{
-		"HERE when this machine answers clients": {func(m *machine) { m.entryPoint = "b" },
-			[]string{"public endpoint    HERE   this machine answers: the entry point routes clients to it", "Management path up: the entry point failed."}},
-		"DOWN when no machine is named": {func(m *machine) { m.entryPoint = "" },
-			[]string{"public endpoint    DOWN   " + piriHost + " does not say which machine answered"}},
+		"HERE when this machine answers clients": {func(m *machine) {
+			m.entryPoint = "b"
+			m.unreachable = []string{"192.0.2.10:5432", "192.0.2.10:8210"}
+		},
+			[]string{"public endpoint    HERE   this machine answers: the entry point routes clients to it", "Something answers at the public name, so machine a may be alive."}},
+		"OTHER when no machine is named": {func(m *machine) { m.entryPoint = "" },
+			[]string{"public endpoint    OTHER  " + piriHost + " does not say which machine answered"}},
+		"OTHER when an unknown machine is named": {func(m *machine) { m.entryPoint = "c" },
+			[]string{"public endpoint    OTHER  machine \"c\" answers"}},
+		"OTHER when no document comes back": {func(m *machine) { m.entryText = "any text" },
+			[]string{"public endpoint    OTHER  " + piriHost + " serves no status document: "}},
+		"DOWN when the certificate is not trusted": {func(m *machine) { m.host.Roots = x509.NewCertPool() },
+			[]string{"public endpoint    DOWN   tls: failed to verify certificate"}},
 		"PART when Postgres alone does not answer": {func(m *machine) { m.unreachable = []string{"192.0.2.10:5432"} },
 			[]string{"private link       PART   Postgres 5432: no answer. OpenBao 8210: leads", "Machine a is alive: part of the private link answers."}},
 		"PART when OpenBao alone does not answer": {func(m *machine) { m.unreachable = []string{"192.0.2.10:8210"} },
@@ -233,6 +280,17 @@ func TestStatusSaysWhatAPromotionKeepsWhen(t *testing.T) {
 				t.Errorf("showed\n%s\nwithout\n%s", m.out.String(), want)
 			}
 		})
+	}
+}
+
+func TestStatusSaysThatAKeptAnswerIsFromTheFuture(t *testing.T) {
+	m := newMachine(t)
+	m.primaryErr = errors.New("any failure")
+	at := m.now.Add(2 * time.Minute)
+	m.write(answersKept, fmt.Sprintf(`{"synchronous_standby_names":{"answer":"machine_b","at":%q}}`, at.UTC().Format(time.RFC3339)))
+	_ = m.status()
+	if want := "synchronous standby, at " + formatTime(at) + " (in the future), named this machine\n"; !strings.Contains(m.out.String(), want) {
+		t.Errorf("showed\n%s\nwithout %s", m.out.String(), want)
 	}
 }
 

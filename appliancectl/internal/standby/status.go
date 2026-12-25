@@ -66,22 +66,26 @@ func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) 
 	h.Printf("\nPaths to machine %s", peer.Letter)
 	printPath := func(name, state, detail string) { h.Printf("  %-17s  %-5s  %s", name, state, detail) }
 
-	reached := public.err == nil && public.text == peer.Letter
+	state, detail := pathUp, "machine "+peer.Letter+" answers"
+	var other otherAnswer
 	switch {
+	case errors.As(public.err, &other):
+		state, detail = pathOther, joinLines(public.err)
 	case public.err != nil:
-		printPath("public endpoint", "DOWN", joinLines(public.err))
-	case reached:
-		printPath("public endpoint", "UP", "machine "+peer.Letter+" answers")
-	default:
-		printPath("public endpoint", "HERE", "this machine answers: the entry point routes clients to it")
+		state, detail = pathDown, joinLines(public.err)
+	case public.text == h.Machine:
+		state, detail = pathHere, "this machine answers: the entry point routes clients to it"
+	case public.text != peer.Letter:
+		state, detail = pathOther, fmt.Sprintf("machine %q answers", public.text)
 	}
+	printPath("public endpoint", state, detail)
 
-	private := linkUp
+	private := pathUp
 	alive := postgres.err == nil || openBao.err == nil
 	if openBao.err != nil || postgres.err != nil && postgres.err != errNotConfigured {
-		private = linkDown
+		private = pathDown
 		if alive {
-			private = linkPart
+			private = pathPart
 		}
 	}
 	describe := func(a answer) string {
@@ -93,31 +97,42 @@ func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) 
 	printPath("private link", private, fmt.Sprintf("Postgres %s: %s. OpenBao %s: %s",
 		node.PostgresPort, describe(postgres), node.OpenBaoAPIPort, describe(openBao)))
 	h.Printf("  %-17s  test it yourself: ssh to machine %s through the jump host\n", "management path", peer.Letter)
-	for _, line := range readPaths(peer.Letter, reached, private) {
+	for _, line := range readPaths(peer.Letter, state, private) {
 		h.Printf("  %s", line)
 	}
 }
 
-// How much of the private link to the other machine answers.
+// What a path to the other machine shows. HERE and OTHER are the public name's.
 const (
-	linkUp   = "UP"
-	linkPart = "PART"
-	linkDown = "DOWN"
+	pathHere  = "HERE"  // this machine answers there
+	pathOther = "OTHER" // something answers that is not the other machine's document
+	pathUp    = "UP"
+	pathPart  = "PART"
+	pathDown  = "DOWN"
 )
 
 // readPaths says what the paths to the other machine mean. This machine cannot
 // test the management path, so where that decides, both cases are given.
 // docs/runbook/decide-failover.md has the same table.
-func readPaths(peer string, public bool, private string) []string {
+func readPaths(peer, public, private string) []string {
 	switch {
-	case private == linkPart:
+	case private == pathPart:
 		return []string{"Machine " + peer + " is alive: part of the private link answers. Do not promote.",
 			"  Change no role; repair what does not answer."}
-	case public && private == linkUp:
+	case public == pathUp && private == pathUp:
 		return []string{"Machine " + peer + " is alive and serves clients. There is nothing to decide."}
-	case public:
+	case public == pathUp:
 		return []string{"The private link failed and replication fell back.", "  Change no role; repair the link."}
-	case private == linkUp:
+	case public == pathHere && private == pathUp:
+		return []string{"Machine " + peer + " is alive, and clients are routed to this machine, which runs no apps.",
+			"  Do not promote. Route clients back to machine " + peer + "."}
+	case public == pathOther && private == pathUp:
+		return []string{"Machine " + peer + " is alive, and the public name gives no status document of its own.",
+			"  Do not promote; repair the entry point in place."}
+	case public != pathDown:
+		return []string{"Something answers at the public name, so machine " + peer + " may be alive.",
+			"  Do not promote until it is known to be stopped."}
+	case private == pathUp:
 		return []string{
 			"Management path down too: machine " + peer + " is alive and lost its uplink.",
 			"  Do not promote; reach it through this machine.",
@@ -172,6 +187,9 @@ func printSynchronous(h *node.Host, p peerAnswers) {
 // formatSince is a time and how long ago it was, in seconds or whole minutes.
 func formatSince(h *node.Host, t time.Time) string {
 	ago := h.Now().Sub(t)
+	if isAhead(h.Now(), t) {
+		return formatTime(t) + " (in the future)"
+	}
 	if ago < 2*time.Minute {
 		return fmt.Sprintf("%s (%d s ago)", formatTime(t), int(ago.Seconds()))
 	}
@@ -205,7 +223,7 @@ func askPublicEndpoint(h *node.Host) (string, error) {
 		return "", err
 	}
 	if status.Machine == "" {
-		return "", fmt.Errorf("%s does not say which machine answered", host)
+		return "", otherAnswer{fmt.Errorf("%s does not say which machine answered", host)}
 	}
 	return status.Machine, nil
 }
