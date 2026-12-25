@@ -4,11 +4,9 @@ On a node of two machines, one holds the [active role](../decisions/2026-12-acti
 the apps, and the other is its standby. This page is for deciding whether the standby takes over.
 Below, machine `a` holds the role and machine `b` is the standby.
 
-Open it when machine `a` does not answer, or when one of these alerts fires:
-
-- "Standby cannot take over"
-- "Postgres standby is not streaming from its primary"
-- "Standby readiness report is missing or stale"
+Open it when machine `a` does not answer, or when one of these alerts fires: "Standby cannot take
+over", "Postgres standby is not streaming from its primary", "Standby readiness report is missing or
+stale".
 
 **Ready is not safe.** `standby status` says whether machine `b` could take over. It cannot see
 whether machine `a` still runs. Before any promotion machine `a` has to be stopped and stay stopped:
@@ -36,12 +34,19 @@ Paths to machine a
     Fail over, after making sure machine a is stopped and stays stopped.
   Management path up: machine a is alive. Do not promote.
 
-Can machine b take over?  YES, all 11 checks pass
-  ok    postgres_streaming    streaming from the primary
+Can machine b take over?  NO, 1 of 11 checks fail
+  FAIL  postgres_streaming    Postgres's WAL receiver is not running
   ...
+  ok    postgres_synchronous  machine a named this machine at 2026-12-25 14:01:09 UTC
+  ...
+
+What a promotion keeps
+  WAL received 3/7A0001C8, replayed 3/7A0001C8, last transaction 2026-12-25 14:02:31 UTC
+  Machine a's last answer on its synchronous standby, at 2026-12-25 14:01:09 UTC (4 min ago), named this machine
 ```
 
-On the machine that holds the role it says so and exits 1.
+That is a lost active machine: there is nothing to stream from. Ten minutes after machine `a`'s last
+answer `postgres_synchronous` and `commit` fail too, and say what the answer was.
 
 ## Read the paths
 
@@ -55,9 +60,13 @@ Test the management path yourself, then find the row:
 | down | up | down | is alive | do not promote |
 | up | any | down | is alive; the private link failed and replication fell back | change no role; repair the link |
 | up | any | up | is alive | nothing to decide |
+| `HERE` or `OTHER` | any | down | may be alive | do not promote until it is known to be stopped |
+| `HERE` | any | up | is alive | do not promote; route clients back to it |
+| `OTHER` | any | up | is alive, and the entry point fails | do not promote; repair in place |
 
-- `HERE` for the public endpoint means that clients already reach machine `b`. It says nothing about
-  machine `a`, so read the row as down.
+- `HERE` means that this machine answers at the public name, and `OTHER` that something else does, such
+  as a proxy with a 404 or a 502. On staging any answer there means that machine `a`'s host is up.
+  [Switch staging's entry point](switch-staging-entry-point.md) routes clients back.
 - `PART` for the private link means that Postgres or OpenBao answers and the other does not. Machine
   `a` is alive: do not promote.
 
@@ -77,15 +86,14 @@ Test the management path yourself, then find the row:
 | `chain_rpc` | Piri could not prove from here. 403 is a refused token: "A Piri crash-loops on the chain endpoint" in the [runbook](../RUNBOOK.md) |
 | `registrar` | Piri could not register from here. Check this machine's way out to the internet |
 
-Two things a passing or failing check does not tell:
+Two limits:
 
 - `openbao_unsealed` and `tokens` pass on a machine whose OpenBao is cut off from its leader, for about
   two days. The OpenBao peer alerts and a stale reconcile stamp show that.
 - `images` fails after every change of a pin, because nothing pulls the apps' images on a machine that
   runs no apps. Pull each one by hand.
 
-A failed check is a reason to wait only if waiting can bring machine `a` back or fix the check. The
-checks that need machine `a` fail ten minutes after its last answer, whatever state `b` is in.
+A failed check is a reason to wait only if waiting can bring machine `a` back or fix the check.
 
 ## Read what a promotion keeps
 
@@ -93,26 +101,38 @@ The last part of the screen gives how far machine `b`'s Postgres got, and machin
 about its synchronous standby.
 
 - **It named this machine.** At that moment every write machine `a` acknowledged was on machine `b`
-  first. `a` can have stopped waiting for `b` after that answer, so writes from the time since may
-  be missing.
-- **It named no standby, or another.** Writes that `a` acknowledged after "last named this machine"
-  may be missing on `b`, and a promotion loses them. If machine `a`'s disks may survive, weigh
-  bringing it back instead.
+  first. Writes from the time since may be missing, because `a` can have stopped waiting for `b`.
+- **It named no standby, or gave a setting that does not wait for this machine.** Writes after "last
+  named this machine" may be missing on `b`, and a promotion loses them. If machine `a`'s disks may
+  survive, weigh bringing it back instead.
 - **It has never said.** Nothing tells what is missing.
 
 ## Fail over
 
-Each step is on its own page. Stop at the first one that fails.
+Each step is on its own page. Stop at the first one that fails. How machine `a` is stopped depends on
+where clients arrive:
 
-1. Make sure machine `a` is stopped and stays stopped: power it off through its provider. Step 1 of
+- **The address moves with the role.** Nothing of machine `a` is needed. Power it off.
+- **The entry point is machine `a`'s own host, as on staging today.** While that host is off, clients
+  reach neither machine. Either they stay down until it is back, or the host stays up with its
+  containers stopped. For that, on machine `a`: `scripts/host/active-role.sh stand-down` stops the apps
+  and its OpenBao, and its record keeps the machine from taking the role back. Then `docker stop` its
+  Postgres container: a container stopped by hand stays stopped, and reconcile deploys nothing on a
+  machine whose OpenBao may not start. To keep blobs that only machine `a` has,
+  `systemctl stop filone-blob-sync.timer` there as well, for the reason in step 8.
+
+1. Stop machine `a` in one of these ways. Step 1 of
    [Promote a standby's OpenBao](promote-openbao.md#promote) says what an old leader does if it
    starts again.
-2. Run `appliancectl standby status` once more, and save the screen.
+2. Run `appliancectl standby status` once more, and save the screen. With `a`'s host left up, its Caddy
+   still answers, so the paths go on advising against a promotion that you have now made safe.
 3. [Promote machine `b`'s OpenBao](promote-openbao.md).
 4. Promote machine `b`'s Postgres, on the page about moving the Postgres primary.
 5. Read [After an unplanned failover](sync-piri-blobs.md#after-an-unplanned-failover) for the blobs.
-6. Route clients to machine `b`. On staging that is
-   [the entry point's target](switch-staging-entry-point.md), which needs machine `a`'s host up.
+6. Route clients to machine `b`: move the address, or on staging
+   [switch the entry point](switch-staging-entry-point.md), once machine `a`'s host is up.
 7. Take the role on machine `b`: `scripts/host/active-role.sh resume`. Reconcile then deploys the apps.
-8. Before machine `a` starts again, [rejoin its OpenBao](rejoin-openbao.md) and seed its Postgres
-   again, on the page about seeding a Postgres standby. It then is the standby.
+8. When machine `a` is started again, before anything else on it: its first blob sync pass, about a
+   minute after boot, deletes every blob that machine `b` lacks. The page in step 5 says how to keep
+   them. Then [rejoin its OpenBao](rejoin-openbao.md) and seed its Postgres again, on the page about
+   seeding a Postgres standby. It then is the standby.
