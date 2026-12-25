@@ -75,7 +75,7 @@ func New() *Host {
 		In: os.Stdin, Out: os.Stdout, Err: os.Stderr,
 		Run:      runCommand,
 		Docker:   newDocker(),
-		Systemd:  systemdBus{},
+		Systemd:  newSystemd(),
 		Dial:     (&net.Dialer{}).DialContext,
 		Euid:     os.Geteuid,
 		Device:   device,

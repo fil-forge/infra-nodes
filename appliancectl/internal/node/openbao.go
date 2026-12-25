@@ -506,8 +506,8 @@ func (h *Host) PauseTimers() ([]string, error) {
 		if !h.Systemd.IsEnabled(timer) {
 			continue
 		}
-		if h.Systemd.DisableNow(timer) != nil {
-			return paused, fmt.Errorf("could not disable %s", timer)
+		if err := h.Systemd.DisableNow(timer); err != nil {
+			return paused, fmt.Errorf("could not disable %s: %w", timer, err)
 		}
 		paused = append(paused, timer)
 		h.Printf("  disabled %s", timer)

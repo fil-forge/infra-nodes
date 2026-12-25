@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -61,6 +62,7 @@ type cluster struct {
 	copyFails        bool
 	roleEnforced     bool
 	timersOff        bool
+	disableFails     bool
 }
 
 const aside = "openbao-before-rejoin-20261218T120000Z"
@@ -247,9 +249,13 @@ func (s systemd) StartWithoutWaiting(unit string) error { return s.change("start
 func (s systemd) Stop(units ...string) error {
 	return s.change("stop " + strings.Join(units, " "))
 }
-func (s systemd) EnableNow(unit string) error  { return s.change("enable --now " + unit) }
-func (s systemd) DisableNow(unit string) error { return s.change("disable --now " + unit) }
-func (s systemd) IsActive(string) bool         { return false }
+func (s systemd) DisableNow(unit string) error {
+	if s.disableFails {
+		return errors.New("access denied")
+	}
+	return s.change("disable --now " + unit)
+}
+func (s systemd) IsActive(string) bool { return false }
 func (s systemd) IsEnabled(unit string) bool {
 	return !s.timersOff && unit != "filone-seal-token-renew.timer"
 }
@@ -754,6 +760,13 @@ func TestRejoinKeepsAStoreItCannotCopy(t *testing.T) {
 	c.refuses(c.rejoin("b"), "no space left", append(slices.Clone(emptied), "copy store")...)
 	c.hasFile(c.path("control/openbao/raft/raft.db"), true)
 	c.hasFile(c.path("control/"+aside), false)
+}
+
+func TestRejoinStopsAtATimerItCannotDisableAndSaysWhy(t *testing.T) {
+	c := newRejoin(t)
+	c.disableFails = true
+	c.refuses(c.rejoin("b"), "could not disable filone-reconcile.timer: access denied")
+	c.hasFile(c.path("control/openbao/raft/raft.db"), true)
 }
 
 func TestRejoinOnAnEmptyStoreMovesNothing(t *testing.T) {

@@ -17,39 +17,95 @@ type Systemd interface {
 	Start(unit string) error
 	StartWithoutWaiting(unit string) error
 	Stop(units ...string) error
-	// EnableNow and DisableNow also start or stop the unit, and wait for it.
-	EnableNow(unit string) error
+	// DisableNow also stops the unit, and waits for it.
 	DisableNow(unit string) error
 	// IsActive and IsEnabled are false too when systemd does not answer.
 	IsActive(unit string) bool
 	IsEnabled(unit string) bool
 }
 
-// systemdBus is this machine's systemd, over D-Bus. Each call connects anew.
-type systemdBus struct{}
+// systemdLimits is how long systemd may take to answer a call. They are
+// systemctl's: 25 seconds, and twice the generators' 90 for a reload.
+type systemdLimits struct{ call, reload time.Duration }
 
-func withSystemd(call func(context.Context, *dbus.Conn) error) error {
-	ctx := context.Background()
-	conn, err := dbus.NewWithContext(ctx)
+// connectSystemd opens a connection that lasts as long as its context.
+type connectSystemd func(context.Context) (*dbus.Conn, error)
+
+// systemdBus is this machine's systemd, over D-Bus. Each call connects anew.
+type systemdBus struct {
+	limits systemdLimits
+	// connections are tried in order until one is accepted.
+	connections []connectSystemd
+}
+
+// newSystemd connects as root's systemctl does: to systemd's own socket, which
+// needs no D-Bus daemon, and to the system bus when that is refused. systemd
+// sends the result of every job to each connection on its own socket.
+func newSystemd() systemdBus {
+	return systemdBus{
+		limits:      systemdLimits{call: 25 * time.Second, reload: 180 * time.Second},
+		connections: []connectSystemd{dbus.NewSystemdConnectionContext, dbus.NewSystemConnectionContext},
+	}
+}
+
+func (s systemdBus) with(call func(*dbus.Conn) error) error {
+	// Without a deadline: the connection closes when its context ends.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn, err := s.connect(ctx)
 	if err != nil {
 		return fmt.Errorf("could not connect to systemd: %w", err)
 	}
 	defer conn.Close()
-	return call(ctx, conn)
+	return call(conn)
+}
+
+func (s systemdBus) connect(ctx context.Context) (*dbus.Conn, error) {
+	type result struct {
+		conn *dbus.Conn
+		err  error
+	}
+	limit := time.After(s.limits.call)
+	var failures []error
+	for _, open := range s.connections {
+		opened := make(chan result, 1)
+		// Opening the socket does not watch the context.
+		go func() {
+			conn, err := open(ctx)
+			opened <- result{conn, err}
+		}()
+		select {
+		case r := <-opened:
+			if r.err == nil {
+				return r.conn, nil
+			}
+			failures = append(failures, r.err)
+		case <-limit:
+			return nil, fmt.Errorf("no answer within %s", s.limits.call)
+		}
+	}
+	return nil, errors.Join(failures...)
+}
+
+func (s systemdBus) callContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), s.limits.call)
 }
 
 // queueJob is StartUnitContext or StopUnitContext.
 type queueJob func(ctx context.Context, unit, mode string, results chan<- string) (int, error)
 
-// runJobs queues a job for every unit, then waits for all of them, without a
-// time limit: each unit has its own.
-func runJobs(ctx context.Context, verb string, queue queueJob, connected func() bool, units ...string) error {
+// runJobs queues a job for every unit, each within the limit, then waits for all
+// of them without one: each unit has its own.
+func runJobs(limit time.Duration, verb string, queue queueJob, connected func() bool, units ...string) error {
 	results := make([]chan string, len(units))
 	var failures []error
 	for i, unit := range units {
 		// Buffered, so that a result nobody waits for blocks nothing.
 		results[i] = make(chan string, 1)
-		if _, err := queue(ctx, unit, "replace", results[i]); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		_, err := queue(ctx, unit, "replace", results[i])
+		cancel()
+		if err != nil {
 			failures = append(failures, fmt.Errorf("could not %s %s: %w", verb, unit, err))
 			results[i] = nil
 		}
@@ -86,14 +142,16 @@ func waitForJob(results <-chan string, connected func() bool) error {
 	}
 }
 
-func (systemdBus) Start(unit string) error {
-	return withSystemd(func(ctx context.Context, conn *dbus.Conn) error {
-		return runJobs(ctx, "start", conn.StartUnitContext, conn.Connected, unit)
+func (s systemdBus) Start(unit string) error {
+	return s.with(func(conn *dbus.Conn) error {
+		return runJobs(s.limits.call, "start", conn.StartUnitContext, conn.Connected, unit)
 	})
 }
 
-func (systemdBus) StartWithoutWaiting(unit string) error {
-	return withSystemd(func(ctx context.Context, conn *dbus.Conn) error {
+func (s systemdBus) StartWithoutWaiting(unit string) error {
+	return s.with(func(conn *dbus.Conn) error {
+		ctx, cancel := s.callContext()
+		defer cancel()
 		if _, err := conn.StartUnitContext(ctx, unit, "replace", nil); err != nil {
 			return fmt.Errorf("could not start %s: %w", unit, err)
 		}
@@ -101,39 +159,33 @@ func (systemdBus) StartWithoutWaiting(unit string) error {
 	})
 }
 
-func (systemdBus) Stop(units ...string) error {
-	return withSystemd(func(ctx context.Context, conn *dbus.Conn) error {
-		return runJobs(ctx, "stop", conn.StopUnitContext, conn.Connected, units...)
+func (s systemdBus) Stop(units ...string) error {
+	return s.with(func(conn *dbus.Conn) error {
+		return runJobs(s.limits.call, "stop", conn.StopUnitContext, conn.Connected, units...)
 	})
 }
 
-func (systemdBus) EnableNow(unit string) error {
-	return withSystemd(func(ctx context.Context, conn *dbus.Conn) error {
-		if _, _, err := conn.EnableUnitFilesContext(ctx, []string{unit}, false, false); err != nil {
-			return fmt.Errorf("could not enable %s: %w", unit, err)
-		}
-		if err := conn.ReloadContext(ctx); err != nil {
-			return fmt.Errorf("could not reload systemd: %w", err)
-		}
-		return runJobs(ctx, "start", conn.StartUnitContext, conn.Connected, unit)
-	})
-}
-
-func (systemdBus) DisableNow(unit string) error {
-	return withSystemd(func(ctx context.Context, conn *dbus.Conn) error {
+func (s systemdBus) DisableNow(unit string) error {
+	return s.with(func(conn *dbus.Conn) error {
+		ctx, cancel := s.callContext()
+		defer cancel()
 		if _, err := conn.DisableUnitFilesContext(ctx, []string{unit}, false); err != nil {
-			return fmt.Errorf("could not disable %s: %w", unit, err)
+			return err
 		}
-		if err := conn.ReloadContext(ctx); err != nil {
+		reload, cancel := context.WithTimeout(context.Background(), s.limits.reload)
+		defer cancel()
+		if err := conn.ReloadContext(reload); err != nil {
 			return fmt.Errorf("could not reload systemd: %w", err)
 		}
-		return runJobs(ctx, "stop", conn.StopUnitContext, conn.Connected, unit)
+		return runJobs(s.limits.call, "stop", conn.StopUnitContext, conn.Connected, unit)
 	})
 }
 
-func (systemdBus) IsActive(unit string) bool {
+func (s systemdBus) IsActive(unit string) bool {
 	active := false
-	_ = withSystemd(func(ctx context.Context, conn *dbus.Conn) error {
+	_ = s.with(func(conn *dbus.Conn) error {
+		ctx, cancel := s.callContext()
+		defer cancel()
 		state, err := conn.GetUnitPropertyContext(ctx, unit, "ActiveState")
 		if err != nil {
 			return err
@@ -146,9 +198,11 @@ func (systemdBus) IsActive(unit string) bool {
 	return active
 }
 
-func (systemdBus) IsEnabled(unit string) bool {
+func (s systemdBus) IsEnabled(unit string) bool {
 	enabled := false
-	_ = withSystemd(func(ctx context.Context, conn *dbus.Conn) error {
+	_ = s.with(func(conn *dbus.Conn) error {
+		ctx, cancel := s.callContext()
+		defer cancel()
 		files, err := conn.ListUnitFilesByPatternsContext(ctx, nil, []string{unit})
 		if err != nil {
 			return err

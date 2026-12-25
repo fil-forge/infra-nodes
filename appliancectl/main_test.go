@@ -135,7 +135,6 @@ func (s stubSystemd) StartWithoutWaiting(unit string) error {
 func (s stubSystemd) Stop(units ...string) error {
 	return s.call(append([]string{"stop"}, units...)...)
 }
-func (s stubSystemd) EnableNow(unit string) error  { return s.call("enable", "--now", unit) }
 func (s stubSystemd) DisableNow(unit string) error { return s.call("disable", "--now", unit) }
 func (s stubSystemd) IsActive(unit string) bool    { return s.call("is-active", "--quiet", unit) == nil }
 func (s stubSystemd) IsEnabled(unit string) bool   { return s.call("is-enabled", "--quiet", unit) == nil }

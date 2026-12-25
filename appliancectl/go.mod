@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	github.com/coreos/go-systemd/v22 v22.8.0
+	github.com/godbus/dbus/v5 v5.1.0
 	github.com/hashicorp/go-secure-stdlib/parseutil v0.2.0
 	github.com/moby/moby/client v0.6.4
 	github.com/openbao/openbao/api/v2 v2.7.1
@@ -23,7 +24,6 @@ require (
 	github.com/go-logr/logr v1.4.2 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
-	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/hashicorp/errwrap v1.1.0 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-multierror v1.1.1 // indirect
