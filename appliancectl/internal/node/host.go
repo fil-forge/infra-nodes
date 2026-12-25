@@ -8,6 +8,7 @@ package node
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -47,7 +48,10 @@ type Host struct {
 	Postgres Postgres
 	// Dial opens every connection to OpenBao and Postgres: ("unix", <socket>)
 	// for this machine's, ("tcp", "<address>:<port>") for a peer's.
-	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
+	Dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// Roots are the authorities trusted for requests to public names. The
+	// system's when nil.
+	Roots  *x509.CertPool
 	Euid   func() int
 	Device func(path string) (uint64, error)
 	Chown  func(path string, uid, gid int) error

@@ -3,13 +3,18 @@ package standby
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,14 +45,25 @@ type machine struct {
 	claims      bool // the machine opens its apps gate while the checks run
 	sealed      bool
 	baoDown     bool
-	lookup      string // what OpenBao says about the host token; "" refuses it
-	images      map[string]bool
-	dockerDown  bool
-	free        uint64 // GiB
-	freeErr     error
-	pool        node.Result // what zpool answers
+	// The field of a secret OpenBao does not hold.
+	withoutSecret string
+	emptySecret   bool
+	lookup        string // what OpenBao says about the host token; "" refuses it
+	images        map[string]bool
+	dockerDown    bool
+	free          uint64 // GiB
+	freeErr       error
+	pool          node.Result // what zpool answers
 
-	hangs   string // which of postgres, bao, docker and zpool never answers
+	names       string // the primary's synchronous_standby_names
+	primaryErr  error
+	documentBy  string // the machine that wrote the status document machine a serves
+	document    string // in place of the status document, when set
+	peerCommit  string
+	chainStatus int
+	unreachable string // an address nothing answers at
+
+	hangs   string // which question never gets an answer
 	release chan struct{}
 }
 
@@ -57,8 +73,23 @@ const (
 	caddyReport = "control/state/metrics/caddy_certs.prom"
 	peerCert    = "control/openbao-tls/openbao.crt"
 	pulled      = "control/blob-sync-pulled"
+	reconciled  = "control/state/revisions/reconcile"
+	answersKept = "control/standby-peer-answers.json"
 	versions    = "checkout/nodes/staging/test/apps/versions.env"
 	hostToken   = "any-host-token"
+
+	replicationPassword = "any-replication-password"
+	chainToken          = "any-chain-token"
+
+	commit        = "1111111122222222333333334444444455555555"
+	anotherCommit = "9999999922222222333333334444444455555555"
+
+	piriHost      = "piri-0.node.example.invalid"
+	chainHost     = "chain.example.invalid"
+	registrarHost = "registrar.example.invalid"
+	peerAddress   = "192.0.2.10:443"
+	nodeEnv       = "FILONE_NODE=staging/test\nPIRI_HOSTNAME_SUFFIX=node.example.invalid\n" +
+		"LOTUS_RPC_URL=wss://any-user:any-url-secret@" + chainHost + "/ws?any=any-url-secret\nREGISTRAR_URL=https://" + registrarHost + "/any\n"
 )
 
 func newMachine(t *testing.T) *machine {
@@ -68,11 +99,13 @@ func newMachine(t *testing.T) *machine {
 	}
 	m := &machine{t: t, root: root, now: time.Now(), claim: "inactive", roleEnforced: true, runsPostgres: true,
 		row: []string{"t", "streaming"}, lookup: `{"data":{"ttl":259200}}`, free: 100,
-		images:  map[string]bool{"any/piri:main@sha256:1": true, "any/ingot:main@sha256:1": true},
-		pool:    node.Result{Stdout: "ONLINE\n"},
+		images: map[string]bool{"any/piri:main@sha256:1": true, "any/ingot:main@sha256:1": true},
+		pool:   node.Result{Stdout: "ONLINE\n"},
+		names:  "machine_b", documentBy: "a", peerCommit: commit, chainStatus: http.StatusSwitchingProtocols,
 		release: make(chan struct{}),
 	}
-	m.write("checkout/nodes/staging/test/node.env", "FILONE_NODE=staging/test\n")
+	m.write("checkout/nodes/staging/test/node.env", nodeEnv)
+	m.write(reconciled, commit+"\n")
 	m.addMachine("a", "192.0.2.10")
 	m.addMachine("b", "192.0.2.20")
 	m.write("etc/fil-one/bao-token", hostToken+"\n")
@@ -91,11 +124,25 @@ func newMachine(t *testing.T) *machine {
 
 	api := httptest.NewServer(http.HandlerFunc(m.bao))
 	t.Cleanup(api.Close) // waits for the calls that hang
+	public, roots := httptest.NewUnstartedServer(http.HandlerFunc(m.public)), x509.NewCertPool()
+	public.TLS = &tls.Config{}
+	public.Config.ErrorLog = log.New(io.Discard, "", 0) // one case refuses its certificate
+	for _, name := range []string{piriHost, chainHost, registrarHost} {
+		certificate, pem, err := testcert.New(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		public.TLS.Certificates = append(public.TLS.Certificates, certificate)
+		roots.AppendCertsFromPEM([]byte(pem))
+	}
+	public.StartTLS()
+	t.Cleanup(public.Close)
 	t.Cleanup(func() { close(m.release) })
 	h := node.New()
 	run := h.Run
 	// The check is about the host token, whatever the environment gives.
 	h.Root, h.Out, h.Err, h.BaoToken = root, &m.out, &m.out, "another-token"
+	h.Roots = roots
 	h.Docker, h.Systemd, h.Postgres = docker{machine: m}, systemd{machine: m}, postgres{machine: m}
 	h.Euid = func() int { return 0 }
 	h.Chown = func(string, int, int) error { return nil }
@@ -113,16 +160,27 @@ func newMachine(t *testing.T) *machine {
 		return m.free << 30, m.freeErr
 	}
 	h.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if network != "unix" || address != m.path("run/fil-one/bao/api.sock") || m.baoDown {
+		server := api
+		switch {
+		case address == m.unreachable:
+			return nil, errors.New("connection refused")
+		case network == "unix" && address == m.path("run/fil-one/bao/api.sock") && !m.baoDown:
+		case network == "tcp" && (address == peerAddress || address == chainHost+":443" || address == registrarHost+":443"):
+			server = public
+		default:
 			return nil, fmt.Errorf("%s %s does not answer", network, address)
 		}
-		return (&net.Dialer{}).DialContext(ctx, "tcp", api.Listener.Addr().String())
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
 	}
 	h.Run = func(command node.Command) node.Result {
 		if command.Name == "bash" {
 			return run(command) // reads the configuration
 		}
-		if line := strings.Join(append([]string{command.Name}, command.Args...), " "); line != "zpool list -H -o health tank" {
+		line := strings.Join(append([]string{command.Name}, command.Args...), " ")
+		if strings.HasPrefix(line, "docker compose ") && strings.HasSuffix(line, " config --no-interpolate --format json") {
+			return node.Result{Stdout: `{"services": {"ingot": {}, "piri-10": {}, "piri-0": {}, "piri-2": {}}}`}
+		}
+		if line != "zpool list -H -o health tank" {
 			return node.Result{Code: 127, Stderr: "unexpected command: " + line}
 		}
 		m.wait("zpool")
@@ -154,7 +212,7 @@ func (m *machine) remove(name string) {
 
 func (m *machine) addMachine(letter, address string) {
 	m.write("checkout/nodes/staging/test/machines/"+letter+"/machine.env", fmt.Sprintf(
-		"FILONE_CONTROL_DIR=%s\nFILONE_DATA_DIR=%s\nOPENBAO_ADDRESS=%s\n", m.path("control"), m.path("data"), address))
+		"FILONE_CONTROL_DIR=%s\nFILONE_DATA_DIR=%s\nOPENBAO_ADDRESS=%[3]s\nPOSTGRES_ADDRESS=%[3]s\n", m.path("control"), m.path("data"), address))
 }
 
 // mount puts the data directory on a filesystem, given as its type and source.
@@ -211,6 +269,64 @@ func (m *machine) bao(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fmt.Fprint(w, m.lookup)
+	case "/v1/filone/data/postgres":
+		m.secret(w, r, "replication_password", replicationPassword)
+	case "/v1/filone/data/external":
+		m.secret(w, r, "chain_rpc_token", chainToken)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// dropPostgresAddress takes a machine off the Postgres peer link.
+func (m *machine) dropPostgresAddress(letter string) {
+	name := "checkout/nodes/staging/test/machines/" + letter + "/machine.env"
+	content, err := os.ReadFile(m.path(name))
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	m.write(name, strings.Replace(string(content), "POSTGRES_ADDRESS", "ANY", 1))
+}
+
+func (m *machine) secret(w http.ResponseWriter, r *http.Request, field, value string) {
+	if m.withoutSecret == field || r.Header.Get("X-Vault-Token") != hostToken {
+		http.Error(w, `{"errors":[]}`, http.StatusNotFound)
+		return
+	}
+	if m.emptySecret && field == "chain_rpc_token" {
+		value = ""
+	}
+	fmt.Fprintf(w, `{"data":{"data":{%q:"%s\n"},"metadata":{"created_time":"2026-01-01T00:00:00Z","deletion_time":"","destroyed":false,"version":1}}}`, field, value)
+}
+
+// public is machine a's Caddy, the chain RPC and the registrar.
+func (m *machine) public(w http.ResponseWriter, r *http.Request) {
+	if r.TLS.ServerName != r.Host {
+		http.Error(w, "the names differ", http.StatusMisdirectedRequest)
+		return
+	}
+	switch r.Host + r.URL.Path {
+	case piriHost + "/.well-known/filone-node-status.json":
+		m.wait("status")
+		if m.document != "" {
+			fmt.Fprint(w, m.document)
+			return
+		}
+		fmt.Fprintf(w, `{"node":"staging/test","machine":%q,"projects":{"apps":{"revision":"any"},"reconcile":{"revision":%q,"stamped_at":1}}}`,
+			m.documentBy, m.peerCommit)
+	case chainHost + "/ws":
+		m.wait("chain")
+		for name, want := range map[string]string{"Authorization": "Bearer " + chainToken, "Connection": "Upgrade",
+			"Upgrade": "websocket", "Sec-WebSocket-Version": "13"} {
+			if r.Header.Get(name) != want {
+				http.Error(w, "not that request", http.StatusBadRequest)
+				return
+			}
+		}
+		w.WriteHeader(m.chainStatus)
+	case registrarHost + "/any":
+		m.wait("registrar")
+		http.Error(w, "any", http.StatusInternalServerError)
 	default:
 		http.NotFound(w, r)
 	}
@@ -233,6 +349,14 @@ func (p postgres) Query(statement string, _ time.Duration) ([]string, error) {
 	return p.row, p.postgresErr
 }
 
+func (p postgres) Replicate(address, password, command string) ([]string, error) {
+	p.wait("primary")
+	if address != "192.0.2.10" || password != replicationPassword || command != "SHOW synchronous_standby_names" {
+		return nil, fmt.Errorf("unexpected command at %s: %s", address, command)
+	}
+	return []string{p.names}, p.primaryErr
+}
+
 // A claim can complete while the checks run.
 func TestCheckLeavesNoReportOnAMachineThatTookTheRoleMeanwhile(t *testing.T) {
 	m := newMachine(t)
@@ -243,6 +367,9 @@ func TestCheckLeavesNoReportOnAMachineThatTookTheRoleMeanwhile(t *testing.T) {
 	}
 	if _, err := os.Stat(m.path(report)); !m.asked || !os.IsNotExist(err) || m.out.Len() != 0 {
 		t.Errorf("ran the checks: %t, report: %v, printed %q", m.asked, err, m.out.String())
+	}
+	if _, err := os.Stat(m.path(answersKept)); !os.IsNotExist(err) {
+		t.Errorf("kept the other machine's answers: %v", err)
 	}
 }
 
@@ -264,7 +391,9 @@ type systemd struct {
 	*machine
 }
 
-func (s systemd) IsActive(unit string) bool { return unit == node.ActiveTarget && s.active }
+func (s systemd) IsActive(unit string) bool {
+	return unit == node.ActiveTarget && s.active
+}
 
 func (s systemd) ActiveState(unit string) string {
 	if unit != "filone-claim.service" {
@@ -290,10 +419,20 @@ func (m *machine) readReport() string {
 	return string(content)
 }
 
-var allChecks = []string{"postgres_streaming", "openbao_unsealed", "tokens", "images", "certificates", "storage", "blob_copy"}
+var allChecks = []string{"postgres_streaming", "openbao_unsealed", "tokens", "images", "certificates", "storage", "blob_copy",
+	"postgres_synchronous", "commit", "chain_rpc", "registrar"}
 
-// makeReport is the report of a standby on which the named checks fail.
-func makeReport(names []string, failing ...string) string {
+// makeReport is the report of a standby on which the named checks fail, named by
+// the primary at this machine's time.
+func (m *machine) makeReport(names []string, failing ...string) string {
+	return makeUnconfirmedReport(names, failing...) + fmt.Sprintf(`# HELP filone_standby_synchronous_confirmed_timestamp_seconds Unix time of the primary's last answer that named this machine as its synchronous standby.
+# TYPE filone_standby_synchronous_confirmed_timestamp_seconds gauge
+filone_standby_synchronous_confirmed_timestamp_seconds %d
+`, m.now.Unix())
+}
+
+// makeUnconfirmedReport is that report when the primary never named this machine.
+func makeUnconfirmedReport(names []string, failing ...string) string {
 	ready := 1
 	var lines string
 	for _, name := range names {
@@ -318,7 +457,7 @@ func TestCheckReportsAReadyStandbyAndPrintsNothing(t *testing.T) {
 	if err := m.check(); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := m.readReport(), makeReport(allChecks); got != want {
+	if got, want := m.readReport(), m.makeReport(allChecks); got != want {
 		t.Errorf("reported\n%s\nnot\n%s", got, want)
 	}
 	if m.out.Len() != 0 {
@@ -343,8 +482,16 @@ func TestEachCheckSaysWhatItFound(t *testing.T) {
 		{"certificates", true, "2 hostnames, the first certificate expires at " + when(m.now.Add(30*24*time.Hour))},
 		{"storage", true, "100 GiB free, and the ZFS pool tank is ONLINE"},
 		{"blob_copy", true, "complete up to " + when(m.now.Add(-time.Minute))},
+		{"postgres_synchronous", true, "machine a named this machine at " + when(m.now)},
+		{"commit", true, "both machines are at commit 11111111"},
+		{"chain_rpc", true, chainHost + " accepts the node's token"},
+		{"registrar", true, registrarHost + " answers"},
 	}
-	got := runChecks(m.host)
+	answers, err := askPeer(m.host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runChecks(m.host, answers)
 	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 		t.Errorf("found\n%+v\nnot\n%+v", got, want)
 	}
@@ -379,7 +526,7 @@ func TestCheckPassesWith(t *testing.T) {
 			if err := m.check(); err != nil {
 				t.Fatal(err)
 			}
-			if got, want := m.readReport(), makeReport(allChecks); got != want {
+			if got, want := m.readReport(), m.makeReport(allChecks); got != want {
 				t.Errorf("printed %q and reported\n%s\nnot\n%s", m.out.String(), got, want)
 			}
 		})
@@ -413,7 +560,6 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"OpenBao is sealed": {"openbao_unsealed", func(m *machine) { m.sealed = true }, "OpenBao is sealed or does not answer"},
 
 		"OpenBao refuses the host token": {"tokens", func(m *machine) { m.lookup = "" }, "could not look up the host token: Error making API request."},
-		"there is no host token":         {"tokens", func(m *machine) { m.remove("etc/fil-one/bao-token") }, "could not look up the host token: no OpenBao token"},
 		"OpenBao gives no TTL":           {"tokens", func(m *machine) { m.lookup = `{"data":{}}` }, "could not look up the host token: OpenBao gave no TTL"},
 		"the host token has a day left":  {"tokens", func(m *machine) { m.lookup = `{"data":{"ttl":86400}}` }, "the host token has 24h0m0s left"},
 		"a host token in its last second": {"tokens", func(m *machine) {
@@ -490,6 +636,51 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"no mount table":     {"storage", func(m *machine) { m.remove("proc") }, "mountinfo: no such file"},
 		"both disk and pool": {"storage", func(m *machine) { m.free, m.pool.Stdout = 1, "DEGRADED\n" }, "50 GiB; the ZFS pool tank is DEGRADED"},
 
+		"no Postgres peer link": {"postgres_synchronous", func(m *machine) { m.dropPostgresAddress("b") },
+			"this machine's machine.env sets no POSTGRES_ADDRESS"},
+		"a peer off the Postgres link": {"postgres_synchronous", func(m *machine) { m.dropPostgresAddress("a") },
+			"0 other machines set POSTGRES_ADDRESS, not one"},
+		"a primary that never answered": {"postgres_synchronous", func(m *machine) { m.primaryErr = errors.New("any failure") },
+			"machine a has never said which standby it waits for: any failure"},
+		"no replication password": {"postgres_synchronous", func(m *machine) { m.withoutSecret = "replication_password" },
+			"OpenBao has no filone/postgres#replication_password"},
+		"a primary that waits for nobody": {"postgres_synchronous", func(m *machine) { m.names = "" }, "machine a's last answer, at "},
+		"a primary that waits for another": {"postgres_synchronous", func(m *machine) { m.names = "FIRST 1 (machine_c)" },
+			", named FIRST 1 (machine_c), not this machine"},
+
+		"no revision of its own": {"commit", func(m *machine) { m.remove(reconciled) }, "this machine has recorded no reconcile revision"},
+		"another commit": {"commit", func(m *machine) { m.peerCommit = anotherCommit },
+			"machine a is at commit 99999999 and this machine at 11111111"},
+		"a peer that never answered": {"commit", func(m *machine) { m.unreachable = peerAddress },
+			"machine a's commit has never been read: connection refused"},
+		"a peer whose certificate is not trusted": {"commit", func(m *machine) {
+			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "SUFFIX=node", "SUFFIX=another", 1))
+		}, "machine a's commit has never been read: tls: "},
+		"this machine at the peer's address": {"commit", func(m *machine) { m.documentBy = "b" },
+			`machine "b" answered at machine a's address`},
+		"no status document": {"commit", func(m *machine) { m.document = "any text" }, piriHost + " serves no status document: "},
+		"a status document without a revision": {"commit", func(m *machine) { m.peerCommit = "" },
+			"the status document gives no reconcile revision"},
+		"no hostname for the Piris": {"commit", func(m *machine) {
+			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "PIRI_HOSTNAME_SUFFIX", "ANY", 1))
+		}, "node.env has no PIRI_HOSTNAME_SUFFIX"},
+
+		"a refused chain token": {"chain_rpc", func(m *machine) { m.chainStatus = http.StatusForbidden },
+			chainHost + " answered with status 403, not 101"},
+		"a chain RPC that opens no WebSocket": {"chain_rpc", func(m *machine) { m.chainStatus = http.StatusOK },
+			chainHost + " answered with status 200, not 101"},
+		"an unreachable chain RPC": {"chain_rpc", func(m *machine) { m.unreachable = chainHost + ":443" }, chainHost + " does not answer: "},
+		"no chain token":           {"chain_rpc", func(m *machine) { m.withoutSecret = "chain_rpc_token" }, "OpenBao has no filone/external#chain_rpc_token"},
+		"an empty chain token":     {"chain_rpc", func(m *machine) { m.emptySecret = true }, "OpenBao has no filone/external#chain_rpc_token"},
+		"no chain RPC URL": {"chain_rpc", func(m *machine) {
+			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "wss://", "https://", 1))
+		}, "LOTUS_RPC_URL in node.env is no wss:// URL"},
+
+		"an unreachable registrar": {"registrar", func(m *machine) { m.unreachable = registrarHost + ":443" }, registrarHost + " does not answer: "},
+		"no registrar": {"registrar", func(m *machine) {
+			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "REGISTRAR_URL", "ANY", 1))
+		}, "REGISTRAR_URL in node.env is no URL"},
+
 		"a copy never complete":    {"blob_copy", func(m *machine) { m.remove(pulled) }, "the copy has never been complete"},
 		"a copy being built again": {"blob_copy", func(m *machine) { m.write("control/blob-sync-seeding", "") }, "the copy has never been complete, or is being built again"},
 		"an empty stamp":           {"blob_copy", func(m *machine) { m.write(pulled, "") }, "blob-sync-pulled does not say up to when the copy is complete"},
@@ -503,51 +694,76 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 			if err := m.check(); err != nil {
 				t.Fatal(err)
 			}
-			if got, want := m.readReport(), makeReport(allChecks, test.check); got != want {
+			want := m.makeReport(allChecks, test.check)
+			if test.check == "postgres_synchronous" && name != "no Postgres peer link" {
+				want = makeUnconfirmedReport(allChecks, test.check)
+			}
+			if got := m.readReport(); got != want {
 				t.Errorf("reported\n%s\nnot\n%s", got, want)
 			}
 			out := m.out.String()
 			if !strings.HasPrefix(out, test.check+": ") || !strings.Contains(out, test.reason) || strings.Count(out, "\n") != 1 {
 				t.Errorf("printed %q, not one line for %s with %q", out, test.check, test.reason)
 			}
-			if strings.Contains(out, hostToken) {
-				t.Error("printed the host token")
+			for _, secret := range []string{hostToken, replicationPassword, chainToken, "any-url-secret"} {
+				if strings.Contains(out, secret) {
+					t.Errorf("printed the secret %s", secret)
+				}
 			}
 		})
 	}
 }
 
 func TestCheckReportsEveryCheckThatFails(t *testing.T) {
-	m := newMachine(t)
-	m.baoDown, m.free = true, 1
-	if err := m.check(); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := m.readReport(), makeReport(allChecks, "openbao_unsealed", "tokens", "storage"); got != want {
-		t.Errorf("reported\n%s\nnot\n%s", got, want)
-	}
-	if lines := strings.Count(m.out.String(), "\n"); lines != 3 {
-		t.Errorf("printed %d lines, not one for each check:\n%s", lines, m.out.String())
+	for name, test := range map[string]struct {
+		change  func(*machine)
+		failing []string
+	}{
+		"OpenBao down and a full disk": {func(m *machine) { m.baoDown, m.free = true, 1 },
+			[]string{"openbao_unsealed", "tokens", "storage", "postgres_synchronous", "chain_rpc"}},
+		"no host token": {func(m *machine) { m.remove("etc/fil-one/bao-token") },
+			[]string{"tokens", "postgres_synchronous", "chain_rpc"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMachine(t)
+			test.change(m)
+			if err := m.check(); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := m.readReport(), makeUnconfirmedReport(allChecks, test.failing...); got != want {
+				t.Errorf("reported\n%s\nnot\n%s", got, want)
+			}
+			if lines := strings.Count(m.out.String(), "\n"); lines != len(test.failing) {
+				t.Errorf("printed %d lines, not one for each check:\n%s", lines, m.out.String())
+			}
+		})
 	}
 }
 
 func TestCheckGoesOnPastACheckThatHangs(t *testing.T) {
 	before := limit
 	t.Cleanup(func() { limit = before })
-	limit = 300 * time.Millisecond
+	// Room for the checks that do answer, on a busy machine.
+	limit = 1500 * time.Millisecond
 	for who, failing := range map[string][]string{
-		"postgres": {"postgres_streaming"}, "bao": {"openbao_unsealed", "tokens"}, "docker": {"images"}, "zpool": {"storage"},
+		"postgres": {"postgres_streaming"}, "bao": {"openbao_unsealed", "tokens", "postgres_synchronous", "chain_rpc"},
+		"primary": {"postgres_synchronous"}, "status": {"commit"}, "chain": {"chain_rpc"}, "registrar": {"registrar"}, "docker": {"images"}, "zpool": {"storage"},
 	} {
 		t.Run(who, func(t *testing.T) {
+			t.Parallel()
 			m := newMachine(t)
 			m.hangs = who
 			if err := m.check(); err != nil {
 				t.Fatal(err)
 			}
-			if got, want := m.readReport(), makeReport(allChecks, failing...); got != want {
+			want := m.makeReport(allChecks, failing...)
+			if slices.Contains(failing, "postgres_synchronous") {
+				want = makeUnconfirmedReport(allChecks, failing...)
+			}
+			if got := m.readReport(); got != want {
 				t.Errorf("reported\n%s\nnot\n%s", got, want)
 			}
-			if want := failing[0] + ": gave no answer within 300ms\n"; !strings.HasPrefix(m.out.String(), want) {
+			if want := "gave no answer within 1.5s\n"; !strings.HasPrefix(m.out.String(), failing[0]+": ") || !strings.HasSuffix(m.out.String(), want) {
 				t.Errorf("printed %q, not %q", m.out.String(), want)
 			}
 		})
@@ -561,7 +777,7 @@ func TestCheckAsksForNoPoolOnAnotherFilesystem(t *testing.T) {
 	if err := m.check(); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := m.readReport(), makeReport(allChecks); got != want {
+	if got, want := m.readReport(), m.makeReport(allChecks); got != want {
 		t.Errorf("reported\n%s\nnot\n%s", got, want)
 	}
 	want := "100 GiB free, on ext4, so there is no ZFS pool to check"
@@ -572,12 +788,12 @@ func TestCheckAsksForNoPoolOnAnotherFilesystem(t *testing.T) {
 
 func TestCheckLeavesTheBlobCopyOutWhereBlobsAreInObjectStorage(t *testing.T) {
 	m := newMachine(t)
-	m.write("checkout/nodes/staging/test/node.env", "FILONE_NODE=staging/test\nPIRI_S3_ENDPOINT=https://any.example.invalid\n")
+	m.write("checkout/nodes/staging/test/node.env", nodeEnv+"PIRI_S3_ENDPOINT=https://any.example.invalid\n")
 	m.remove(pulled)
 	if err := m.check(); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := m.readReport(), makeReport(allChecks[:len(allChecks)-1]); got != want {
+	if got, want := m.readReport(), m.makeReport(slices.DeleteFunc(slices.Clone(allChecks), func(name string) bool { return name == "blob_copy" })); got != want {
 		t.Errorf("reported\n%s\nnot\n%s", got, want)
 	}
 }
