@@ -111,9 +111,13 @@ func Serve(h *node.Host) error {
 		return errors.New("refusing to serve blobs: this machine did not run the apps last, so its blobs are a copy")
 	}
 	// The apps write until the claim's release has stopped them, so a pass
-	// taken now would pass for the last one before a switchover.
-	if h.Systemd.ActiveState(claimService) == "deactivating" {
+	// taken now would pass for the last one before a switchover. No answer
+	// from systemd leaves that open.
+	switch h.Systemd.ActiveState(claimService) {
+	case "deactivating":
 		return errors.New("refusing to serve blobs: this machine is giving up the active role and its apps are still stopping")
+	case "":
+		return errors.New("refusing to serve blobs: systemd does not say whether its apps have stopped")
 	}
 	if exists(seedingMarker(h)) {
 		return fmt.Errorf("refusing to serve blobs: this machine never finished its first copy of them. %s says what to do", runbook)
