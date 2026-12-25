@@ -162,14 +162,16 @@ func (m *machine) mount(filesystem string) {
 }
 
 // renewSealToken writes the seal token's report, as renew-seal-token.sh does.
-func (m *machine) renewSealToken(ago time.Duration) {
+func (m *machine) renewSealToken(ago time.Duration) { m.reportSealRenewal(1, ago) }
+
+func (m *machine) reportSealRenewal(success int, ago time.Duration) {
 	m.write(sealReport, fmt.Sprintf(`# HELP openbao_seal_token_renew_success Any help.
 # TYPE openbao_seal_token_renew_success gauge
-openbao_seal_token_renew_success 1
+openbao_seal_token_renew_success %d
 # HELP openbao_seal_token_renew_last_success_timestamp_seconds Any help.
 # TYPE openbao_seal_token_renew_last_success_timestamp_seconds gauge
 openbao_seal_token_renew_last_success_timestamp_seconds %d
-`, m.now.Add(-ago).Unix()))
+`, success, m.now.Add(-ago).Unix()))
 }
 
 // reportCaddy writes the report of report-caddy-certs.sh for two hosts: whether the
@@ -325,7 +327,7 @@ func TestEachCheckSaysWhatItFound(t *testing.T) {
 
 func TestCheckPassesWith(t *testing.T) {
 	for name, change := range map[string]func(*machine){
-		"a host token that never expires":            func(m *machine) { m.lookup = `{"data":{"ttl":0}}` },
+		"a host token that never expires":            func(m *machine) { m.lookup = `{"data":{"creation_ttl":0,"expire_time":null,"ttl":0}}` },
 		"a host token with just over a day left":     func(m *machine) { m.lookup = `{"data":{"ttl":86401}}` },
 		"a seal token renewed just under 48 h ago":   func(m *machine) { m.renewSealToken(48*time.Hour - time.Minute) },
 		"a Caddy report just under an hour old":      func(m *machine) { m.age(caddyReport, 59*time.Minute) },
@@ -375,6 +377,16 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"there is no host token":         {"tokens", func(m *machine) { m.remove("etc/fil-one/bao-token") }, "could not look up the host token: no OpenBao token"},
 		"OpenBao gives no TTL":           {"tokens", func(m *machine) { m.lookup = `{"data":{}}` }, "could not look up the host token: OpenBao gave no TTL"},
 		"the host token has a day left":  {"tokens", func(m *machine) { m.lookup = `{"data":{"ttl":86400}}` }, "the host token has 24h0m0s left"},
+		"a host token in its last second": {"tokens", func(m *machine) {
+			m.lookup = `{"data":{"creation_ttl":259200,"expire_time":"2026-12-25T17:29:14Z","ttl":0}}`
+		}, "the host token has 0s left"},
+		"a host token whose lease is gone": {"tokens", func(m *machine) {
+			m.lookup = `{"data":{"creation_ttl":259200,"expire_time":null,"ttl":0}}`
+		}, "the host token has 0s left"},
+		"a TTL of 0 alone": {"tokens", func(m *machine) { m.lookup = `{"data":{"ttl":0}}` }, "the host token has 0s left"},
+		"a seal token renewal that failed after a recent one": {"tokens", func(m *machine) {
+			m.reportSealRenewal(0, time.Hour)
+		}, "the last run could not renew the seal token; the journal of filone-seal-token-renew.service says why"},
 		"no seal token report": {"tokens", func(m *machine) { m.remove(sealReport) },
 			"no readable report of the seal token's renewal; enable filone-seal-token-renew.timer"},
 		"an unreadable seal token report": {"tokens", func(m *machine) { m.write(sealReport, "any text\n") },

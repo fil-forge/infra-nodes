@@ -24,6 +24,7 @@ const (
 	blobCopyAge     = 15 * time.Minute
 	streamingStatus = "SELECT pg_is_in_recovery(), (SELECT status FROM pg_stat_wal_receiver)"
 
+	sealSucceeded  = "openbao_seal_token_renew_success"
 	sealRenewed    = "openbao_seal_token_renew_last_success_timestamp_seconds"
 	caddyAnswered  = "caddy_site_tls_probe_success"
 	caddyExpiresAt = "caddy_site_tls_not_after_timestamp_seconds"
@@ -87,11 +88,11 @@ func checkOpenBaoUnsealed(h *node.Host) (string, error) {
 
 func checkTokens(h *node.Host) (string, error) {
 	var found, problems []string
-	left, err := readHostTokenTTL(h)
+	left, expires, err := readHostTokenTTL(h)
 	switch {
 	case err != nil:
 		problems = append(problems, fmt.Sprintf("could not look up the host token: %v", err))
-	case left == 0:
+	case !expires:
 		found = append(found, "the host token does not expire")
 	case left <= hostTokenLeft:
 		problems = append(problems, fmt.Sprintf("the host token has %s left", left))
@@ -101,12 +102,16 @@ func checkTokens(h *node.Host) (string, error) {
 
 	series, err := readSeries(metricsFile(h, "seal_token_renew.prom"))
 	renewed, reported := series[sealRenewed]
+	succeeded, says := series[sealSucceeded]
 	at := time.Unix(int64(renewed), 0)
 	switch {
 	case err != nil:
 		problems = append(problems, "no readable report of the seal token's renewal; enable filone-seal-token-renew.timer")
 	case !reported:
 		problems = append(problems, "no run has renewed the seal token; the journal of filone-seal-token-renew.service says why")
+	// A failed run keeps the time of the last good one.
+	case says && succeeded != 1:
+		problems = append(problems, "the last run could not renew the seal token; the journal of filone-seal-token-renew.service says why")
 	case h.Now().Sub(at) >= sealTokenAge:
 		problems = append(problems, fmt.Sprintf("the seal token was last renewed at %s; the journal of filone-seal-token-renew.service says why", formatTime(at)))
 	default:
@@ -115,21 +120,26 @@ func checkTokens(h *node.Host) (string, error) {
 	return strings.Join(found, ", and "), failWith(problems)
 }
 
-// readHostTokenTTL asks how long the host token has left. 0 is a token that does
-// not expire.
-func readHostTokenTTL(h *node.Host) (time.Duration, error) {
+// readHostTokenTTL asks how long the host token has left, and whether it expires
+// at all.
+func readHostTokenTTL(h *node.Host) (left time.Duration, expires bool, err error) {
 	client, err := h.Bao()
 	if err != nil {
-		return 0, err
+		return 0, true, err
 	}
 	secret, err := client.Auth().Token().LookupSelf()
 	if err != nil {
-		return 0, err
+		return 0, true, err
 	}
 	if secret == nil || secret.Data["ttl"] == nil {
-		return 0, errors.New("OpenBao gave no TTL")
+		return 0, true, errors.New("OpenBao gave no TTL")
 	}
-	return secret.TokenTTL()
+	// The TTL is 0 in a token's last second too, and expire_time is null for one
+	// whose lease is gone. Only a token made without a TTL has both for good.
+	expiry, given := secret.Data["expire_time"]
+	never := given && expiry == nil && fmt.Sprint(secret.Data["creation_ttl"]) == "0"
+	left, err = secret.TokenTTL()
+	return left, !never, err
 }
 
 func checkImages(h *node.Host) (string, error) {
