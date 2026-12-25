@@ -211,8 +211,8 @@ whether:
                        ZFS pool, if it is on one, is ONLINE
   blob_copy            the copy of the Piri blobs is complete up to less than
                        15 minutes ago, or this machine ran the apps since it
-                       last pulled and the other was not promoted; left out
-                       where blobs are in object storage
+                       last pulled, its OpenBao votes and the other's was not
+                       promoted; left out where blobs are in object storage
   postgres_synchronous the other machine's Postgres names this one its
                        synchronous standby
   commit               both machines have reconciled to the same commit
@@ -236,5 +236,5 @@ answers are kept in standby-peer-answers.json on the control volume and count
 for ten minutes, so they can still be read once that machine is gone.
 
 On a machine that is no standby it removes the report and exits 0: one that
-holds the role, takes it or gives it up, one whose node.conf does not set FILONE_ACTIVE_ROLE=true, and
-one of a node without exactly two machines.
+holds the role, takes it or gives it up, one whose node.conf does not set
+FILONE_ACTIVE_ROLE=true, and one of a node without exactly two machines.
