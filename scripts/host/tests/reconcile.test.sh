@@ -23,6 +23,7 @@ run_reconcile
 check "exits zero" succeeded
 check "deploys the platform" deployed deploy-platform.sh
 check "deploys the apps" deployed deploy-apps.sh
+check "gives Postgres the directory of its socket" test -d "$ROOT/run/fil-one/postgres"
 show_output_on_failure "$before"
 
 new_case "not onboarded"

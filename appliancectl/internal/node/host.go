@@ -190,14 +190,17 @@ func exists(path string) bool {
 }
 
 // ensureRootDir makes a directory that only root can enter.
-func (h *Host) ensureRootDir(path string) error {
+func (h *Host) ensureRootDir(path string) error { return h.ensurePrivateDir(path, 0) }
+
+// ensurePrivateDir makes a directory that only root and its owner can enter.
+func (h *Host) ensurePrivateDir(path string, owner int) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
 	}
 	if err := os.Chmod(path, 0o700); err != nil {
 		return err
 	}
-	return h.Chown(path, 0, 0)
+	return h.Chown(path, owner, owner)
 }
 
 // syncPath flushes a file or a directory to disk.

@@ -80,6 +80,8 @@ jobs:
 
       - run: make check-bind-mounts
 
+      - run: make check-postgres-socket
+
       - run: make check-import-replicas
 
   import-ca:

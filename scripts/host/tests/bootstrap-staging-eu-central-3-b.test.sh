@@ -71,6 +71,21 @@ exec %q "$@"
 ' \
   "$REAL_MKTEMP" >"$TOOLS/mktemp"
 chmod +x "$TOOLS/mktemp"
+# The real install, without the ownership a test run cannot set.
+REAL_INSTALL="$(command -v install)"
+rm "$TOOLS/install"
+cat >"$TOOLS/install" <<STUB
+#!/usr/bin/env bash
+args=()
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    -o | -g) shift 2 ;;
+    *) args+=("\$1"); shift ;;
+  esac
+done
+exec "$REAL_INSTALL" "\${args[@]}"
+STUB
+chmod +x "$TOOLS/install"
 stub() { # stub <name> <body>
   printf '#!/usr/bin/env bash\necho "%s $*" >>"$STUB_STATE/calls"\n%s\n' "$1" "$2" >"$BIN/$1"
   chmod +x "$BIN/$1"
@@ -193,6 +208,7 @@ check "creates the control directory on the data disk" \
   test -d "$ROOT/mnt/dbstorage/fil-one/control/state/metrics"
 check "creates Alloy's write-ahead-log directory on the data disk" \
   test -d "$ROOT/mnt/dbstorage/fil-one/control/alloy"
+check "gives Postgres the directory of its socket" test -d "$ROOT/run/fil-one/postgres"
 check "installs the units" test -f "$ROOT/etc/systemd/system/filone-reconcile.service"
 check "enables no timer" not_called "systemctl enable"
 show_output_on_failure "$before"

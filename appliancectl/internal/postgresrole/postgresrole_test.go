@@ -66,6 +66,7 @@ type fakeHost struct {
 	calls    []string
 	lockSeen bool
 	settings string // what a standby's settings were written from
+	owners   map[string][2]int
 }
 
 func (f *fakeHost) path(name string) string { return filepath.Join(f.root, name) }
@@ -336,7 +337,7 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 	f := &fakeHost{
 		t: t, root: t.TempDir(), running: true, container: anyContainerID,
 		inRecovery: true, received: "0/5000060", replayed: "0/5000060", timeline: "3",
-		pastPosition: true, baoLeads: true, password: anySecret, fail: map[string]bool{},
+		pastPosition: true, baoLeads: true, password: anySecret, fail: map[string]bool{}, owners: map[string][2]int{},
 	}
 	f.conf(true)
 	f.write("etc/fil-one/bao-token", "host-token\n")
@@ -350,7 +351,7 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 	run := h.Run
 	h.Root, h.BaoToken, h.Out, h.Err = f.root, "", out, out
 	h.Euid = func() int { return 0 }
-	h.Chown = func(string, int, int) error { return nil }
+	h.Chown = func(path string, uid, gid int) error { f.owners[path] = [2]int{uid, gid}; return nil }
 	h.Sleep = func(time.Duration) {}
 	h.Now = func() time.Time { return time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC) }
 	h.Device = func(path string) (uint64, error) {
@@ -448,6 +449,24 @@ func TestPromote(t *testing.T) {
 			if !strings.Contains(out.String(), says) {
 				t.Errorf("output lacks %q:\n%s", says, out)
 			}
+		}
+	})
+
+	t.Run("keeps the directory of Postgres's socket to Postgres and root", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		if err := os.MkdirAll(f.path("run/fil-one/postgres"), 0o775); err != nil {
+			t.Fatal(err)
+		}
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		dir := f.path("run/fil-one/postgres")
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o700 || f.owners[dir] != [2]int{999, 999} {
+			t.Errorf("mode %s, owner %v", info.Mode(), f.owners[dir])
 		}
 	})
 

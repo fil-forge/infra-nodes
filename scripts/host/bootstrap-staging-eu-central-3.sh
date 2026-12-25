@@ -51,11 +51,14 @@ install -d -m 0755 \
   /var/lib/fil-one/ingot \
   /var/lib/fil-one/postgresql
 install -d -m 0700 /run/fil-one /run/fil-one/secrets /run/fil-one/bao
+# 999 is Postgres's user in its image.
+install -d -m 0700 -o 999 -g 999 /run/fil-one/postgres
 install -d -m 0755 /etc/fil-one
 cat >/etc/tmpfiles.d/filone.conf <<'TMPFILES'
 d /run/fil-one 0700 root root -
 d /run/fil-one/secrets 0700 root root -
 d /run/fil-one/bao 0700 root root -
+d /run/fil-one/postgres 0700 999 999 -
 TMPFILES
 
 if docker network inspect filone >/dev/null 2>&1; then

@@ -39,6 +39,12 @@ FILONE_BAO_CONTAINER=filone-openbao
 # happens, which is the same thing that makes the raft mount writable.
 FILONE_BAO_SOCKET_DIR=/run/fil-one/bao
 
+# The bind mount Postgres puts its unix socket on, for appliancectl. Whoever
+# connects to it is admin without a password, so only root and Postgres's own
+# user may: the socket's mode sees to that in the container, and /run/fil-one,
+# which only root can enter, on the host.
+FILONE_POSTGRES_SOCKET_DIR=/run/fil-one/postgres
+
 # Where this node's secrets live in the local OpenBao. One KV v2 mount, one
 # path per subject, so a policy can be written per subject later without moving
 # anything.
@@ -106,6 +112,8 @@ filone_init() {
   # well, so a node provisioned before the socket existed gets the directory on
   # its next deploy rather than on a re-bootstrap.
   install -d -m 0700 -o root -g root "$FILONE_BAO_SOCKET_DIR"
+  # Postgres's own from the start: this runs beside a Postgres that is up too.
+  install -d -m 0700 -o "$FILONE_POSTGRES_UID" -g "$FILONE_POSTGRES_UID" "$FILONE_POSTGRES_SOCKET_DIR"
 
   # Ingot's region KEK, in this node's own transit engine. Derived from the one
   # statement of the region string rather than committed a second time, so a

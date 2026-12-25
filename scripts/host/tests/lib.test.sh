@@ -1734,6 +1734,14 @@ check "asks before anything it starts or stops" \
   test "$(grep -nx 'require_reset_for_postgres_18' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)" \
   -lt "$(grep -nx 'create_volume_dirs platform' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)"
 
+# Docker starts Postgres after a boot, before any script runs, so systemd makes
+# the directory of its socket.
+for script in "$SCRIPTS"/bootstrap-*.sh; do
+  current="$(basename "$script")"
+  check "makes the directory of Postgres's socket at each boot, for Postgres alone" \
+    grep -qx 'd /run/fil-one/postgres 0700 999 999 -' "$script"
+done
+
 echo
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"

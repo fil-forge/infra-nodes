@@ -244,7 +244,7 @@ func TestCommandLine(t *testing.T) {
 			h.Out, h.Err = &out, &errors
 			h.Euid = func() int { return 1000 }
 			h.Run = func(c node.Command) node.Result { t.Fatalf("ran %s", c.Name); return node.Result{} }
-			h.Docker, h.Systemd = nil, nil
+			h.Docker, h.Systemd, h.Postgres = nil, nil, nil
 			code := run(h, test.args)
 			if code != test.code || out.String() != test.out || errors.String() != test.error {
 				t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errors.String())
