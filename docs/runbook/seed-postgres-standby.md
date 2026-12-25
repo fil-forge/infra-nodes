@@ -97,8 +97,10 @@ adds its own at the end. Postgres uses the last one.
 ## Before stopping a standby on purpose
 
 A standby that stops while the primary is synchronous stalls every write on the node for 30 to 40
-seconds, until the watcher falls back. Before a planned stop or reboot of the standby, put a hold on
-the primary, for longer than the work takes:
+seconds, until the watcher falls back. A merge that recreates the standby's Postgres, such as a new
+image or a changed setting, is such a stop: its next reconcile pass makes it. Before a planned stop
+or reboot of the standby, or such a merge, put a hold on the primary, for longer than the work
+takes:
 
 ```sh
 scripts/host/postgres-sync.sh hold 30
@@ -106,8 +108,8 @@ scripts/host/postgres-sync.sh hold 30
 
 The command returns once Postgres has applied the switch, which it confirms with a checkpoint, so
 it can take as long as one does. From then the primary commits alone and stays that way for 30
-minutes, whatever the standby does. If it fails, do not stop the standby: the hold is stored, and
-running it again confirms it.
+minutes, whatever the standby does. If it fails, do not stop the standby: its message says whether
+the hold was stored, and running it again until it succeeds is safe either way.
 `scripts/host/postgres-sync.sh release` ends the hold sooner. After either, the primary waits for
 the standby again once it has been healthy for 30 seconds. While the hold lasts, "Postgres primary
 commits without its standby" fires: the writes made then are on the primary alone.
