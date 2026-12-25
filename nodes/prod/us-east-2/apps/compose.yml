@@ -292,10 +292,11 @@ services:
       # scripts/host/lib.sh with it, which sizes import-pgbouncer's pool by
       # these threads.
       #
-      # Five is meant to hold the replicas near what the uploads need. With eight they
-      # read back up to 3 GB/s after a backlog, and the cache drives' writes
-      # went from 1 ms to over 10 ms, which slowed the uploads.
-      IST1_IMPORT_THREADS: "5"
+      # Four is meant to hold the replicas near what the uploads need. After a
+      # backlog, eight read back up to 3 GB/s and five up to 3.5 GB/s, and the
+      # cache drives' writes went from 1 ms to over 10 ms, which slowed the
+      # uploads.
+      IST1_IMPORT_THREADS: "4"
       PGPASSFILE: /run/import/pgpass
       # The ledger's DSN asks for verify-full, and libpq checks the database's
       # certificate against the RDS roots for this region, which no system
