@@ -102,6 +102,28 @@ func TestCheckKeepsTheAnswersOfAPeerThatStopsAnswering(t *testing.T) {
 	}
 }
 
+func TestCheckTakesNoKeptAnswerFromTheFuture(t *testing.T) {
+	m := newMachine(t)
+	m.primaryErr, m.unreachable = errors.New("any failure"), []string{peerAddress}
+	keep := func(ahead time.Duration) {
+		at := m.now.Add(ahead).UTC().Format(time.RFC3339)
+		m.write(answersKept, fmt.Sprintf(`{"synchronous_standby_names":{"answer":"machine_b","at":%[1]q},"commit":{"answer":%[2]q,"at":%[1]q}}`, at, commit))
+	}
+	keep(30 * time.Second)
+	m.pass(0)
+	if m.out.Len() != 0 {
+		t.Errorf("half a minute ahead, printed %q", m.out.String())
+	}
+	keep(2 * time.Minute)
+	m.pass(0)
+	at := formatTime(m.now.Add(2 * time.Minute))
+	want := "postgres_synchronous: machine a's last answer is recorded at " + at + ", which is in the future\n" +
+		"commit: machine a's commit is recorded as read at " + at + ", which is in the future\n"
+	if m.out.String() != want {
+		t.Errorf("printed\n%s\nnot\n%s", m.out.String(), want)
+	}
+}
+
 func TestCheckRemembersWhenThePrimaryLastNamedThisMachine(t *testing.T) {
 	m := newMachine(t)
 	m.pass(0)
