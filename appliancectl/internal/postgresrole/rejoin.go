@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
+
+const receiverStatus = "SELECT status FROM pg_stat_wal_receiver"
 
 // Rejoin makes this machine's Postgres the standby of the machine named, once
 // that machine has been promoted. It runs on the machine that was the primary.
@@ -62,19 +65,19 @@ func Rejoin(h *node.Host, args []string) error {
 	}
 	streamsAlready := false
 	if container != "" {
-		st, err := readState(h, container)
+		st, err := readState(h)
 		if err != nil {
 			return err
 		}
 		if st.inRecovery {
-			status, err := psql(h, container, "SELECT status FROM pg_stat_wal_receiver")
+			status, err := ask(h, receiverStatus, node.StatementLimit)
 			if err != nil {
 				return fmt.Errorf("could not ask Postgres whether it streams: %w", err)
 			}
 			streamsAlready = status == "streaming"
 		} else {
-			streaming, err := psql(h, container, "SELECT count(*) FROM pg_stat_replication WHERE application_name IN ("+
-				peerNames(peers)+") AND state = 'streaming'")
+			streaming, err := ask(h, "SELECT count(*) FROM pg_stat_replication WHERE application_name IN ("+
+				peerNames(peers)+") AND state = 'streaming'", node.StatementLimit)
 			if err != nil {
 				return fmt.Errorf("could not ask Postgres for its standby: %w", err)
 			}
@@ -94,12 +97,8 @@ func Rejoin(h *node.Host, args []string) error {
 
 	// So that it holds no WAL back here.
 	h.Printf("[3/3] Dropping the slot left from when this machine was the primary")
-	container, err = h.PostgresContainer(false)
-	if err == nil && container != "" {
-		_, err = psql(h, container, "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "+
-			"WHERE slot_name IN ("+peerNames(peers)+") AND NOT active")
-	}
-	if err != nil || container == "" {
+	if _, err := ask(h, "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "+
+		"WHERE slot_name IN ("+peerNames(peers)+") AND NOT active", node.StatementLimit); err != nil {
 		h.Printf("  WARNING: could not drop it; it holds WAL back on this machine until it is dropped")
 	}
 	h.Printf("=== machine %s's Postgres is a standby of machine %s's ===", h.Machine, letter)
@@ -115,13 +114,23 @@ func follow(h *node.Host, container, letter, address string) error {
 	}
 	if container != "" {
 		h.Printf("  stopping the Postgres that runs here")
-		if _, err := docker(h, "stop", "-t", stopWait, container); err != nil {
+		if err := h.Docker.StopWithin(container, stopWait); err != nil {
 			return fmt.Errorf("could not stop Postgres: %w", err)
 		}
 	}
 	stopped, image, err := stoppedContainer(h)
 	if err != nil {
 		return err
+	}
+	// Whether the cluster streams is asked over the socket. Without it a cluster
+	// that follows in place would be replaced by a copy.
+	bound, err := h.Docker.MountSources(stopped)
+	if err != nil {
+		return fmt.Errorf("could not read the Postgres container's mounts: %w", err)
+	}
+	if !slices.Contains(bound, h.PostgresSocketDir()) {
+		return fmt.Errorf(`this machine's Postgres container does not bind %s, where these commands
+       reach it. Run scripts/host/deploy-platform.sh, which makes it anew, then run this again.`, h.PostgresSocketDir())
 	}
 	cluster, err := clusterDir(h)
 	if err != nil {
@@ -135,18 +144,17 @@ func follow(h *node.Host, container, letter, address string) error {
 	if err != nil {
 		return err
 	}
-	identity, err := onPeer(h, image, address, password, "IDENTIFY_SYSTEM")
+	identity, err := h.Postgres.Replicate(address, password, "IDENTIFY_SYSTEM")
 	if err != nil {
 		return fmt.Errorf(`machine %s's Postgres did not say which cluster it is: %w.
        Its pg_hba.conf admits this machine once its platform has deployed as the active machine.`, letter, err)
 	}
-	fields := strings.Split(identity, "|")
-	if len(fields) < 2 || !numberPattern.MatchString(fields[1]) || !numberPattern.MatchString(mine.timeline) {
+	if len(identity) < 2 || !numberPattern.MatchString(identity[1]) || !numberPattern.MatchString(mine.timeline) {
 		return fmt.Errorf("could not read the timelines of this cluster ('%s') and machine %s's ('%s')",
-			mine.timeline, letter, identity)
+			mine.timeline, letter, strings.Join(identity, "|"))
 	}
-	theirSystem := fields[0]
-	theirTimeline, _ := strconv.Atoi(fields[1])
+	theirSystem := identity[0]
+	theirTimeline, _ := strconv.Atoi(identity[1])
 	myTimeline, _ := strconv.Atoi(mine.timeline)
 	// A cluster that was a primary last is behind a promoted one by a timeline.
 	if mine.state != "shut down in recovery" && theirSystem == mine.system && theirTimeline <= myTimeline {
@@ -196,21 +204,23 @@ func follow(h *node.Host, container, letter, address string) error {
 // does not is stopped again.
 func followInPlace(h *node.Host, stopped, image, cluster, letter, address, password string) (bool, error) {
 	slot := "machine_" + h.Machine
-	slotState, err := onPeer(h, image, address, password, "READ_REPLICATION_SLOT "+slot)
+	found, err := h.Postgres.Replicate(address, password, "READ_REPLICATION_SLOT "+slot)
 	if err != nil {
 		return false, fmt.Errorf("could not ask machine %s for the replication slot %s: %w", letter, slot, err)
 	}
+	// The type and the position, both NULL when there is no such slot.
+	exists := len(found) > 1 && found[0] == "physical"
 	// A slot whose standby stayed away past max_slot_wal_keep_size keeps its
 	// type and loses its position: no standby can use it again.
-	if strings.HasPrefix(slotState, "physical||") {
+	if exists && found[1] == "" {
 		h.Printf("  machine %s's slot %s fell behind its cap and is lost; dropping it", letter, slot)
-		if _, err := onPeer(h, image, address, password, "DROP_REPLICATION_SLOT "+slot); err != nil {
+		if _, err := h.Postgres.Replicate(address, password, "DROP_REPLICATION_SLOT "+slot); err != nil {
 			return false, fmt.Errorf("could not drop the lost replication slot %s on machine %s: %w", slot, letter, err)
 		}
-		slotState = ""
+		exists = false
 	}
-	if !strings.HasPrefix(slotState, "physical|") {
-		if _, err := onPeer(h, image, address, password, "CREATE_REPLICATION_SLOT "+slot+" PHYSICAL (RESERVE_WAL)"); err != nil {
+	if !exists {
+		if _, err := h.Postgres.Replicate(address, password, "CREATE_REPLICATION_SLOT "+slot+" PHYSICAL (RESERVE_WAL)"); err != nil {
 			return false, fmt.Errorf("could not create the replication slot %s on machine %s: %w", slot, letter, err)
 		}
 	}
@@ -221,38 +231,32 @@ func followInPlace(h *node.Host, stopped, image, cluster, letter, address, passw
 	// script keeps to POSIX.
 	settings := fmt.Sprintf("primary_conninfo = 'host=%s port=%s user=%s password=%s application_name=%s "+
 		"sslmode=verify-ca sslrootcert=/etc/postgres-tls/peers.crt'\nprimary_slot_name = '%s'",
-		address, node.PostgresPort, replicationRole, password, slot, slot)
-	r := h.Exec(node.Command{
-		Name: "docker",
-		Args: []string{"run", "--rm", "--user", postgresUser, "-e", "STANDBY_SETTINGS",
-			"-v", cluster + ":/cluster", "--entrypoint", "sh", image, "-c", `
+		address, node.PostgresPort, node.ReplicationRole, password, slot, slot)
+	if _, err := h.Docker.RunOneOff(node.OneOff{
+		Image: image, User: postgresUser, Program: "sh", Args: []string{"-c", `
 set -eu
 umask 077
 { grep -vE "^(primary_conninfo|primary_slot_name) *=" /cluster/postgresql.auto.conf 2>/dev/null || true
   printf "%s\n" "$STANDBY_SETTINGS"; } >/cluster/postgresql.auto.conf.new
 mv /cluster/postgresql.auto.conf.new /cluster/postgresql.auto.conf
 : >/cluster/standby.signal`},
-		Env: []string{"STANDBY_SETTINGS=" + settings},
-	})
-	if !r.OK() {
-		return false, fmt.Errorf("could not write the standby's settings into %s: %w", cluster, failure(r))
+		Env: []string{"STANDBY_SETTINGS=" + settings}, Binds: []string{cluster + ":/cluster"},
+	}); err != nil {
+		return false, fmt.Errorf("could not write the standby's settings into %s: %w", cluster, err)
 	}
-	if _, err := docker(h, "start", stopped); err != nil {
+	if err := h.Docker.Start(stopped); err != nil {
 		return false, fmt.Errorf("could not start Postgres: %w", err)
 	}
 
 	for range streamTries {
-		container, err := h.PostgresContainer(false)
-		if err == nil && container != "" {
-			if status, err := psql(h, container, "SELECT status FROM pg_stat_wal_receiver"); err == nil && status == "streaming" {
-				return true, nil
-			}
+		if status, err := ask(h, receiverStatus, node.StatementLimit); err == nil && status == "streaming" {
+			return true, nil
 		}
 		h.Sleep(2 * time.Second)
 	}
 	h.Printf("  Postgres does not stream from machine %s: this cluster cannot follow it", letter)
 	if container, err := h.PostgresContainer(false); err == nil && container != "" {
-		if _, err := docker(h, "stop", "-t", stopWait, container); err != nil {
+		if err := h.Docker.StopWithin(container, stopWait); err != nil {
 			return false, fmt.Errorf("could not stop the Postgres that does not stream: %w", err)
 		}
 	}
@@ -276,22 +280,4 @@ func replicationPassword(h *node.Host) (string, error) {
 		return "", errors.New(missing)
 	}
 	return password, nil
-}
-
-// onPeer runs one replication-protocol command on another machine's Postgres,
-// as the replication role over pinned TLS, from this machine's own address.
-func onPeer(h *node.Host, image, address, password, command string) (string, error) {
-	conninfo := fmt.Sprintf("host=%s port=%s user=%s sslmode=verify-ca sslrootcert=/etc/postgres-tls/peers.crt replication=1",
-		address, node.PostgresPort, replicationRole)
-	r := h.Exec(node.Command{
-		Name: "docker",
-		Args: []string{"run", "--rm", "--network", "host", "-e", "PGPASSWORD",
-			"-v", filepath.Join(h.ControlDir, "postgres-tls") + ":/etc/postgres-tls:ro", "--user", postgresUser, image,
-			"psql", "-X", "-qAt", conninfo, "-c", command},
-		Env: []string{"PGPASSWORD=" + password},
-	})
-	if !r.OK() {
-		return "", failure(r)
-	}
-	return strings.TrimRight(r.Stdout, "\n"), nil
 }

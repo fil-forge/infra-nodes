@@ -34,15 +34,15 @@ func StepDown(h *node.Host, args []string) error {
 		return err
 	}
 	if container != "" {
-		st, err := readState(h, container)
+		st, err := readState(h)
 		if err != nil {
 			return err
 		}
 		if st.inRecovery {
 			return errors.New("this machine's Postgres is a standby: the primary is the one that steps down")
 		}
-		streaming, err := psql(h, container, "SELECT count(*) FROM pg_stat_replication WHERE application_name IN ("+
-			peerNames(peers)+") AND state = 'streaming' AND replay_lsn IS NOT NULL")
+		streaming, err := ask(h, "SELECT count(*) FROM pg_stat_replication WHERE application_name IN ("+
+			peerNames(peers)+") AND state = 'streaming' AND replay_lsn IS NOT NULL", node.StatementLimit)
 		if err != nil {
 			return fmt.Errorf("could not ask Postgres for its standby: %w", err)
 		}
@@ -72,7 +72,7 @@ func StepDown(h *node.Host, args []string) error {
 		if err := h.TakeDeployLock(); err != nil {
 			return err
 		}
-		if _, err := docker(h, "stop", "-t", stopWait, container); err != nil {
+		if err := h.Docker.StopWithin(container, stopWait); err != nil {
 			return fmt.Errorf("could not stop Postgres: %w.\n       'docker ps' says whether it still runs.", err)
 		}
 	}

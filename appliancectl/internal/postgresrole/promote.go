@@ -40,7 +40,7 @@ func Promote(h *node.Host, args []string) error {
 	if container == "" {
 		return errors.New("Postgres is not running on this machine")
 	}
-	st, err := readState(h, container)
+	st, err := readState(h)
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func Promote(h *node.Host, args []string) error {
 			}
 		}
 		if after != "" {
-			if err := waitForPosition(h, container, after, st.received); err != nil {
+			if err := waitForPosition(h, after, st.received); err != nil {
 				return err
 			}
 		}
@@ -84,7 +84,7 @@ func Promote(h *node.Host, args []string) error {
 		if err := h.TakeDeployLock(); err != nil {
 			return err
 		}
-		finished, err := psql(h, container, "SELECT pg_promote(true, "+promotionWait+")")
+		finished, err := ask(h, "SELECT pg_promote(true, "+promotionWait+")", promotionLimit)
 		if err != nil {
 			return fmt.Errorf("Postgres refused the promotion: %w.\n       'docker logs %s' says why.", err, container)
 		}
@@ -99,10 +99,10 @@ func Promote(h *node.Host, args []string) error {
 	// machine is.
 	h.Printf("[3/3] Clearing the synchronous_standby_names this cluster inherited")
 	const waits = "commits on this machine may wait for a standby that does not exist"
-	if _, err := psql(h, container, "ALTER SYSTEM RESET synchronous_standby_names"); err != nil {
+	if _, err := ask(h, "ALTER SYSTEM RESET synchronous_standby_names", node.StatementLimit); err != nil {
 		return fmt.Errorf("could not clear synchronous_standby_names, so %s: %w", waits, err)
 	}
-	if err := reload(h, container); err != nil {
+	if err := h.Docker.Signal(container, "HUP"); err != nil {
 		return fmt.Errorf("Postgres did not reload after synchronous_standby_names was cleared, so %s: %w", waits, err)
 	}
 
@@ -116,9 +116,9 @@ func Promote(h *node.Host, args []string) error {
 // waitForPosition returns once the standby has received the WAL past a
 // position. The primary's clean stop has sent it already; a few seconds cover a
 // receiver that is still writing it down.
-func waitForPosition(h *node.Host, container, after, received string) error {
+func waitForPosition(h *node.Host, after, received string) error {
 	for range 20 {
-		past, err := psql(h, container, "SELECT pg_last_wal_receive_lsn() > '"+after+"'")
+		past, err := ask(h, "SELECT pg_last_wal_receive_lsn() > '"+after+"'", node.StatementLimit)
 		if err != nil {
 			return fmt.Errorf("could not ask Postgres how much WAL it has received: %w", err)
 		}

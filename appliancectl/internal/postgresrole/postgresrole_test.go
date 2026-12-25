@@ -45,7 +45,7 @@ type fakeHost struct {
 
 	pastPosition bool   // the standby has received past the position asked about
 	standbys     string // standbys streaming from this machine
-	receiver     string // pg_stat_wal_receiver's status once this Postgres runs as a standby
+	receiver     string // pg_stat_wal_receiver's status once this Postgres runs as a standby; empty for no row
 
 	clusterState    string // pg_controldata's cluster state while stopped
 	clusterSystem   string
@@ -61,9 +61,11 @@ type fakeHost struct {
 
 	fail map[string]bool // a call that fails: read, promote, reload, stop, start, seed
 
-	calls       []string
-	lockSeen    bool
-	secretInEnv bool
+	withoutSocket bool // its container was made before the platform bound the socket
+
+	calls    []string
+	lockSeen bool
+	settings string // what a standby's settings were written from
 }
 
 func (f *fakeHost) path(name string) string { return filepath.Join(f.root, name) }
@@ -118,119 +120,189 @@ func (f *fakeHost) call(format string, args ...any) {
 	f.calls = append(f.calls, fmt.Sprintf(format, args...))
 }
 
-func ok(output string) node.Result  { return node.Result{Stdout: output} }
-func fails(said string) node.Result { return node.Result{Stderr: said, Code: 1} }
-
 func (f *fakeHost) answer(c node.Command) node.Result {
 	line := filepath.Base(c.Name) + " " + strings.Join(c.Args, " ")
 	if strings.Contains(line, anySecret) {
 		f.t.Errorf("a secret reached a command line: %s", c.Name)
 	}
-	for _, setting := range c.Env {
-		if strings.Contains(setting, anySecret) {
-			f.secretInEnv = true
-		}
-	}
-	last := ""
-	if len(c.Args) > 0 {
-		last = c.Args[len(c.Args)-1]
-	}
 	switch {
 	case strings.HasPrefix(line, "mv "):
 		f.call("mv %s", filepath.Base(c.Args[0]))
 		if err := os.Rename(c.Args[0], c.Args[1]); err != nil {
-			return fails(err.Error())
+			return node.Result{Stderr: err.Error(), Code: 1}
 		}
-		return ok("")
+		return node.Result{}
 	case strings.HasPrefix(line, "seed-postgres-standby.sh "):
-		f.call("seed %s", last)
+		f.call("seed %s", c.Args[0])
 		if f.fail["seed"] {
-			return fails("")
+			return node.Result{Code: 1}
 		}
 		f.running, f.inRecovery, f.receiver = true, true, "streaming"
-		return ok("")
+		return node.Result{}
 	case strings.HasPrefix(line, "docker compose "):
-		return ok(fmt.Sprintf(`{"services":{"postgres":{"volumes":[{"source":%q,"target":"/var/lib/postgresql"}]}}}`, f.path("postgresql")))
-	case strings.HasPrefix(line, "docker ps "):
-		if f.running || strings.Contains(line, " -aq ") {
-			return ok(f.container + "\n")
-		}
-		return ok("")
-	case strings.HasPrefix(line, "docker inspect "):
-		return ok(anyImage + "\n")
-	case strings.HasPrefix(line, "docker kill "):
-		f.call("reload")
-		if f.fail["reload"] {
-			return fails("cannot kill container")
-		}
-		return ok("")
-	case strings.HasPrefix(line, "docker stop "):
-		f.call("stop")
-		if f.fail["stop"] {
-			return fails("cannot stop container")
-		}
-		f.running = false
-		return ok("")
-	case strings.HasPrefix(line, "docker start "):
-		f.call("start")
-		if f.fail["start"] {
-			return fails("cannot start container")
-		}
-		f.running = true
-		return ok("")
-	case strings.HasPrefix(line, "docker run "):
-		switch {
-		case strings.Contains(line, "pg_controldata"):
-			return ok("Database system identifier:           " + f.clusterSystem + "\n" +
-				"Database cluster state:               " + f.clusterState + "\n" +
-				"Latest checkpoint location:           " + anyPosition + "\n" +
-				"Latest checkpoint's TimeLineID:       " + f.clusterTimeline + "\n")
-		case last == "IDENTIFY_SYSTEM":
-			if f.peerIdentity == "" {
-				return fails("no pg_hba.conf entry")
-			}
-			return ok(f.peerIdentity + "\n")
-		case strings.HasPrefix(last, "READ_REPLICATION_SLOT"):
-			return ok(f.peerSlot + "\n")
-		case strings.HasPrefix(last, "DROP_REPLICATION_SLOT"), strings.HasPrefix(last, "CREATE_REPLICATION_SLOT"):
-			f.call("peer: %s", last)
-			return ok("")
-		case strings.Contains(last, "standby.signal"):
-			f.call("write standby settings")
-			f.inRecovery, f.clusterState = true, "shut down in recovery"
-			return ok("")
-		}
-	case strings.HasPrefix(line, "docker exec "):
-		switch {
-		case strings.Contains(last, "pg_is_in_recovery"):
-			if f.fail["read"] {
-				return fails("psql: error: the database system is starting up")
-			}
-			if f.inRecovery {
-				return ok("t|" + f.received + "|" + f.replayed + "|" + f.timeline + "\n")
-			}
-			return ok("f|||" + f.timeline + "\n")
-		case strings.Contains(last, "pg_last_wal_receive_lsn() >"):
-			f.call("psql: %s", last)
-			return ok(map[bool]string{true: "t\n", false: "f\n"}[f.pastPosition])
-		case strings.Contains(last, "pg_promote"):
-			f.call("psql: %s", last)
-			if f.fail["promote"] {
-				return ok("f\n")
-			}
-			f.inRecovery = false
-			return ok("t\n")
-		case strings.Contains(last, "pg_stat_replication"):
-			return ok(f.standbys + "\n")
-		case strings.Contains(last, "pg_stat_wal_receiver"):
-			return ok(f.receiver + "\n")
-		default:
-			f.call("psql: %s", last)
-			return ok("")
-		}
+		return node.Result{Stdout: fmt.Sprintf(`{"services":{"postgres":{"volumes":[{"source":%q,"target":"/var/lib/postgresql"}]}}}`, f.path("postgresql"))}
 	}
 	f.t.Fatalf("unexpected command: %s", line)
 	return node.Result{}
+}
+
+// docker answers for the Postgres container; a call of another command panics.
+type docker struct {
+	node.Docker
+	*fakeHost
+}
+
+func (d docker) ServiceContainer(project, service string, stopped bool) (string, error) {
+	if project != "filone-platform" || service != "postgres" {
+		d.t.Errorf("asked for %s of %s", service, project)
+	}
+	if d.running || stopped {
+		return d.container, nil
+	}
+	return "", nil
+}
+
+func (d docker) isPostgres(container string) {
+	d.t.Helper()
+	if container != anyContainerID {
+		d.t.Errorf("named the container %q", container)
+	}
+}
+
+func (d docker) Image(container string) (string, error) {
+	d.isPostgres(container)
+	return anyImage, nil
+}
+
+func (d docker) MountSources(container string) ([]string, error) {
+	d.isPostgres(container)
+	if d.withoutSocket {
+		return []string{d.path("postgresql")}, nil
+	}
+	return []string{d.path("postgresql"), d.path("run/fil-one/postgres")}, nil
+}
+
+func (d docker) Signal(container, signal string) error {
+	d.isPostgres(container)
+	if signal != "HUP" {
+		d.t.Errorf("sent %s", signal)
+	}
+	d.call("reload")
+	if d.fail["reload"] {
+		return errors.New("cannot kill container")
+	}
+	return nil
+}
+
+func (d docker) StopWithin(container string, seconds int) error {
+	d.isPostgres(container)
+	if seconds != 120 {
+		d.t.Errorf("gave Postgres %d seconds to stop", seconds)
+	}
+	d.call("stop")
+	if d.fail["stop"] {
+		return errors.New("cannot stop container")
+	}
+	d.running = false
+	return nil
+}
+
+func (d docker) Start(container string) error {
+	d.isPostgres(container)
+	d.call("start")
+	if d.fail["start"] {
+		return errors.New("cannot start container")
+	}
+	d.running = true
+	return nil
+}
+
+func (d docker) RunOneOff(run node.OneOff) (string, error) {
+	if run.Image != anyImage || run.User != "999:999" {
+		d.t.Errorf("ran %s as %s", run.Image, run.User)
+	}
+	if strings.Contains(strings.Join(run.Args, " "), anySecret) {
+		d.t.Error("a secret reached a command line")
+	}
+	switch run.Program {
+	case "pg_controldata":
+		if want := []string{d.cluster() + ":/cluster:ro"}; !reflect.DeepEqual(run.Binds, want) || !reflect.DeepEqual(run.Env, []string{"LC_ALL=C"}) {
+			d.t.Errorf("read the control file with %q and %q", run.Binds, run.Env)
+		}
+		return "Database system identifier:           " + d.clusterSystem + "\n" +
+			"Database cluster state:               " + d.clusterState + "\n" +
+			"Latest checkpoint location:           " + anyPosition + "\n" +
+			"Latest checkpoint's TimeLineID:       " + d.clusterTimeline + "\n", nil
+	case "sh":
+		d.call("write standby settings")
+		if want := []string{d.cluster() + ":/cluster"}; !reflect.DeepEqual(run.Binds, want) {
+			d.t.Errorf("wrote the settings with %q", run.Binds)
+		}
+		d.settings = strings.Join(run.Env, "\n")
+		d.inRecovery, d.clusterState = true, "shut down in recovery"
+		return "", nil
+	}
+	d.t.Errorf("ran %s", run.Program)
+	return "", errors.New("no such program")
+}
+
+// postgres answers for this machine's Postgres and the other one's.
+type postgres struct{ *fakeHost }
+
+func (p postgres) Query(statement string, limit time.Duration) ([]string, error) {
+	promotes := strings.Contains(statement, "pg_promote")
+	if want := map[bool]time.Duration{true: 90 * time.Second, false: node.StatementLimit}[promotes]; limit != want {
+		p.t.Errorf("gave %q %s", statement, limit)
+	}
+	if !p.running {
+		return nil, errors.New("connect: no such file or directory")
+	}
+	switch {
+	case strings.Contains(statement, "pg_is_in_recovery"):
+		if p.fail["read"] {
+			return nil, errors.New("FATAL: the database system is starting up (SQLSTATE 57P03)")
+		}
+		if p.inRecovery {
+			return []string{"t", p.received, p.replayed, p.timeline}, nil
+		}
+		return []string{"f", "", "", p.timeline}, nil
+	case strings.Contains(statement, "pg_last_wal_receive_lsn() >"):
+		p.call("query: %s", statement)
+		return []string{map[bool]string{true: "t", false: "f"}[p.pastPosition]}, nil
+	case promotes:
+		p.call("query: %s", statement)
+		if p.fail["promote"] {
+			return []string{"f"}, nil
+		}
+		p.inRecovery = false
+		return []string{"t"}, nil
+	case strings.Contains(statement, "pg_stat_replication"):
+		return []string{p.standbys}, nil
+	case strings.Contains(statement, "pg_stat_wal_receiver"):
+		if p.receiver == "" {
+			return nil, nil
+		}
+		return []string{p.receiver}, nil
+	}
+	p.call("query: %s", statement)
+	return nil, nil
+}
+
+func (p postgres) Replicate(address, password, command string) ([]string, error) {
+	if address != "10.0.0.1" || password != anySecret {
+		p.t.Errorf("asked %s, with the right password: %t", address, password == anySecret)
+	}
+	switch {
+	case command == "IDENTIFY_SYSTEM":
+		if p.peerIdentity == "" {
+			return nil, errors.New("no pg_hba.conf entry")
+		}
+		return strings.Split(p.peerIdentity, "|"), nil
+	case command == "READ_REPLICATION_SLOT machine_b":
+		return strings.Split(p.peerSlot, "|"), nil
+	}
+	p.call("peer: %s", command)
+	return nil, nil
 }
 
 // bao is this machine's OpenBao API.
@@ -287,7 +359,7 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 		}
 		return 2, nil
 	}
-	h.Systemd = systemd{fakeHost: f}
+	h.Docker, h.Systemd, h.Postgres = docker{fakeHost: f}, systemd{fakeHost: f}, postgres{f}
 	bao := httptest.NewServer(http.HandlerFunc(f.bao))
 	t.Cleanup(bao.Close)
 	h.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -366,8 +438,8 @@ func TestPromote(t *testing.T) {
 		}
 		wantCalls(t, f,
 			"take deploy lock",
-			"psql: SELECT pg_promote(true, 60)",
-			"psql: ALTER SYSTEM RESET synchronous_standby_names",
+			"query: SELECT pg_promote(true, 60)",
+			"query: ALTER SYSTEM RESET synchronous_standby_names",
 			"reload")
 		if got, want := record(t, f), "2026-12-23T10:00:00Z machine b promoted: received 0/5000060, replayed 0/5000060, timeline 3\n"; got != want {
 			t.Errorf("record = %q, want %q", got, want)
@@ -396,7 +468,7 @@ func TestPromote(t *testing.T) {
 		if err := Promote(m, nil); err != nil {
 			t.Fatal(err)
 		}
-		wantCalls(t, f, "psql: ALTER SYSTEM RESET synchronous_standby_names", "reload")
+		wantCalls(t, f, "query: ALTER SYSTEM RESET synchronous_standby_names", "reload")
 		if got := record(t, f); got != "" {
 			t.Errorf("record = %q, want none", got)
 		}
@@ -412,7 +484,7 @@ func TestPromote(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "did not finish the promotion") {
 			t.Errorf("error = %v", err)
 		}
-		wantCalls(t, f, "take deploy lock", "psql: SELECT pg_promote(true, 60)")
+		wantCalls(t, f, "take deploy lock", "query: SELECT pg_promote(true, 60)")
 		if got := record(t, f); !strings.Contains(got, "received 0/5000060") {
 			t.Errorf("record = %q", got)
 		}
@@ -429,7 +501,7 @@ func TestPromote(t *testing.T) {
 		if err := Promote(m, nil); err != nil {
 			t.Fatal(err)
 		}
-		wantCalls(t, f, "psql: ALTER SYSTEM RESET synchronous_standby_names", "reload")
+		wantCalls(t, f, "query: ALTER SYSTEM RESET synchronous_standby_names", "reload")
 	})
 
 	t.Run("with a position, promotes once the standby has received past it", func(t *testing.T) {
@@ -438,10 +510,10 @@ func TestPromote(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantCalls(t, f,
-			"psql: SELECT pg_last_wal_receive_lsn() > '0/6000028'",
+			"query: SELECT pg_last_wal_receive_lsn() > '0/6000028'",
 			"take deploy lock",
-			"psql: SELECT pg_promote(true, 60)",
-			"psql: ALTER SYSTEM RESET synchronous_standby_names",
+			"query: SELECT pg_promote(true, 60)",
+			"query: ALTER SYSTEM RESET synchronous_standby_names",
 			"reload")
 	})
 
@@ -583,9 +655,10 @@ func TestRejoin(t *testing.T) {
 			"peer: CREATE_REPLICATION_SLOT machine_b PHYSICAL (RESERVE_WAL)",
 			"write standby settings",
 			"start",
-			"psql: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
-		if !f.secretInEnv {
-			t.Error("the replication password never reached a command's environment")
+			"query: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
+		if want := "STANDBY_SETTINGS=primary_conninfo = 'host=10.0.0.1 port=5432 user=replicator password=" + anySecret +
+			" application_name=machine_b sslmode=verify-ca sslrootcert=/etc/postgres-tls/peers.crt'\nprimary_slot_name = 'machine_b'"; f.settings != want {
+			t.Error("the standby's settings are not the new primary's address, the replication role and this machine's slot")
 		}
 		if !clusterIsThere(t, f) {
 			t.Error("the cluster was moved")
@@ -647,7 +720,7 @@ func TestRejoin(t *testing.T) {
 			"stop",
 			"mv 18",
 			"seed a",
-			"psql: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
+			"query: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
 		if !movedAside(t, f) {
 			t.Error("the cluster was not moved aside")
 		}
@@ -693,7 +766,7 @@ func TestRejoin(t *testing.T) {
 		if err := Rejoin(m, []string{"a"}); err != nil {
 			t.Fatal(err)
 		}
-		wantCalls(t, f, "psql: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
+		wantCalls(t, f, "query: SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name IN ('machine_a') AND NOT active")
 		if !strings.Contains(out.String(), "streams from machine a already") {
 			t.Errorf("output:\n%s", out)
 		}
@@ -732,6 +805,7 @@ func TestRejoin(t *testing.T) {
 		says   string
 	}{
 		{"an OpenBao without the replication password", func(f *fakeHost) { f.password = "" }, "OpenBao has no filone/postgres#replication_password"},
+		{"a Postgres container that does not bind the socket", func(f *fakeHost) { f.withoutSocket = true }, "scripts/host/deploy-platform.sh"},
 		{"a new primary that does not say which cluster it is", func(f *fakeHost) { f.peerIdentity = "" }, "did not say which cluster"},
 		{"the other machine still on this cluster's timeline, so never promoted", func(f *fakeHost) { f.peerIdentity = anySystem + "|3|0/6000100|" }, "has not been promoted"},
 	} {
