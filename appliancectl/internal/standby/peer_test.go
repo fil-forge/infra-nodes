@@ -82,7 +82,7 @@ func TestCheckKeepsTheAnswersOfAPeerThatStopsAnswering(t *testing.T) {
 	}
 	ready := m.readReport()
 
-	m.primaryErr, m.unreachable = errors.New("any failure"), peerAddress
+	m.primaryErr, m.unreachable = errors.New("any failure"), []string{peerAddress}
 	m.pass(10*time.Minute - 2*time.Second)
 	if got := m.readReport(); got != ready || m.out.Len() != 0 {
 		t.Errorf("printed %q and reported\n%s\nnot\n%s", m.out.String(), got, ready)

@@ -33,7 +33,7 @@ func listChecks(p peerAnswers) []check {
 		{"images", checkImages},
 		{"certificates", checkCertificates},
 		{"storage", checkStorage},
-		{"blob_copy", checkBlobCopy},
+		{"blob_copy", p.checkBlobCopy},
 		{"postgres_synchronous", p.checkPostgresSynchronous},
 		{"commit", p.checkCommit},
 		{"chain_rpc", checkChainRPC},
