@@ -1,12 +1,16 @@
 package blobsync
 
 import (
+	"crypto/ed25519"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
@@ -48,6 +52,30 @@ func committed(h *node.Host, letter, name string) string {
 	return filepath.Join(h.NodeDir, "machines", letter, name)
 }
 
+// makeKey writes an ed25519 key and its public half in the files ssh-keygen
+// would. It has no passphrase, because a timer uses it.
+func makeKey(path, comment string) error {
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return err
+	}
+	block, err := ssh.MarshalPrivateKey(private, comment)
+	if err != nil {
+		return err
+	}
+	sshPublic, err := ssh.NewPublicKey(public)
+	if err != nil {
+		return err
+	}
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPublic))) + " " + comment + "\n"
+	// The private key last: Keygen keeps one that exists, and prints its public
+	// half.
+	if err := node.WriteDurably(path+".pub", line, 0o644, nil); err != nil {
+		return err
+	}
+	return node.WriteDurably(path, string(pem.EncodeToMemory(block)), 0o400, nil)
+}
+
 // Keygen makes this machine's key, unless it has one, and prints what to
 // commit so that the node's other machine trusts it.
 func Keygen(h *node.Host) error {
@@ -65,14 +93,8 @@ func Keygen(h *node.Host) error {
 	}
 	key := h.Path(keyFile)
 	if !exists(key) {
-		// -N "": the key has no passphrase, because a timer uses it.
-		r := h.Exec(node.Command{Name: "ssh-keygen",
-			Args: []string{"-q", "-t", "ed25519", "-N", "", "-C", "filone-blob-sync-" + h.Machine, "-f", key}})
-		if !r.OK() {
-			return fmt.Errorf("ssh-keygen could not write %s: %s", key, strings.TrimSpace(r.Stderr))
-		}
-		if err := os.Chmod(key, 0o400); err != nil {
-			return err
+		if err := makeKey(key, "filone-blob-sync-"+h.Machine); err != nil {
+			return fmt.Errorf("could not write %s: %w", key, err)
 		}
 	}
 	own, err := publicKey(key + ".pub")

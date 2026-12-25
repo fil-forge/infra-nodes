@@ -10,6 +10,7 @@ require (
 	github.com/moby/moby/api v1.57.1
 	github.com/moby/moby/client v0.6.4
 	github.com/openbao/openbao/api/v2 v2.7.1
+	golang.org/x/crypto v0.55.0
 	golang.org/x/term v0.49.0
 )
 

@@ -42,7 +42,7 @@ type Host struct {
 	Err  io.Writer
 
 	// Run runs what has no Go client: docker compose, bash for the
-	// configuration, the host scripts, cp and mv.
+	// configuration, the host scripts, cp, mv, sshd and rrsync.
 	Run      func(Command) Result
 	Docker   Docker
 	Systemd  Systemd
