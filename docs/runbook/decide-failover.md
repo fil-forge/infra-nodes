@@ -26,7 +26,7 @@ It changes nothing, takes up to half a minute, and exits 0 only when every check
 Machine b of staging/example-1, 2026-12-25 14:05:12 UTC
 
 Paths to machine a
-  public endpoint    DOWN   gave no answer within 10s
+  public endpoint    DOWN   no answer
   private link       DOWN   Postgres 5432: no answer. OpenBao 8210: no answer
   management path    test it yourself: ssh to machine a through the jump host
 
@@ -68,7 +68,8 @@ Test the management path yourself, then find the row:
   as a proxy with a 404 or a 502. On staging any answer there means that machine `a`'s host is up.
   [Switch staging's entry point](switch-staging-entry-point.md) routes clients back.
 - `PART` for the private link means that Postgres or OpenBao answers and the other does not. Machine
-  `a` is alive: do not promote.
+  `a` is alive: do not promote. A port that accepts connections counts as an answer, also when OpenBao
+  "did not say whether it leads", and so does a public name that accepts one and says no more.
 
 ## Read the checks
 

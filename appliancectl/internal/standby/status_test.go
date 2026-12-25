@@ -220,10 +220,10 @@ func TestStatusShowsAPathAs(t *testing.T) {
 		}, []string{"private link       DOWN   Postgres 5432: not configured. OpenBao 8210: no answer"}},
 		"UP when machine a does not lead": {func(m *machine) { m.peerLeads = `{"is_self":false}` },
 			[]string{"private link       UP     Postgres 5432: answers. OpenBao 8210: does not lead"}},
-		"UP when machine a votes and has no leader": {func(m *machine) { m.peerLeads, m.peerVotes = `{"is_self":false}`, true },
-			[]string{"OpenBao 8210: votes, and does not lead now"}},
+		"UP when machine a votes and does not say that it leads": {func(m *machine) { m.peerLeads, m.peerVotes = `{"is_self":false}`, true },
+			[]string{"OpenBao 8210: leads or votes"}},
 		"UP when machine a's OpenBao is unclear": {func(m *machine) { m.peerLeads = `{}` },
-			[]string{"private link       UP     Postgres 5432: answers. OpenBao 8210: answers, and does not say whether it leads"}},
+			[]string{"private link       UP     Postgres 5432: answers. OpenBao 8210: accepts connections, and did not say whether it leads"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMachine(t)
@@ -239,17 +239,59 @@ func TestStatusShowsAPathAs(t *testing.T) {
 }
 
 func TestStatusGoesOnPastAPathThatHangs(t *testing.T) {
-	before := limit
-	t.Cleanup(func() { limit = before })
-	limit = 1500 * time.Millisecond
+	setShortLimit(t)
 	m := newMachine(t)
-	m.hangs = "entry point"
+	m.hangs = "connection to the entry point"
 	if err := m.status(); err != nil {
 		t.Error(err)
 	}
-	if want := "public endpoint    DOWN   gave no answer within 1.5s\n"; !strings.Contains(m.out.String(), want) {
+	if want := "public endpoint    DOWN   no answer\n"; !strings.Contains(m.out.String(), want) {
 		t.Errorf("showed\n%s\nwithout %s", m.out.String(), want)
 	}
+}
+
+func TestStatusKeepsWhatAnsweredWhenTheRestIsSlow(t *testing.T) {
+	setShortLimit(t)
+	postgresDown := func(m *machine) { m.unreachable = append(m.unreachable, "192.0.2.10:5432") }
+	noPostgresLink := func(m *machine) { m.dropPostgresAddress("b") }
+	publicDown := func(m *machine) { m.unreachable = append(m.unreachable, piriHost+":443") }
+	openBaoDown := func(m *machine) { m.unreachable = append(m.unreachable, "192.0.2.10:8210") }
+	const silent = "accepts connections, and did not say whether it leads"
+	for name, test := range map[string]struct {
+		hangs   string
+		changes []func(*machine)
+		want    string
+	}{
+		"OpenBao never says who leads, Postgres down": {"leadership", []func(*machine){postgresDown, publicDown},
+			"private link       PART   Postgres 5432: no answer. OpenBao 8210: " + silent},
+		"OpenBao never says who leads, no Postgres link": {"leadership", []func(*machine){noPostgresLink, publicDown},
+			"private link       UP     Postgres 5432: not configured. OpenBao 8210: " + silent},
+		"OpenBao stops answering after its first answer": {"leadership asked again", []func(*machine){postgresDown, publicDown},
+			"private link       PART   Postgres 5432: no answer. OpenBao 8210: leads or votes"},
+		"the public name starts a document and stops": {"document", []func(*machine){postgresDown, openBaoDown},
+			"public endpoint    OTHER  " + piriHost + " serves no status document: "},
+		"the public name accepts a connection and says nothing": {"entry point", []func(*machine){postgresDown, openBaoDown},
+			"public endpoint    OTHER  " + piriHost + " accepts connections and gave no answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMachine(t)
+			m.hangs = test.hangs
+			for _, change := range test.changes {
+				change(m)
+			}
+			_ = m.status()
+			if out := m.out.String(); !strings.Contains(out, test.want) || strings.Contains(out, "Fail over") {
+				t.Errorf("showed\n%s\nwithout %q, or with the words Fail over", out, test.want)
+			}
+		})
+	}
+}
+
+func setShortLimit(t *testing.T) {
+	before := limit
+	t.Cleanup(func() { limit = before })
+	limit = 1500 * time.Millisecond
 }
 
 func TestStatusSaysWhatAPromotionKeepsWhen(t *testing.T) {
