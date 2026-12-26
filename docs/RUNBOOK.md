@@ -494,11 +494,13 @@ same as the snapshot's but for `matches = "_SYSTEMD_UNIT=filone-postgres-backup.
 its result to that unit's journal, which the host's other sources do not ship with the appliance's
 labels.
 
-The OpenBao peer link's two units, on staging's machine a, get two more of the same shape:
-`loki.source.journal "filone_openbao_peer"` for `filone-openbao-peer.service` and
-`loki.source.journal "filone_openbao_firewall"` for `filone-openbao-firewall.service`, each with
-the unit's name less `.service` as `service`. The first logs why a report left a series out, the
-second why the firewall table did not load at boot.
+The OpenBao peer link's three units, on staging's machine a, get three more of the same shape:
+`loki.source.journal "filone_openbao_peer"` for `filone-openbao-peer.service`,
+`loki.source.journal "filone_openbao_firewall"` for `filone-openbao-firewall.service` and
+`loki.source.journal "filone_openbao_firewall_report"` for
+`filone-openbao-firewall-report.service`, each with the unit's name less `.service` as `service`.
+The first logs why a report left a series out, the second why the firewall table did not load at
+boot, and the third why the firewall could not be checked.
 
 The host Caddy's runtime log is `/root/storacha/logs/caddy/caddy.log`. Caddy writes and rolls
 that file itself, through a `log` block in the global options of `/root/storacha/caddy/Caddyfile`,

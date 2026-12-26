@@ -292,6 +292,65 @@ run_firewall bogus
 check "an unknown command fails" failed
 show_output_on_failure "$before"
 
+before=$failures
+new_case "checks against the table this script would load"
+# Without a table nothing holds, and the command still answers.
+run_firewall checks
+check "with no table, succeeds" succeeded
+check "and reports every check as failing" test "$(grep -c ' 0$' "$CASE/output")" -eq 4
+run_firewall
+run_firewall checks
+check "with the table loaded, succeeds" succeeded
+check "and reports every check as holding" test "$(grep -c ' 1$' "$CASE/output")" -eq 4
+sed -i.bak '/saddr != @peers drop/d' "$STUB_STATE/nft-loaded"
+run_firewall checks
+check "a flushed table loses its drop rule" said "drop_rule 0"
+check "and its ports" said "ports 0"
+check "but is still a table" said "table 1"
+run_firewall
+# The loaded rule guards more ports than the script would load, which is what a
+# machine's setting has done to the list, or undone it, when a table was loaded
+# under the other.
+sed -i.bak 's/dport { 8201, 8210 }/dport { 80, 443, 8201, 8210 }/' "$STUB_STATE/nft-loaded"
+run_firewall checks
+check "extra ports are a mismatch" said "ports 0"
+check "with the peers still matching" said "peers 1"
+sed -i.bak 's/dport { 80, 443, 8201, 8210 }/dport { 8201 }/' "$STUB_STATE/nft-loaded"
+run_firewall checks
+check "missing ports are a mismatch" said "ports 0"
+# nft may list adjacent ports as a range.
+sed -i.bak 's/dport { 8201 }/dport 8201-8210/' "$STUB_STATE/nft-loaded"
+run_firewall checks
+check "a range is not mistaken for the two ports" said "ports 0"
+# Loaded with other ports than the script would load, which neither the peers
+# nor the ruleset file shows: status says so, and apply loads it again.
+run_firewall
+sed -i.bak 's/dport { 8201, 8210 }/dport { 8201 }/' "$STUB_STATE/nft-loaded"
+run_firewall status
+check "status fails on other ports" failed
+check "and says the rule guards other ports" said "guards other ports"
+run_firewall
+check "apply loads it again" loads 4
+run_firewall status
+check "after which status succeeds" succeeded
+machine c "$ADDRESS_C"
+run_firewall
+machine c
+run_firewall checks
+check "a peer removed in git since the table was loaded is a mismatch" said "peers 0"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "checks on a machine whose setting adds Caddy's ports"
+printf 'FIREWALL_ADMITS_PEERS_ONLY=true\n' >>"$NODE_DIR/machines/a/machine.env"
+run_firewall
+run_firewall checks
+check "every check holds with the added ports" test "$(grep -c ' 1$' "$CASE/output")" -eq 4
+sed -i.bak 's/dport { 80, 443, 8201, 8210 }/dport { 8201, 8210 }/' "$STUB_STATE/nft-loaded"
+run_firewall checks
+check "a table loaded before the setting is a ports mismatch" said "ports 0"
+show_output_on_failure "$before"
+
 echo
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"

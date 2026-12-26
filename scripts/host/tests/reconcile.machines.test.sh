@@ -113,6 +113,8 @@ run_reconcile
 check "fails the pass, so it is retried" failed
 check "says why" said "could not take the active role back"
 check "stamps no success" eval '! stamped reconcile'
+check "reports the role as the failed phase, and no other" failed_in active-role
+check "reports one phase" failure_phases 1
 show_output_on_failure "$before"
 
 new_case "machine a holding the active role, its gates unit never run"
@@ -273,6 +275,8 @@ check "exits non-zero" failed
 check "still installs the pins" deployed openbao-peer-cert.sh
 check "says why" said "the OpenBao peer firewall table could not be loaded"
 check "stamps no reconcile pass" eval '! stamped reconcile'
+check "reports the peer link as the failed phase, and no other" failed_in peer-link
+check "reports one phase" failure_phases 1
 show_output_on_failure "$before"
 
 new_case "a node with machines, FILONE_MACHINE left out"

@@ -2035,6 +2035,32 @@ stamp_deploy_success() {
   publish_node_status
 }
 
+# Say which phase of the last reconcile pass failed, for Alloy's textfile
+# collector, as deploy-failure.prom with one deploy_pass_failed{phase} series of
+# value 1 per phase. The successes above say only that a pass has not finished
+# for a while; this names what stopped it. reconcile.sh writes it as it exits
+# on a failure and removes it once a pass succeeds, so the series is there for
+# as long as the latest pass has failed. The phase names are reconcile.sh's.
+# Its own file, for the reason one family goes in each.
+stamp_deploy_failure() { # stamp_deploy_failure <phase>...
+  local tmp phase
+  mkdir -p "$FILONE_METRICS_DIR"
+  tmp="$(mktemp "$FILONE_METRICS_DIR/.deploy-failure.XXXXXX")"
+  {
+    echo "# HELP deploy_pass_failed 1 for each phase in which the latest reconcile pass failed."
+    echo "# TYPE deploy_pass_failed gauge"
+    for phase in "$@"; do
+      echo "deploy_pass_failed{phase=\"$phase\"} 1"
+    done
+  } >"$tmp"
+  chmod 0644 "$tmp"
+  mv "$tmp" "$FILONE_METRICS_DIR/deploy-failure.prom"
+}
+
+clear_deploy_failure() {
+  rm -f "$FILONE_METRICS_DIR/deploy-failure.prom"
+}
+
 # How long each Docker call that reads Postgres waits, in seconds:
 # stamp_postgres_wal's, and lib/walg.sh's through postgres_docker. Past psql's
 # own ten, so psql's timeout ends a slow query first and the kill is left for a

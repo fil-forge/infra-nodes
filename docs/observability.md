@@ -819,6 +819,43 @@ When each project last deployed, per node:
 deploy_last_success_timestamp{project=~"apps|platform"}
 ```
 
+### A failed pass
+
+The stamps above only age. When a reconcile pass fails, the script that ran it also writes
+`deploy_pass_failed{phase}` to `deploy-failure.prom`, one series of value 1 for each phase that
+failed in the latest pass, as it exits. A pass that succeeds removes the file, so the series is
+there for as long as the latest pass has failed, and goes stale when the next one succeeds. The
+phases are the ones `scripts/host/reconcile.sh` sets as it goes:
+
+| `phase` | What failed |
+|---|---|
+| `checkout` | the uncommitted-changes check, the fetch or the reset |
+| `units` | installing the systemd units, or reloading the staging host's Caddy |
+| `peer-link` | loading the OpenBao peer firewall table, or installing the peers' pins |
+| `active-role` | taking back the active role the machine held, when no other machine was promoted |
+| `plan` | working out which projects changed |
+| `token` | renewing the OpenBao tokens |
+| `platform` | the platform deploy |
+| `apps` | the apps deploy. The Bucket Intelligence and import service retries only warn |
+| `import-service` | the import service's firewall fallback: stopping its container, asking Docker whether it exists, or writing its retry marker. Restarting an unhealthy replica only warns |
+| `stamp` | writing the `reconcile` deploy stamp |
+| `backups` | requesting the OpenBao snapshot or syncing the Postgres base backups, after the stamp |
+
+A platform deploy that fails lets the apps deploy run, so a pass can report both. A pass that
+waited for another deploy's lock and gave up reports nothing, and a pass killed outright, with
+`SIGKILL`, cannot; the stale `reconcile` stamp covers both. A reconcile timer stopped by hand
+leaves the last failure in place. The alert waits for two passes in a row:
+
+```promql
+deploy_pass_failed == 1
+```
+
+The log says the same, and the lines above it say why:
+
+```logql
+{node="staging/eu-central-3", unit="filone-reconcile.service"} |= "the reconcile pass failed in"
+```
+
 Until staging's move to PostgreSQL 18 is done, a staging platform deploy that refuses with
 `Postgres moves to the PostgreSQL 18 cluster` is waiting for the app reset in the runbook's "Move
 staging's Postgres to PostgreSQL 18", and the `reconcile` stamp goes stale until then. The Alpine
@@ -919,6 +956,42 @@ boot to that of `filone-openbao-firewall.service`. Staging's machine a ships bot
 
 ```logql
 {service_name="appliance-staging-eu-central-3-host", unit=~"filone-openbao-(peer|firewall).service"}
+```
+
+### The OpenBao peer firewall
+
+OpenBao's API and Raft ports are published on the machine's public address, and the nftables table
+`filone_openbao` is all that closes them to everything but the node's other machines (see
+`scripts/host/openbao-firewall.sh`). The table fails open: without it nothing drops those
+connections, and a table that failed to load leaves the one loaded before in place.
+`scripts/host/report-openbao-firewall.sh` writes `openbao_firewall.prom` to the textfile collector
+every five minutes, from `filone-openbao-firewall-report.timer`, on a machine on the peer link; any
+other machine gets no file. The timer is enabled by hand, including on a machine that was on the
+link before it existed.
+
+| Metric | Value |
+|---|---|
+| `openbao_firewall_ok{check}` | 1 while the check holds, else 0 |
+| `openbao_firewall_checked_timestamp_seconds` | Unix time of the report |
+
+The checks compare the loaded table with the one `openbao-firewall.sh` would load now: `table` is
+loaded with its forward hook, `drop_rule` has its drop rule, `peers` admits the other machines'
+addresses in git and no others, and `ports` guards the ports that script would guard. The expected
+ports come from the script's own ruleset and not from a list here, so they follow it when a
+machine's setting changes them. A pass whose load fails is retried every five minutes, so a check
+that stays at 0 means loading it keeps failing; the `deploy_pass_failed{phase="peer-link"}` series
+above says so too, and `openbao-firewall.sh status` on the machine says what is loaded.
+
+```promql
+openbao_firewall_ok == 0
+time() - openbao_firewall_checked_timestamp_seconds > 20 * 60
+```
+
+A run that cannot make the checks fails and leaves the last file, so the second query, and not the
+gauges, is how that shows. Each run logs to the journal of `filone-openbao-firewall-report.service`:
+
+```logql
+{unit="filone-openbao-firewall-report.service"}
 ```
 
 ### The OpenBao seal token
@@ -1380,7 +1453,9 @@ go.
   `instance` as the existing staging rules do, and say in the PR that the host's Alloy config
   needs it.
 - **Host-side signals**, such as a timer that has to keep running, can follow the deploy stamp: a
-  textfile-collector gauge written by `scripts/host/lib.sh`.
+  textfile-collector gauge written by `scripts/host/lib.sh`. A script that fails on a schedule can
+  follow `deploy_pass_failed`, which names the phase that failed, or the report timers, which
+  write a gauge and the time they last ran.
 - **Behaviour the write path must keep**, such as a bucket mode with no log or metric of its own,
   can be a step in `scripts/ci/e2e-test.sh`, whose failures already post to `filone-alerts`. The
   `none` bucket check under Ingot above is one.

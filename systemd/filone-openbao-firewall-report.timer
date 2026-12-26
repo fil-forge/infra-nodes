@@ -1,0 +1,13 @@
+[Unit]
+Description=Report the FilOne node's OpenBao peer firewall every five minutes
+
+[Timer]
+# The alerts on these series wait ten to twenty minutes, so five minutes keeps
+# two or three reports inside each wait. Reconcile loads the table at the same
+# pace, so a report that disagrees twice running means loading it is failing.
+OnBootSec=5min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target
