@@ -105,16 +105,26 @@ unset key cert
 ```
 
 `kv patch` keeps the entry's other fields; `kv put` would delete them. Check what OpenBao holds:
-the certificate's subject and expiry, and that the key matches it, without printing the key:
+the certificate's subject and expiry, and that the key matches it, comparing hashes of the two
+public keys so neither key is printed. Each read takes `</dev/null`, because `docker exec -i`
+otherwise waits on the terminal:
 
 ```sh
-cert="$(bao_exec kv get -mount=filone -field=router_certificate compat)"
-openssl x509 -noout -subject -enddate <<<"$cert"
-diff <(openssl x509 -noout -pubkey <<<"$cert") \
-  <(bao_exec kv get -mount=filone -field=router_key compat | openssl pkey -pubout) \
-  && echo "key matches"
-unset cert
+bao_exec kv get -mount=filone -field=router_certificate compat </dev/null |
+  openssl x509 -noout -subject -enddate
+c=$(bao_exec kv get -mount=filone -field=router_certificate compat </dev/null |
+  openssl x509 -noout -pubkey | sha256sum)
+k=$(bao_exec kv get -mount=filone -field=router_key compat </dev/null |
+  openssl pkey -pubout | sha256sum)
+[ -n "$c" ] && [ "$c" = "$k" ] && echo "key matches" || echo "MISMATCH"
+unset c k
 ```
+
+Plain `kv get` of the entry prints the key, so list its fields from the JSON names only:
+`bao_exec kv get -format=json -mount=filone compat </dev/null | grep -o '"[a-z_]*":' | sort -u`.
+
+Replacing the pair leaves the old key in the entry's earlier versions. Destroying them takes a token
+whose policy allows `filone/destroy/compat`; the host token's does not.
 
 The next `deploy-compat.sh` renders both files and recreates the routers. Nothing alerts on this
 certificate's expiry: it runs a year, past the first prod test, and the SpiderOak-signed pair
