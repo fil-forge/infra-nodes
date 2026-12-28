@@ -44,15 +44,18 @@ type cluster struct {
 	token   string // what OpenBao accepts; "" is any
 
 	// What goes wrong.
-	writesFindLeader bool   // a write is answered though this machine does not lead
-	staysSealed      bool   // a restart that cannot read peers.json
-	keepsConfig      bool   // a restart that ignores what peers.json says
-	runsAs           string // the id OpenBao runs under
-	promoteFails     string // the status and error raft promote fails with, though it applies
-	stuck            bool   // autopilot applies no change
-	writesHang       bool   // a write waits for a frozen leader
-	peerDown         bool   // the other machine's API does not answer
-	follows          string // the leader_address this machine's OpenBao gives
+	writesFindLeader bool     // a write is answered though this machine does not lead
+	staysSealed      bool     // a restart that cannot read peers.json
+	keepsConfig      bool     // a restart that ignores what peers.json says
+	runsAs           string   // the id OpenBao runs under
+	promoteFails     string   // the status and error raft promote fails with, though it applies
+	stuck            bool     // autopilot applies no change
+	stuckDemote      bool     // autopilot applies no demotion
+	unhealthy        bool     // autopilot's word on machine b
+	stepDowns        []string // who leads after each step-down; "refused" fails. b by default
+	writesHang       bool     // a write waits for a frozen leader
+	peerDown         bool     // the other machine's API does not answer
+	follows          string   // the leader_address this machine's OpenBao gives
 	roleEnforced     bool
 }
 
@@ -307,6 +310,8 @@ func (c *cluster) bao(w http.ResponseWriter, r *http.Request) {
 	switch call {
 	case "GET /v1/sys/storage/raft/configuration":
 		fmt.Fprint(w, c.configuration())
+	case "GET /v1/sys/storage/raft/autopilot/state":
+		fmt.Fprintf(w, `{"data":{"servers":{%q:{"healthy":%t}}}}`, c.id("b"), !c.unhealthy)
 	case "PUT /v1/auth/token/renew-self":
 		c.called(renew)
 		switch {
@@ -329,6 +334,27 @@ func (c *cluster) bao(w http.ResponseWriter, r *http.Request) {
 		if c.promoteFails != "" {
 			refuse(w, c.promoteFails)
 		}
+	case "PUT /v1/sys/storage/raft/demote":
+		c.called("demote " + letter)
+		if !c.votes[letter] {
+			refuse(w, "500 server is already a non-voter")
+			return
+		}
+		if !c.stuckDemote {
+			c.votes[letter] = false
+		}
+	case "PUT /v1/sys/step-down":
+		c.called("step down")
+		next := "b"
+		if len(c.stepDowns) > 0 {
+			next, c.stepDowns = c.stepDowns[0], c.stepDowns[1:]
+		}
+		if next == "refused" {
+			refuse(w, "500 step-down failed")
+			return
+		}
+		c.leader = next
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		c.t.Errorf("unexpected request: %s", call)
 		refuse(w, "404 no handler")
@@ -526,6 +552,116 @@ func TestPromoteGivesPeersFileTheRaftDirectorysOwnerAndNobodyElse(t *testing.T) 
 	}
 }
 
+// --- switchover --------------------------------------------------------------
+
+func (c *cluster) switchover(token string, args ...string) error {
+	return c.run(func(h *node.Host) error {
+		return Switchover(h, args, func() (string, error) { return token, nil })
+	})
+}
+
+func newSwitchover(t *testing.T) *cluster {
+	c := newCluster(t, "a")
+	c.leader, c.token = "a", "root-token"
+	return c
+}
+
+func TestSwitchoverRefusesItsArguments(t *testing.T) {
+	for message, args := range map[string][]string{
+		"pass the letter of the machine to hand over to":  {},
+		"pass the letter of the machine to hand over to,": {"b", "b"},
+		"the machine to hand over to is 'B'":              {"B"},
+		"the machine to hand over to is 'bc'":             {"bc"},
+		"this is machine a":                               {"a"},
+	} {
+		t.Run(message, func(t *testing.T) {
+			c := newSwitchover(t)
+			c.refuses(c.switchover("root-token", args...), message)
+		})
+	}
+}
+
+func TestSwitchoverRefuses(t *testing.T) {
+	for name, test := range map[string]struct {
+		change  func(*cluster)
+		message string
+		calls   []string
+	}{
+		"this machine off the peer link":     {func(c *cluster) { c.offLink("a") }, "this machine is not on the OpenBao peer link", nil},
+		"machine b off the peer link":        {func(c *cluster) { c.offLink("b") }, "machine b is not on the peer link", nil},
+		"a token OpenBao refuses":            {func(c *cluster) { c.token = "another" }, "could not read the Raft configuration with that token", nil},
+		"machine b not in the configuration": {func(c *cluster) { delete(c.votes, "b") }, "join-openbao.sh on machine b", nil},
+		"neither machine active":             {func(c *cluster) { c.leader = "" }, "neither this machine nor machine b is the active OpenBao", nil},
+		"machine b not healthy":              {func(c *cluster) { c.unhealthy = true }, "does not report filone-staging-test-b as healthy", nil},
+		"a promote that never applies":       {func(c *cluster) { c.stuck = true }, "machine b is still a non-voter", []string{"promote b"}},
+		"a leadership taken back every time": {func(c *cluster) { c.stepDowns = []string{"a", "a", "a", "a"} },
+			"Machine b is a\n       non-voter again", []string{"promote b", "step down", "step down", "step down", "demote b"}},
+		"a leadership taken back, and a machine b that stays a voter": {func(c *cluster) { c.stepDowns, c.stuckDemote = []string{"a", "a", "a"}, true },
+			"bao operator raft demote filone-staging-test-b", []string{"promote b", "step down", "step down", "step down", "demote b"}},
+		"a step-down OpenBao refuses": {func(c *cluster) { c.stepDowns = []string{"refused"} },
+			"the node has two voters. Run this again", []string{"promote b", "step down"}},
+		"no machine active after the step-down": {func(c *cluster) { c.stepDowns = []string{""} },
+			"no machine became active after the step-down", []string{"promote b", "step down"}},
+		"a demote of this machine that never applies": {func(c *cluster) { c.stuckDemote = true },
+			"this machine is still a voter, so the node has two voters", []string{"promote b", "step down", "demote a"}},
+		"a third member that votes": {func(c *cluster) { c.votes["c"] = true },
+			"the Raft voters are 'filone-staging-test-b filone-staging-test-c'", []string{"promote b", "step down", "demote a"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newSwitchover(t)
+			test.change(c)
+			c.refuses(c.switchover("root-token", "b"), test.message, test.calls...)
+		})
+	}
+}
+
+// unwrap is an error message on one line.
+func unwrap(err error) string { return strings.Join(strings.Fields(fmt.Sprint(err)), " ") }
+
+// Two voters need each other for a quorum, so no restart brings a leader back.
+func TestSwitchoverNamesPromoteWhenTheOtherVoterDoesNotAnswer(t *testing.T) {
+	c := newSwitchover(t)
+	c.voters(true, true)
+	c.leader, c.peerDown = "", true
+	err := c.switchover("root-token", "b")
+	c.refuses(err, "neither this machine nor machine b is the active OpenBao")
+	for _, want := range []string{"no quorum", "no restart here brings a leader back",
+		"Once you know that machine b's OpenBao is stopped and stays stopped, run 'appliancectl openbao promote' on this machine",
+		"Machine b then needs a rejoin."} {
+		if !strings.Contains(unwrap(err), want) {
+			t.Errorf("does not say %q", want)
+		}
+	}
+	if strings.Contains(err.Error(), "docker restart") {
+		t.Error("advises a restart, which cannot help")
+	}
+	if t.Failed() {
+		t.Logf("it says:\n%v", err)
+	}
+}
+
+func TestSwitchoverDoesNotNamePromoteForAMachineThatDoesNotVote(t *testing.T) {
+	c := newSwitchover(t)
+	c.leader, c.peerDown = "", true
+	err := c.switchover("root-token", "b")
+	c.refuses(err, "docker restart")
+	if strings.Contains(err.Error(), "openbao promote") {
+		t.Errorf("names promote: %v", err)
+	}
+}
+
+// The rare state in which both machines answer: promoting next to one that runs
+// gives the node two stores.
+func TestSwitchoverDoesNotNamePromoteWhileTheOtherVoterAnswers(t *testing.T) {
+	c := newSwitchover(t)
+	c.voters(true, true)
+	c.leader = ""
+	c.refuses(c.switchover("root-token", "b"), "docker restart")
+	if err := c.switchover("root-token", "b"); strings.Contains(err.Error(), "openbao promote") {
+		t.Errorf("names promote: %v", err)
+	}
+}
+
 func TestPromoteSaysWhichMachineMustNotStart(t *testing.T) {
 	for name, test := range map[string]struct {
 		own, other string
@@ -560,4 +696,35 @@ func TestPromoteRecoversOneOfTwoVoters(t *testing.T) {
 	c.promoteFails = "500 server is not a non-voter"
 	c.succeeds(c.run(Promote), "machine a leads the node's OpenBao as its only voter",
 		renew, restart, `take [{"id":"filone-staging-test-a","address":"192.0.2.10:8201","non_voter":false}]`, "promote a")
+}
+
+func TestSwitchoverRefusesAnEmptyToken(t *testing.T) {
+	c := newSwitchover(t)
+	c.refuses(c.switchover("", "b"), "no root token given")
+}
+
+func TestSwitchover(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*cluster)
+		calls  []string
+	}{
+		"a switchover": {func(*cluster) {}, []string{"promote b", "step down", "demote a"}},
+		"a promote refused as done already": {func(c *cluster) { c.promoteFails = "500 server is not a non-voter" },
+			[]string{"promote b", "step down", "demote a"}},
+		"machine b a voter already":     {func(c *cluster) { c.voters(true, true) }, []string{"step down", "demote a"}},
+		"machine b active already":      {func(c *cluster) { c.voters(true, true); c.leader = "b" }, []string{"demote a"}},
+		"a switchover that is complete": {func(c *cluster) { c.voters(false, true); c.leader = "b" }, nil},
+		"a leadership taken back once": {func(c *cluster) { c.stepDowns = []string{"a"} },
+			[]string{"promote b", "step down", "step down", "demote a"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newSwitchover(t)
+			test.change(c)
+			c.succeeds(c.switchover("root-token", "b"), "machine b leads the node's OpenBao as its only voter", test.calls...)
+			c.hasFile(c.permit(), true)
+			if c.votes["a"] || !c.votes["b"] {
+				t.Errorf("the votes are %v", c.votes)
+			}
+		})
+	}
 }

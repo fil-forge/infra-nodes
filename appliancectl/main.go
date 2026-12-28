@@ -3,9 +3,17 @@
 package main
 
 import (
+	"bufio"
 	_ "embed"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"golang.org/x/term"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/activerole"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
@@ -20,6 +28,7 @@ var help string
 
 const usage = `Usage:
   appliancectl openbao promote
+  appliancectl openbao switchover <letter of the machine to hand over to>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
   appliancectl version
@@ -68,7 +77,47 @@ func parse(h *node.Host, args []string) func() error {
 			if len(rest) == 0 {
 				return func() error { return openbaorole.Promote(h) }
 			}
+		case "switchover":
+			return func() error {
+				return openbaorole.Switchover(h, rest, func() (string, error) { return readSecret(h, "root token: ") })
+			}
 		}
 	}
 	return nil
+}
+
+// readSecret reads a line without echoing it. An interrupt restores the terminal
+// before the process ends.
+func readSecret(h *node.Host, prompt string) (string, error) {
+	file, ok := h.In.(*os.File)
+	if !ok || !term.IsTerminal(int(file.Fd())) {
+		line, err := bufio.NewReader(h.In).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		return strings.TrimSpace(line), nil
+	}
+	fd := int(file.Fd())
+	before, err := term.GetState(fd)
+	if err != nil {
+		return "", err
+	}
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	done := make(chan struct{})
+	defer close(done)
+	defer signal.Stop(interrupted)
+	go func() {
+		select {
+		case <-interrupted:
+			_ = term.Restore(fd, before)
+			fmt.Fprintln(h.Err)
+			os.Exit(130)
+		case <-done:
+		}
+	}()
+	fmt.Fprint(h.Err, prompt)
+	secret, err := term.ReadPassword(fd)
+	fmt.Fprintln(h.Err)
+	return strings.TrimSpace(string(secret)), err
 }
