@@ -1,0 +1,7 @@
+appliancectl: operations of a storage appliance that need more than a few commands in order.
+
+Run as root, on the machine it acts on. Every command is safe to re-run.
+
+Usage:
+  appliancectl version
+  appliancectl --help
