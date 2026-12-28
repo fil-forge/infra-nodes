@@ -130,6 +130,11 @@ func (h *Host) baoAnswers() (answers, sealed bool) {
 	return true, status.Sealed
 }
 
+func (h *Host) BaoIsUnsealed() bool {
+	answers, sealed := h.baoAnswers()
+	return answers && !sealed
+}
+
 // baoLeader is what this machine's OpenBao says about the leader, which is
 // nothing when it does not answer.
 func (h *Host) baoLeader() api.LeaderResponse {
@@ -143,6 +148,11 @@ func (h *Host) baoLeader() api.LeaderResponse {
 	}
 	return *leader
 }
+
+// BaoIsActive reports whether this machine's OpenBao is the leader. Only is_self
+// says so: a standby goes on naming the leader it last followed after that
+// leader has died.
+func (h *Host) BaoIsActive() bool { return h.baoLeader().IsSelf }
 
 // BaoLeaderAddress is the API address of the leader as this machine's OpenBao
 // names it, or "" when it names none.
@@ -384,6 +394,17 @@ func (c RaftConfiguration) Server(id string) (RaftServer, bool) {
 	return RaftServer{}, false
 }
 
+// Voters are the node ids of the voters, separated by spaces.
+func (c RaftConfiguration) Voters() string {
+	var ids []string
+	for _, server := range c.Data.Config.Servers {
+		if server.Voter {
+			ids = append(ids, server.NodeID)
+		}
+	}
+	return strings.Join(ids, " ")
+}
+
 // RaftConfiguration reads the configuration this machine's OpenBao holds. A
 // standby answers from its own copy, with or without a leader.
 func (h *Host) RaftConfiguration() (RaftConfiguration, error) {
@@ -453,3 +474,26 @@ func (h *Host) RemovePermit() error {
 	h.Printf("  this machine's OpenBao may no longer start without the active role")
 	return nil
 }
+
+// OpenBaoMayRun reports whether OpenBao may run on this machine now. One that
+// runs already may go on: between a promotion and the claim it leads without the
+// role.
+func (h *Host) OpenBaoMayRun() (bool, error) {
+	enforced, err := h.EnforcesActiveRole()
+	if err != nil || !enforced || h.HasPermit() {
+		return err == nil, err
+	}
+	active, err := h.IsActive()
+	if err != nil || active {
+		return active, err
+	}
+	return h.ContainerRunning(BaoContainer), nil
+}
+
+// --- The store -------------------------------------------------------------
+
+// OpenBaoDir holds this machine's OpenBao store.
+func (h *Host) OpenBaoDir() string { return filepath.Join(h.ControlDir, "openbao") }
+
+// RestartOpenBao restarts the container, as after its configuration changed.
+func (h *Host) RestartOpenBao() error { return h.Docker.Restart(BaoContainer) }

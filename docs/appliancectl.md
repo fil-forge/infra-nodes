@@ -5,6 +5,7 @@ more than they run commands in order. It is a port of scripts in `scripts/host/`
 
 | Script | Command |
 | --- | --- |
+| `promote-openbao.sh` | `appliancectl openbao promote` |
 | `active-role.sh status`, `resume`, `stand-down`, ... | `appliancectl active-role status`, `resume`, `stand-down`, ... |
 
 **The scripts are still what runs.** Each machine installs `appliancectl` by itself, and nothing
@@ -29,9 +30,9 @@ calls below:
 | systemd | D-Bus on systemd's own socket, `/run/systemd/private`, or on the system bus when that socket refuses |
 
 A token travels only in a request header. `BAO_TOKEN` in the environment replaces the host token,
-except for the calls to a peer, which always use the host token. A call to this
+except for `promote` and for the calls to a peer, which always use the host token. A call to this
 machine's OpenBao under a token waits up to 90 seconds, or for as long as `BAO_CLIENT_TIMEOUT` says.
-Nothing changes the other limits:
+Nothing changes the other limits: 40 seconds for the write with which `promote` looks for a leader,
 60 seconds for a call without a token, and 5 seconds for each question that finds out whether a peer was
 promoted. The clients read no other `BAO_` setting, and use
 no proxy.

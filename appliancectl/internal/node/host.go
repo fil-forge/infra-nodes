@@ -67,6 +67,7 @@ type Host struct {
 	limits baoLimits
 	vars   map[string]string
 	env    []string
+	lock   *os.File
 }
 
 func New() *Host {

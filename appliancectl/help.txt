@@ -3,10 +3,51 @@ appliancectl: operations of a storage appliance that need more than a few comman
 Run as root, on the machine it acts on. Every command is safe to re-run.
 
 Usage:
+  appliancectl openbao promote
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
   appliancectl version
   appliancectl --help
+
+=== openbao ===
+
+Moves the Raft leadership of a node's OpenBao between its two machines. It touches
+OpenBao alone, and starts or stops no app.
+
+--- promote -------------------------------------------------------------------
+
+Makes this machine's OpenBao the leader and only voter, after the machine that
+led it is lost.
+
+For a standby whose leader is gone: it still answers reads and transit
+operations from its own copy, and refuses every write until this has run. Run
+it on the standby, once the lost machine is known to be stopped. It cannot see
+a leader that is running and cut off from this machine, and promoting next to
+one gives the node two stores. It also recovers either machine of a node with
+two voters, the state a switchover that stopped can leave, once the other one
+is stopped.
+
+The promotion is OpenBao's peers.json recovery: a file in the Raft directory
+names this machine as the only voter, and OpenBao rewrites its Raft
+configuration from it at the next start. A write the lost leader acknowledged
+and had not replicated yet is gone.
+
+What it does, in order:
+  1. Reads this machine's entry from the Raft configuration its own OpenBao
+     holds, and stops unless the entry is at the address machine.env gives.
+     The id and address in peers.json are that entry's, because OpenBao
+     accepts a file that quotes either wrongly and then never leads.
+  2. Renews the host token, a write, and stops when it succeeds: a leader is
+     working.
+  3. Writes peers.json, owned as the Raft directory is, and restarts OpenBao.
+  4. Waits until this machine is active and the only voter.
+  5. Makes this machine a voter in autopilot's record too, which the recovery
+     leaves saying non-voter.
+
+It needs no root token: the host token reads the configuration and makes the
+change in step 5. It starts no timer.
+
+On a re-run, a machine that already leads as the only voter skips to step 5.
 
 === active-role ===
 

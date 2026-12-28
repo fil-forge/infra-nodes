@@ -6,7 +6,48 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
+	"time"
 )
+
+const deployLockWait = time.Hour
+
+// TakeDeployLock waits for a deploy or a reconcile pass in flight, and keeps
+// others out until this process ends. A script this process starts sees that
+// the lock is held.
+func (h *Host) TakeDeployLock() error {
+	if h.lock != nil || os.Getenv("FILONE_DEPLOY_LOCK_HELD") != "" {
+		return nil
+	}
+	path := h.path("/run/fil-one/deploy.lock")
+	if err := h.ensureRootDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	const retry = time.Second
+	for waited := time.Duration(0); ; waited += retry {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			file.Close()
+			return fmt.Errorf("could not lock %s: %w", path, err)
+		}
+		if waited >= deployLockWait {
+			file.Close()
+			return fmt.Errorf(`another deploy has held %[1]s for %[2]ds.
+       'fuser -v %[1]s' names the process holding it.`, path, int(deployLockWait.Seconds()))
+		}
+		h.Sleep(retry)
+	}
+	h.lock = file
+	h.env = append(h.env, "FILONE_DEPLOY_LOCK_HELD=1")
+	return nil
+}
 
 func (h *Host) ContainerRunning(name string) bool {
 	running, err := h.Docker.IsRunning(name)

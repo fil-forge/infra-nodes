@@ -217,7 +217,10 @@ func TestCommandLine(t *testing.T) {
 		out, error string
 	}{
 		"no command prints the usage":              {nil, 2, "", usage},
+		"a group alone prints the usage":           {[]string{"openbao"}, 2, "", usage},
+		"an unknown command prints the usage":      {[]string{"openbao", "promotes"}, 2, "", usage},
 		"an unknown role command prints the usage": {[]string{"active-role", "claims"}, 2, "", usage},
+		"promote takes no argument":                {[]string{"openbao", "promote", "now"}, 2, "", usage},
 		"a role command takes no argument":         {[]string{"active-role", "claim", "now"}, 2, "", usage},
 		"help describes every command":             {[]string{"openbao", "rejoin", "--help"}, 0, help, ""},
 		"version prints the version":               {[]string{"version"}, 0, "dev\n", ""},
