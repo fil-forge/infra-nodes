@@ -183,7 +183,7 @@ failed() { [ "$status" -ne 0 ]; }
 said() { grep -qF -- "$1" "$CASE/output"; }
 not_said() { ! said "$1"; }
 # The output with its lines joined, for a sentence that spans two.
-said_unwrapped() { tr -s ' \n' ' ' <"$CASE/output" | grep -qF -- "$1"; }
+said_unwrapped() { grep -qF -- "$1" < <(tr -s ' \n' ' ' <"$CASE/output"); }
 called() { grep -qxF -- "$1" "$STUB_STATE/calls"; }
 not_called() { ! grep -qF -- "$1" "$STUB_STATE/calls"; }
 called_times() { [ "$(grep -cxF -- "$2" "$STUB_STATE/calls")" -eq "$1" ]; }

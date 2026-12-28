@@ -168,7 +168,7 @@ succeeded() { [ "$status" -eq 0 ]; }
 failed() { [ "$status" -ne 0 ]; }
 said() { grep -qF -- "$1" "$CASE/output"; }
 # The output with its lines joined, for a sentence that spans two.
-said_unwrapped() { tr -s ' \n' ' ' <"$CASE/output" | grep -qF -- "$1"; }
+said_unwrapped() { grep -qF -- "$1" < <(tr -s ' \n' ' ' <"$CASE/output"); }
 says_machine_a_must_not_start() {
   said_unwrapped "Machine a must not start OpenBao on its old store. If it led before, it would take leadership back and serve what it held when it stopped. 'scripts/host/rejoin-openbao.sh b' on machine a brings it back as a non-voter." &&
     ! said "The machine that led before"
