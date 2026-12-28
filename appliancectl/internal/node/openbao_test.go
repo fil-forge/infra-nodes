@@ -254,6 +254,9 @@ func TestCallsGiveUpOnAnOpenBaoThatDoesNotAnswer(t *testing.T) {
 				return h, peer
 			},
 			func(h *Host, peer Peer) bool { return h.PeerState(peer) != PeerUnknown }},
+		"this machine's status": {baoLimits{anonymous: short},
+			func(t *testing.T) (*Host, Peer) { return newBao(t, silent), Peer{} },
+			func(h *Host, _ Peer) bool { return h.BaoIsUnsealed() }},
 		"a call with a token": {baoLimits{anonymous: long, withToken: short},
 			func(t *testing.T) (*Host, Peer) { return newBao(t, silent), Peer{} },
 			func(h *Host, _ Peer) bool { _, err := h.RaftConfiguration(); return err == nil }},
@@ -292,6 +295,30 @@ func TestTheEnvironmentReplacesTheTimeLimitAndNothingElse(t *testing.T) {
 	t.Setenv("BAO_CLIENT_TIMEOUT", "soon")
 	if _, err := h.Bao(); err == nil {
 		t.Error("took 'soon' for a time limit")
+	}
+}
+
+func TestBaoStatusTellsSealedUnsealedAndNoAnswerApart(t *testing.T) {
+	type state struct{ answers, sealed, unsealed bool }
+	for name, test := range map[string]struct {
+		handler http.HandlerFunc
+		want    state
+	}{
+		"unsealed":  {answer(map[string]string{"/v1/sys/seal-status": `{"sealed":false}`}), state{true, false, true}},
+		"sealed":    {answer(map[string]string{"/v1/sys/seal-status": `{"sealed":true}`}), state{true, true, false}},
+		"an error":  {answer(nil), state{}},
+		"no answer": {nil, state{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := newTestHost(t, nil)
+			if test.handler != nil {
+				h = newBao(t, test.handler)
+			}
+			answers, sealed := h.baoAnswers()
+			if got := (state{answers, sealed, h.BaoIsUnsealed()}); got != test.want {
+				t.Errorf("%+v, not %+v", got, test.want)
+			}
+		})
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/activerole"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/openbaorole"
 )
 
 // version is the commit a published build was made from.
@@ -18,6 +19,7 @@ var version = "dev"
 var help string
 
 const usage = `Usage:
+  appliancectl openbao promote
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
   appliancectl version
@@ -59,6 +61,13 @@ func parse(h *node.Host, args []string) func() error {
 	case "active-role":
 		if command, ok := activerole.Commands[args[1]]; ok && len(rest) == 0 {
 			return func() error { return command(h) }
+		}
+	case "openbao":
+		switch args[1] {
+		case "promote":
+			if len(rest) == 0 {
+				return func() error { return openbaorole.Promote(h) }
+			}
 		}
 	}
 	return nil
