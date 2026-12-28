@@ -28,6 +28,8 @@ check "and the databases' size" reports "postgres_databases_size_bytes 987654"
 check "as a gauge" reports "# TYPE postgres_databases_size_bytes gauge"
 check "readable by Alloy" test "$(find "$(postgres_report)" -perm -0644 | wc -l)" -eq 1
 check "leaves no file half-written" no_temp_report
+check "asks a standby for the position it has replayed" \
+  grep -qF "CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn()" "$STUB_STATE/calls"
 check "gives psql a time limit" grep -qF " pg-container timeout 10 psql " "$STUB_STATE/calls"
 check "and its query one on the server" \
   grep -qF "docker exec -e PGOPTIONS=-c statement_timeout=8s pg-container " "$STUB_STATE/calls"

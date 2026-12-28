@@ -1,11 +1,10 @@
-# Added by scripts/host/lib.sh on a machine whose /etc/fil-one/node.conf sets
-# FILONE_POSTGRES=false: machine b, which runs OpenBao, Caddy and Alloy. A
-# profile that nothing enables takes Postgres and postgres-init out of the
-# project there, and compose.yml keeps their definitions exactly as machine a
-# hashes them.
-#
-# Temporary. Delete it with the switch, once a machine's role in the node is
-# decided at run time.
+# Added by scripts/host/lib.sh on a machine that runs no Postgres now
+# (platform_includes_postgres in scripts/host/lib/replication.sh): one whose
+# /etc/fil-one/node.conf sets FILONE_POSTGRES=false, and under the runtime role
+# a machine without the active role whose Postgres cluster is not a standby's,
+# as machine b is until it is seeded. A profile that nothing enables takes
+# Postgres and postgres-init out of the project there, and compose.yml keeps
+# their definitions exactly as the machine with Postgres hashes them.
 services:
   postgres:
     profiles: [never]

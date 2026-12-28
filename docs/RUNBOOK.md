@@ -500,6 +500,11 @@ The OpenBao peer link's two units, on staging's machine a, get two more of the s
 the unit's name less `.service` as `service`. The first logs why a report left a series out, the
 second why the firewall table did not load at boot.
 
+The Postgres replication watcher, on staging's machine a, gets one more of the same shape:
+`loki.source.journal "filone_postgres_sync"` for `filone-postgres-sync.service`, with
+`service = "filone-postgres-sync"`. It logs each switch between synchronous and asynchronous
+replication, and nothing on a run that changes nothing.
+
 The host Caddy's runtime log is `/root/storacha/logs/caddy/caddy.log`. Caddy writes and rolls
 that file itself, through a `log` block in the global options of `/root/storacha/caddy/Caddyfile`,
 the same way the host's access logs roll:
@@ -1270,6 +1275,9 @@ new image on one machine before the other, and
 the certificate the machines pin, and says what the pin alert means.
 [Switch staging's entry point between its machines](runbook/switch-staging-entry-point.md) routes
 staging's clients to machine b and back.
+
+[Seed a machine's Postgres as a standby](runbook/seed-postgres-standby.md) copies the active
+machine's Postgres cluster to the standby and starts it streaming.
 
 When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
 the standby's OpenBao the leader.

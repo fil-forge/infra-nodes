@@ -61,6 +61,17 @@ x-piri-base: &piri-base
     # with every slot busy, and the blobs due for hashing kept growing. Piri was
     # using about 24 of its 48 CPUs and the host had about 40% of its CPU idle.
     PIRI_PDP_AGGREGATION_COMMP_MAX_TASKS: 24
+    # Staged blobs copied to their permanent key at once, up from Piri's
+    # default of 64. On 2026-12-24 a copy inside the backing store took 9 to 10
+    # seconds, so 64 slots copied about 6.9 blobs a second while 8.6 arrived,
+    # and about 33,000 blobs were waiting. A blob is not hashed until it is
+    # copied. A Piri image older than fil-forge/piri#322 ignores it.
+    PIRI_PDP_AGGREGATION_SETTLE_MAX_TASKS: 128
+    # Calculate a blob's commP while it is uploaded, off by default, so Piri does
+    # not read the blob back from the backing store to hash it. To undo this,
+    # set it to false and keep the image: a Piri older than fil-forge/piri#323
+    # could delete a blob that is still waiting to be hashed.
+    PIRI_PDP_AGGREGATION_COMMP_INLINE: "true"
     # Parts of one upload sent to the backing store at once, up from Piri's
     # default of 4. An upload can hold this many 16 MiB parts in memory, so 8
     # adds up to 64 MiB per upload in flight. A Piri image older than
@@ -281,10 +292,11 @@ services:
       # scripts/host/lib.sh with it, which sizes import-pgbouncer's pool by
       # these threads.
       #
-      # Five is meant to hold the replicas near what the uploads need. With eight they
-      # read back up to 3 GB/s after a backlog, and the cache drives' writes
-      # went from 1 ms to over 10 ms, which slowed the uploads.
-      IST1_IMPORT_THREADS: "5"
+      # Four is meant to hold the replicas near what the uploads need. After a
+      # backlog, eight read back up to 3 GB/s and five up to 3.5 GB/s, and the
+      # cache drives' writes went from 1 ms to over 10 ms, which slowed the
+      # uploads.
+      IST1_IMPORT_THREADS: "4"
       PGPASSFILE: /run/import/pgpass
       # The ledger's DSN asks for verify-full, and libpq checks the database's
       # certificate against the RDS roots for this region, which no system

@@ -120,7 +120,20 @@ if [ -n "$FILONE_MACHINE_DIR" ] &&
     echo "WARNING: the OpenBao peers' pins could not be installed. See above." >&2
     peer_link_failed=1
   fi
+  # Postgres's own copy of them, where this machine publishes Postgres, so
+  # that a rotated certificate or a peer's new pin reaches Postgres within a
+  # pass and not at the next platform deploy. In a subshell: a die in there
+  # must not end the pass.
+  if ! (install_postgres_tls); then
+    echo "WARNING: Postgres's copy of the peer link's key, certificate and pins could not be refreshed. See above." >&2
+    peer_link_failed=1
+  fi
 fi
+
+# The timer that keeps a synchronous Postgres from waiting for ever on a
+# standby that is away. Here, ahead of the deploys: one that hangs on such
+# commits would otherwise keep every pass from reaching it.
+sync_postgres_sync_timer
 
 # --- 3. Work out what changed ----------------------------------------------
 

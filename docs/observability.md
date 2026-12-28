@@ -996,8 +996,24 @@ reports.
 
 | Metric | Type | Value |
 |---|---|---|
-| `postgres_wal_position_bytes` | counter | Where Postgres is writing WAL, `pg_current_wal_lsn()` in bytes from `0/0` |
+| `postgres_wal_position_bytes` | counter | Where Postgres is writing WAL, `pg_current_wal_lsn()` in bytes from `0/0`. On a standby, the position it has replayed, `pg_last_wal_replay_lsn()` |
 | `postgres_databases_size_bytes` | gauge | `pg_database_size` summed over every database: about what a base backup copies, less the WAL it carries |
+
+A node with a standby reports the series from both machines, told apart by `filone_machine`. How
+far the standby is behind, in bytes:
+
+```promql
+max by (node) (postgres_wal_position_bytes) - min by (node) (postgres_wal_position_bytes)
+```
+
+Each machine reads its position on its own reconcile pass, up to five minutes from the other's, so
+on a healthy pair the difference is the WAL written in that time, and it keeps growing while the
+standby is not replaying. A standby whose Postgres is down reports nothing, and the difference then
+reads 0. No alert reads this difference, which is too coarse for one. The primary's own report says
+whether its standby keeps up, and the alerts on it cover a standby that stops:
+[Postgres's replication mode](#postgress-replication-mode) below. What the standby can say about
+itself, and whether it could take over, comes with
+[sc-1547](https://app.shortcut.com/filone/story/1547).
 
 The position only moves forward. Unlike `pg_stat_wal`, no statistics reset touches it, and it keeps
 its value across a restart. A new cluster starts near zero, as one a dump is restored into does,
@@ -1058,6 +1074,68 @@ logs a warning:
 ```
 
 Nothing alerts on these series; they are for measurement.
+
+### Postgres's replication mode
+
+On a node whose machines replicate Postgres, `postgres-sync.sh` runs every five seconds on each of
+them, from `filone-postgres-sync.timer`, and writes `postgres_replication.prom` to the textfile
+collector. On the primary it also acts: it clears `synchronous_standby_names` once the standby has
+been silent for 30 seconds, so that commits stop waiting for it, and names the standby again once it
+has been healthy for 30 seconds. [The machines record](decisions/2026-12-machines-of-a-node.md#postgres-on-the-peer-link)
+says why.
+
+| Metric | Value |
+|---|---|
+| `postgres_replication_primary` | 1 on the machine whose Postgres is the primary, 0 on a standby. A standby reports this series alone |
+| `postgres_replication_synchronous` | 1 while the primary waits for its standby before a commit returns, 0 while it commits alone |
+| `postgres_replication_standby_healthy` | 1 while the standby streams, replays, sent a report within 20 seconds and is less than 16 MB behind |
+| `postgres_replication_standby_lag_bytes` | How far the standby's disk is behind the primary. Absent while no standby is connected |
+| `postgres_replication_slot_retained_bytes` | The WAL the standby's slot holds back on the primary. Absent once the slot is lost |
+| `postgres_replication_slot_limit_bytes` | `max_slot_wal_keep_size`: a slot that retains more is lost, and its standby is seeded again |
+| `postgres_replication_last_switch_timestamp_seconds` | When this machine last switched mode, since its last boot |
+| `postgres_replication_hold_until_timestamp_seconds` | When a hold set with `postgres-sync.sh hold` ends. Present only while one lasts |
+
+The file is rewritten on every run, so its age says whether the watcher runs. While Postgres is
+stopped or does not answer, the file keeps its last values and goes stale; a machine that
+publishes no Postgres to its peers has none. Scrapes are a minute apart, so a fallback that lasts
+less than that can pass between two of them; the switch's line in the journal, below, is the full
+record. A primary that fails within a minute of falling back may have sent neither, so a last
+value of 1 does not prove that the standby holds every commit.
+
+A primary that commits alone. Writes made now are on one machine only, so do not promote the
+standby without reading [Seed a machine's Postgres as a standby](runbook/seed-postgres-standby.md#when-the-primary-commits-alone)
+first:
+
+```promql
+postgres_replication_synchronous == 0
+```
+
+A node should have exactly one primary:
+
+```promql
+sum by (node) (postgres_replication_primary) != 1
+```
+
+How full the standby's slot is:
+
+```promql
+postgres_replication_slot_retained_bytes / postgres_replication_slot_limit_bytes
+```
+
+A watcher that stopped running, on either machine:
+
+```promql
+time() - node_textfile_mtime_seconds{file=~".*/postgres_replication.prom"} > 300
+```
+
+Each switch is one line in the unit's journal, and a run that changes nothing prints nothing:
+
+```logql
+{service_name=~"appliance-.*-host", unit="filone-postgres-sync.service"} |~ "asynchronous replication|synchronous replication"
+```
+
+infra-central alerts on a primary that commits alone, a stale report, a slot past 80% of its cap,
+and a standby that is far behind its primary.
 
 ### The Postgres WAL archive
 

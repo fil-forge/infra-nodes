@@ -28,29 +28,6 @@ usage() {
   exit 2
 }
 
-# The data directory of this machine's Postgres cluster: the host path the
-# platform's compose.yml binds at /var/lib/postgresql, where the image keeps
-# its cluster under <major>/docker.
-postgres_cluster_dir() {
-  local definition source
-  definition="$(project_definition platform)" ||
-    die "could not read nodes/$FILONE_NODE/platform/compose.yml"
-  source="$(python3 -c '
-import json, sys
-
-for volume in json.load(sys.stdin)["services"].get("postgres", {}).get("volumes", []):
-    if volume.get("target") == "/var/lib/postgresql":
-        print(volume["source"])
-' <<<"$definition")"
-  [ -n "$source" ] || die "Postgres binds no host directory at /var/lib/postgresql"
-  shopt -s nullglob
-  local versions=("$source"/*/docker/PG_VERSION)
-  shopt -u nullglob
-  [ "${#versions[@]}" -eq 1 ] ||
-    die "expected one Postgres cluster under $source, found ${#versions[@]}"
-  dirname "${versions[0]}"
-}
-
 # Written by stand-down and removed by resume. While it exists the machine does
 # not take the role, whatever its peer says.
 stand_down_record() {

@@ -87,6 +87,13 @@ renew_bao_token() { :; }
 renew_ingot_regionkey_token() { echo "renew region key token" >>"$STUB_STATE/calls"; }
 bao_get() { echo "bao get $1 $2" >>"$STUB_STATE/calls"; echo value; }
 machine_runs_postgres() { [ "$STUB_NO_POSTGRES" -eq 0 ]; }
+machine_is_active() { [ "$STUB_NO_POSTGRES" -eq 0 ] && [ "${STUB_STANDBY:-0}" -eq 0 ]; }
+prepare_postgres_peer_link() { echo "prepare postgres peer link" >>"$STUB_STATE/calls"; }
+replication_password() { echo "replication password" >>"$STUB_STATE/calls"; echo value; }
+ensure_postgres_replication_access() {
+  echo "postgres replication access" >>"$STUB_STATE/calls"
+  [ "${STUB_REPLICATION_ACCESS_FAILS:-0}" -eq 0 ] || die "could not edit Postgres's pg_hba.conf"
+}
 openbao_peer_link() { [ "$STUB_PEER_LINK" -eq 1 ]; }
 require_openbao_peer_link_ready() {
   echo "peer link ready check" >>"$STUB_STATE/calls"
@@ -134,6 +141,7 @@ stamp_deploy_success() { echo "stamp $1" >>"$STUB_STATE/calls"; }
 request_openbao_snapshot() { :; }
 refresh_walg_config() { echo "refresh walg config" >>"$STUB_STATE/calls"; }
 sync_postgres_backups() { echo "sync postgres backups" >>"$STUB_STATE/calls"; }
+sync_postgres_sync_timer() { echo "sync postgres sync timer" >>"$STUB_STATE/calls"; }
 STUB
 
 cat >"$HOST/pdp-gate.sh" <<'STUB'
@@ -195,6 +203,7 @@ check "records Alloy's definition" called "record platform-alloy-definition hash
 check "stamps success" called "stamp platform"
 check "syncs the Postgres base backups after it stamps" \
   before "stamp platform" "sync postgres backups"
+check "and the replication watcher's timer" before "stamp platform" "sync postgres sync timer"
 check "succeeds" test "$status" -eq 0
 
 deploy "Alloy's definition changed" alloy 0 0
@@ -242,8 +251,30 @@ check "renders it before it syncs the base backups, which read it" \
   last_before "refresh walg config" "sync postgres backups"
 check "succeeds" test "$status" -eq 0
 
+deploy "Postgres changed, on a node whose standby replicates from it" postgres 0 0 0
+check "loads the firewall and copies the key before it starts anything" \
+  before "prepare postgres peer link" "up -d --no-recreate openbao"
+check "reads the replication password, for postgres-init" called "replication password"
+check "admits the node's machines to replicate once Postgres is back" \
+  before "up -d --force-recreate postgres" "postgres replication access"
+check "after the apps are back, so a failure leaves none stopped" \
+  before "start apps" "postgres replication access"
+check "succeeds" test "$status" -eq 0
+
+export STUB_REPLICATION_ACCESS_FAILS=1
+deploy "Postgres changed, and its pg_hba.conf cannot be edited" postgres 0 0 0
+check "records Postgres's hash, so the next pass does not recreate it" \
+  called "record platform-postgres hash-postgres"
+check "stamps no success" not_called "stamp platform"
+check "fails" test "$status" -ne 0
+check "says why" said "could not edit Postgres's pg_hba.conf"
+export STUB_REPLICATION_ACCESS_FAILS=0
+
 deploy "a machine without Postgres, OpenBao changed" openbao 0 0 0 1
 check "reads no Postgres password" not_called "bao get postgres .*"
+check "nor the replication password" not_called "replication password"
+check "prepares no Postgres peer link" not_called "prepare postgres peer link"
+check "edits no pg_hba.conf" not_called "postgres replication access"
 check "renews no region-key token, which only Ingot needs" not_called "renew region key token"
 check "reads the Grafana push token" called "bao get external grafana_push_token"
 check "takes no gate" not_called "gate .*"
@@ -252,6 +283,16 @@ check "recreates OpenBao" called "up -d --force-recreate openbao"
 check "records OpenBao's hash" called "record platform-openbao hash-openbao"
 check "stamps success" called "stamp platform"
 check "succeeds" test "$status" -eq 0
+
+export STUB_STANDBY=1
+deploy "a standby, Postgres changed" postgres 0 0
+check "takes no gate: no Piri proves here" not_called "gate .*"
+check "stops no app" not_called "stop apps"
+check "recreates Postgres" called "up -d --force-recreate postgres"
+check "renews no region-key token, which only Ingot needs" not_called "renew region key token"
+check "reads the admin password" called "bao get postgres admin_password"
+check "succeeds" test "$status" -eq 0
+export STUB_STANDBY=0
 
 deploy "a machine with Postgres, nothing changed" "" 0 0
 check "reads the admin password" called "bao get postgres admin_password"
