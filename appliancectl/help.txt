@@ -3,5 +3,29 @@ appliancectl: operations of a storage appliance that need more than a few comman
 Run as root, on the machine it acts on. Every command is safe to re-run.
 
 Usage:
+  appliancectl active-role status | stand-down | resume
+  appliancectl active-role boot | reclaim | claim | release
   appliancectl version
   appliancectl --help
+
+=== active-role ===
+
+Take, give up or show the active role on a machine whose node.conf sets
+FILONE_ACTIVE_ROLE=true. docs/decisions/2026-12-active-role.md says what the
+role is.
+
+  appliancectl active-role status      say whether this machine holds the role, and why not
+  appliancectl active-role stand-down  give the role up, and keep it given up
+  appliancectl active-role resume      take the role, also after stand-down
+
+The units and reconcile run the others; not for operators:
+
+  appliancectl active-role boot        filone-gates.service: open a non-voter's gate
+  appliancectl active-role reclaim     reconcile: resume, once the peer says it was not promoted
+  appliancectl active-role claim       filone-claim.service's ExecStart
+  appliancectl active-role release     filone-claim.service's ExecStop
+
+A machine never takes the role while the OpenBao of the node's other machine
+leads: that machine was promoted. When it gives no answer, only resume goes
+on, so run resume only once you know the other machine is not running the
+apps.
