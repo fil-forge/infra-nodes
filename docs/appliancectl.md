@@ -6,6 +6,7 @@ more than they run commands in order. It is a port of scripts in `scripts/host/`
 | Script | Command |
 | --- | --- |
 | `promote-openbao.sh` | `appliancectl openbao promote` |
+| `switchover-openbao.sh <letter>` | `appliancectl openbao switchover <letter>` |
 | `active-role.sh status`, `resume`, `stand-down`, ... | `appliancectl active-role status`, `resume`, `stand-down`, ... |
 
 **The scripts are still what runs.** Each machine installs `appliancectl` by itself, and nothing

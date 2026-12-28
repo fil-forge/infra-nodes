@@ -4,6 +4,7 @@ Run as root, on the machine it acts on. Every command is safe to re-run.
 
 Usage:
   appliancectl openbao promote
+  appliancectl openbao switchover <letter of the machine to hand over to>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
   appliancectl version
@@ -38,7 +39,7 @@ What it does, in order:
      The id and address in peers.json are that entry's, because OpenBao
      accepts a file that quotes either wrongly and then never leads.
   2. Renews the host token, a write, and stops when it succeeds: a leader is
-     working.
+     working, and switchover is how leadership moves from one.
   3. Writes peers.json, owned as the Raft directory is, and restarts OpenBao.
   4. Waits until this machine is active and the only voter.
   5. Makes this machine a voter in autopilot's record too, which the recovery
@@ -48,6 +49,43 @@ It needs no root token: the host token reads the configuration and makes the
 change in step 5. It starts no timer.
 
 On a re-run, a machine that already leads as the only voter skips to step 5.
+
+--- switchover ----------------------------------------------------------------
+
+Hands the leadership from this machine's OpenBao to another machine's, which
+becomes the only Raft voter.
+
+For a planned move, with both machines up. Interactive, and run on the machine
+whose OpenBao leads. When the leader is lost, promote on the standby is the
+tool instead.
+
+What it does, in order:
+  1. Asks for the node's root token, which changing who votes and stepping
+     down both need.
+  2. Stops unless autopilot reports the other machine as a healthy
+     non-voter, then makes it a voter and waits until the Raft configuration
+     says so. With one voter, a leader that steps down gets its leadership
+     back.
+  3. Steps down and waits until the other machine is active. Should this
+     machine take the leadership back, it steps down again, three times at
+     most, and then makes the other machine a non-voter again and stops.
+  4. Makes this machine a non-voter and waits until the other machine is the
+     only voter.
+
+Between steps 2 and 4 the node has two voters, and its OpenBao needs both
+machines: losing either one stops every write. So when the leadership does
+not move, the command makes the other machine a non-voter again. It stops with
+two voters only when OpenBao refuses a change or does not apply it, and the
+message then says so and what to run. Rarely, no machine becomes active after
+the step-down; nothing can be changed then, so it stops and says what to
+restart before the next run. When the other machine votes and does not answer,
+no restart helps: the command says so and names promote.
+
+Reads and transit operations go on throughout, on both machines. Writes fail
+for a second or two around the step-down. It starts or stops no timer.
+
+A re-run goes on from wherever an earlier run stopped: it reads who leads and
+who votes, and does only the steps still missing.
 
 === active-role ===
 
