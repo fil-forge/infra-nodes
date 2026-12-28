@@ -80,11 +80,11 @@ holds a session-level advisory lock while idle in a transaction for the whole st
 transaction pool would hand that backend and its lock to another client. The estate loader
 (`pandora_admin`, with temporary tables and `\copy`) and the migration tools (`pandora_migration`)
 need the session pool too, and their roles get `[users]` lines when they run through this
-PgBouncer; `locker` is the only one today. The routers' lookups go through the transaction pool too. Their
-database driver requires TLS by default, so the router containers set `PGSSLMODE=disable` for the
-hop on the `compat` network, and `binary_parameters=yes` so each lookup reaches PgBouncer as one
-batch and runs on one server connection. That second setting is inferred from the driver's source,
-and the lab run checks it.
+PgBouncer; `locker` is the only one today. The routers' lookups go through the transaction pool too.
+Their connection string sets `sslmode=disable` for the hop on the `compat` network. The router sends
+each lookup as one round trip on an unnamed statement (pgx's exec mode), so the lookup runs on one
+server connection; a test in the router's repository runs concurrent lookups through PgBouncer's
+transaction pool.
 
 **One container per shard was the strongest alternative.** It makes server deploys rolling, one
 thirty-second of the sessions at a time, and gives per-shard CPU and memory from cAdvisor with no
@@ -105,12 +105,11 @@ therefore needs two more public IPv4 addresses:
 | Storage | `compat-router-storage`, `<storage address>:443` to its listener |
 | Fetch | `compat-router-fetch`, `<fetch address>:443` to its listener |
 
-Caddy binds the primary address only (`default_bind` in the global options), since a wildcard bind
-on 443 takes the port on every address. On a node whose host owns Caddy, that setting is the host's.
-Where the provider cannot route extra addresses to the host, it can translate two public addresses
-on 443 to the primary address on two ports inside the 15000-15999 range Forge services keep to on
-shared hosts, and the publish lines change to match. Docker-published ports bypass UFW, so the
-publish binding alone decides which address answers. The client names under the two domains point
+Caddy stays in the platform project and publishes 80 and 443 on the primary address only:
+`CADDY_BIND_ADDRESS` in `node.env` puts that address on its publish lines, since a publish with no
+address takes the port on every host address. On a node whose host owns Caddy, the host's Caddy
+binds the primary address itself. Docker-published ports bypass UFW, so the publish binding alone
+decides which address answers. The client names under the two domains point
 at the two addresses through records outside this repository.
 
 `compat-server` publishes no ports. The router looks up each login's shard in the database and
