@@ -79,9 +79,14 @@ if [ "$1" = inspect ]; then
   fi
 fi
 # The compat project's containers, listed by compose label, are the ids in a
-# file compat-containers.
+# file compat-containers; listed with their state, they are the "service state"
+# lines in a file compat-states.
 if [ "$1" = ps ] && [[ " $* " == *" label=com.docker.compose.project=filone-compat "* ]]; then
-  cat "$STUB_STATE/compat-containers" 2>/dev/null || true
+  if [[ " $* " == *"{{.State}}"* ]]; then
+    cat "$STUB_STATE/compat-states" 2>/dev/null || true
+  else
+    cat "$STUB_STATE/compat-containers" 2>/dev/null || true
+  fi
   exit 0
 fi
 # The import service's containers, listed by compose label, are the ids in a
@@ -105,6 +110,13 @@ fi
 # no service counts as stopped.
 if [ "$1" = inspect ] && [[ " $* " == *" -f {{.State.Running}} "* ]]; then
   if [ "${*: -1}" = filone-openbao ] && [ -e "$STUB_STATE/openbao-stopped" ]; then echo false; else echo true; fi
+  exit 0
+fi
+# The compat project defines the services in a file compat-definition when it
+# exists; every other project defines none.
+if [ "$1" = compose ] && [[ " $* " == *" -p filone-compat "* ]] && [[ " $* " == *" config "* ]] &&
+  [ -e "$STUB_STATE/compat-definition" ]; then
+  cat "$STUB_STATE/compat-definition"
   exit 0
 fi
 if [ "$1" = compose ] && [[ " $* " == *" config "*"--format json"* ]]; then

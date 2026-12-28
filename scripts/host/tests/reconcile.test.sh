@@ -95,6 +95,35 @@ check "says so" said "the compatibility server has a deploy to retry"
 check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"
 
+# After a reboot /run is empty, and the compat services' secret mounts set
+# create_host_path: false, so Docker cannot start them: they stay exited with
+# nothing changed in the checkout. The deploy that renders the secrets again
+# has to come from their state alone.
+export CASE_COMPAT=1 CASE_COMPAT_ENABLED=true
+new_case "the compatibility server deployed, its services exited after a reboot"
+unset CASE_COMPAT CASE_COMPAT_ENABLED
+deployed_at_head
+cat >"$STUB_STATE/compat-definition" <<'JSON'
+{"services": {"compat-pgbouncer": {"restart": "unless-stopped"}, "compat-server": {"restart": "unless-stopped"}}}
+JSON
+printf 'compat-pgbouncer exited\ncompat-server exited\n' >"$STUB_STATE/compat-states"
+echo compat-server-id >"$STUB_STATE/compat-containers"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "redeploys the compatibility server" deployed deploy-compat.sh
+check "and nothing else" only_deployed deploy-compat.sh
+check "says why" said "compat: compat-server is not running (exited); deploying compat to start it"
+show_output_on_failure "$before"
+
+current="the compatibility server deployed, its services restarting"
+printf 'compat-pgbouncer restarting\ncompat-server running\n' >"$STUB_STATE/compat-states"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "deploys nothing" no_deploys
+show_output_on_failure "$before"
+
 export CASE_COMPAT=1
 new_case "the compatibility server switched off, nothing left"
 unset CASE_COMPAT
