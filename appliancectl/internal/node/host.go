@@ -12,11 +12,16 @@ type Host struct {
 	In  io.Reader
 	Out io.Writer
 	Err io.Writer
+
+	Docker  Docker
+	Systemd Systemd
 }
 
 func New() *Host {
 	return &Host{
 		In: os.Stdin, Out: os.Stdout, Err: os.Stderr,
+		Docker:  newDocker(),
+		Systemd: newSystemd(),
 	}
 }
 

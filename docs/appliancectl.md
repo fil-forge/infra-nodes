@@ -76,3 +76,16 @@ change in the same merge.
 ## Tests
 
 `make check-appliancectl` runs them.
+
+In `make check-appliancectl` the D-Bus calls run against a stand-in.
+
+`internal/node/systemd_live_test.go` runs them against a real systemd and compares each with
+`systemctl`. It is left out of the build unless asked for, because it needs root on a Linux machine
+with systemd, where it creates and removes units named `appliancectl-live-*`. A container that runs
+systemd will do. Build it, copy it there and run it:
+
+```bash
+cd appliancectl
+CGO_ENABLED=0 GOOS=linux go test -tags systemdlive -c -o node.test ./internal/node
+./node.test -test.run TestLive -test.v
+```
