@@ -67,6 +67,9 @@ write_openbao_env
 # recreated further down. Checked here, before either, and before the gate
 # stops anything.
 require_openbao_peer_link_ready
+# The same for a Postgres that the node's other machines replicate from: its
+# firewall table and its copy of the key, before anything below starts it.
+! machine_runs_postgres || prepare_postgres_peer_link
 compose_platform up -d --no-recreate openbao
 
 if ! bao_is_unsealed; then
@@ -91,10 +94,15 @@ if machine_runs_postgres; then
   POSTGRES_ADMIN_PASSWORD="$(bao_get postgres admin_password)"
   PIRI_POSTGRES_PASSWORD="$(bao_get postgres piri_password)"
   INGOT_POSTGRES_PASSWORD="$(bao_get postgres ingot_password)"
+  # Empty on a machine that publishes no Postgres, whose template has no line
+  # for it.
+  REPLICATION_POSTGRES_PASSWORD="$(replication_password)"
 else
   POSTGRES_ADMIN_PASSWORD="" PIRI_POSTGRES_PASSWORD="" INGOT_POSTGRES_PASSWORD=""
+  REPLICATION_POSTGRES_PASSWORD=""
 fi
 export POSTGRES_ADMIN_PASSWORD PIRI_POSTGRES_PASSWORD INGOT_POSTGRES_PASSWORD
+export REPLICATION_POSTGRES_PASSWORD
 
 # Only where Alloy runs in this project. A node whose host ships its telemetry
 # has no such secret.
@@ -285,6 +293,13 @@ rm -f "$FILONE_STATE_DIR/platform.sha256"
 # reconcile stamps go stale, which is what pages for it.
 [ "$alloy_reload_failed" -eq 0 ] ||
   die "Alloy refused its new config and keeps running the old one; its answer is above"
+
+# The pg_hba.conf lines that let the node's machines replicate from this
+# Postgres, and a reload to put them in force. With the apps back and the
+# hashes recorded, so a failure here stops no app and recreates nothing on the
+# next pass, which adds what is missing and reloads again. No success stamp
+# then, as above.
+! machine_runs_postgres || ensure_postgres_replication_access
 
 stamp_deploy_success platform
 request_openbao_snapshot
