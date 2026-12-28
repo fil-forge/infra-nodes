@@ -1,7 +1,8 @@
 # The checks CI runs, so the same commands are available before pushing.
 #
 # A node deploys itself by pulling origin/main and running the host scripts, so
-# `check` is the whole surface; only appliancectl/ is built. Each job in
+# `check` is the whole surface; only appliancectl/ is built, by its publish
+# workflow. Each job in
 # .github/workflows/check.yml calls one of these targets and nothing else,
 # which is what keeps local and CI from drifting.
 
