@@ -1,12 +1,13 @@
 # appliancectl
 
 `appliancectl` is a Go binary for the operations of an appliance that check state and handle failure
-more than they run commands in order. It is a port of scripts in `scripts/host/`:
+more than they run commands in order. It is a port of four scripts in `scripts/host/`:
 
 | Script | Command |
 | --- | --- |
 | `promote-openbao.sh` | `appliancectl openbao promote` |
 | `switchover-openbao.sh <letter>` | `appliancectl openbao switchover <letter>` |
+| `rejoin-openbao.sh <letter>` | `appliancectl openbao rejoin <letter>` |
 | `active-role.sh status`, `resume`, `stand-down`, ... | `appliancectl active-role status`, `resume`, `stand-down`, ... |
 
 **The scripts are still what runs.** Each machine installs `appliancectl` by itself, and nothing
@@ -14,7 +15,7 @@ calls it yet: the runbooks, the systemd units and reconcile call the scripts. Th
 binary, and the scripts are deleted, once every machine has it. Until then a change to one of the
 scripts needs the same change in `appliancectl/`.
 
-The binary still runs `openbao-firewall.sh` from the checkout. The rules it
+The binary still runs `join-openbao.sh` and `openbao-firewall.sh` from the checkout. The rules it
 shares with the bash scripts, such as what the OpenBao permit and the gates are, are in
 `appliancectl/internal/node` and in `scripts/host/lib.sh` and `lib/openbao.sh`.
 
@@ -34,12 +35,13 @@ A token travels only in a request header. `BAO_TOKEN` in the environment replace
 except for `promote` and for the calls to a peer, which always use the host token. A call to this
 machine's OpenBao under a token waits up to 90 seconds, or for as long as `BAO_CLIENT_TIMEOUT` says.
 Nothing changes the other limits: 40 seconds for the write with which `promote` looks for a leader,
-60 seconds for a call without a token, and 5 seconds for each question that finds out whether a peer was
-promoted. The clients read no other `BAO_` setting, and use
+60 seconds for a call without a token, 5 seconds for each question that finds out whether a peer was
+promoted, and 10 seconds for `rejoin` to ask whether the peer leads. The clients read no other `BAO_` setting, and use
 no proxy.
 
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
-`node.conf` and the env files, and `openbao-firewall.sh`.
+`node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, and the `cp -a` that copies
+a store with its owners.
 
 ## How it reaches a machine
 

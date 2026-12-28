@@ -29,6 +29,7 @@ var help string
 const usage = `Usage:
   appliancectl openbao promote
   appliancectl openbao switchover <letter of the machine to hand over to>
+  appliancectl openbao rejoin <letter of the machine to join>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
   appliancectl version
@@ -81,6 +82,8 @@ func parse(h *node.Host, args []string) func() error {
 			return func() error {
 				return openbaorole.Switchover(h, rest, func() (string, error) { return readSecret(h, "root token: ") })
 			}
+		case "rejoin":
+			return func() error { return openbaorole.Rejoin(h, rest) }
 		}
 	}
 	return nil

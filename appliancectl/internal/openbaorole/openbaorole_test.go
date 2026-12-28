@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -56,8 +57,17 @@ type cluster struct {
 	writesHang       bool     // a write waits for a frozen leader
 	peerDown         bool     // the other machine's API does not answer
 	follows          string   // the leader_address this machine's OpenBao gives
+	joinFails        bool
+	mountedStore     bool // control/openbao is a mount point
+	copyFails        bool
 	roleEnforced     bool
+	timersOff        bool
+	disableFails     bool
+	enabled          map[string]bool // timers that are on, where they are off by default
+	disabled         map[string]bool // the timers this machine's systemd was told to disable
 }
+
+const aside = "openbao-before-rejoin-20261218T120000Z"
 
 func newCluster(t *testing.T, own string) *cluster {
 	c := &cluster{t: t, own: own, root: t.TempDir(), running: true,
@@ -110,10 +120,13 @@ func newCluster(t *testing.T, own string) *cluster {
 	h.Euid = func() int { return 0 }
 	h.Chown = func(string, int, int) error { return nil }
 	h.Sleep = func(time.Duration) {}
+	h.Now = func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) }
 	h.Device = func(path string) (uint64, error) {
 		switch {
 		case path == "/":
 			return 1, nil
+		case c.mountedStore && path == c.path("control/openbao"):
+			return 3, nil
 		}
 		return 2, nil
 	}
@@ -175,6 +188,21 @@ func (c *cluster) answer(command node.Command) node.Result {
 		return ok("")
 	case line == "openbao-firewall.sh loaded":
 		return ok("")
+	case strings.HasPrefix(line, "cp -a -- "):
+		c.called("copy store")
+		if c.copyFails {
+			return fails(1, "no space left on device")
+		}
+		if err := os.CopyFS(command.Args[3], os.DirFS(command.Args[2])); err != nil {
+			c.t.Fatal(err)
+		}
+		return ok("")
+	case strings.HasPrefix(line, "join-openbao.sh "):
+		c.called(line)
+		if c.joinFails {
+			return fails(1, "")
+		}
+		return ok("")
 	}
 	c.t.Errorf("unexpected command: %s", line)
 	return fails(127, "")
@@ -224,11 +252,18 @@ func (s systemd) Stop(units ...string) error {
 	return s.change("stop " + strings.Join(units, " "))
 }
 func (s systemd) DisableNow(unit string) error {
+	if s.disableFails {
+		return errors.New("access denied")
+	}
+	if s.disabled == nil {
+		s.cluster.disabled = map[string]bool{}
+	}
+	s.disabled[unit] = true
 	return s.change("disable --now " + unit)
 }
 func (s systemd) IsActive(string) bool { return false }
 func (s systemd) IsEnabled(unit string) bool {
-	return false
+	return !s.timersOff && !s.disabled[unit] && (unit != "filone-seal-token-renew.timer" || s.enabled[unit])
 }
 
 // restart is what OpenBao does with peers.json at its start: it takes the
@@ -727,4 +762,180 @@ func TestSwitchover(t *testing.T) {
 			}
 		})
 	}
+}
+
+// --- rejoin ------------------------------------------------------------------
+
+func (c *cluster) rejoin(args ...string) error {
+	return c.run(func(h *node.Host) error { return Rejoin(h, args) })
+}
+
+// newRejoin is the machine that led before: its OpenBao runs on its old store
+// and does not lead, and machine b leads.
+func newRejoin(t *testing.T) *cluster {
+	c := newCluster(t, "a")
+	c.leader, c.follows = "b", "https://192.0.2.99:8210"
+	return c
+}
+
+var emptied = []string{
+	"systemctl disable --now filone-reconcile.timer",
+	"systemctl disable --now filone-openbao-snapshot.timer",
+	"systemctl stop filone-openbao-snapshot.service",
+	"systemctl stop filone-reconcile.service",
+	"docker stop filone-openbao",
+}
+
+func TestRejoinRefusesAndChangesNothing(t *testing.T) {
+	for name, test := range map[string]struct {
+		args    []string
+		change  func(*cluster)
+		message string
+	}{
+		"no letter":                   {nil, nil, "pass the letter of the machine to join"},
+		"an upper-case letter":        {[]string{"B"}, nil, "pass its letter"},
+		"two letters":                 {[]string{"bb"}, nil, "pass its letter"},
+		"this machine":                {[]string{"a"}, nil, "this is machine a"},
+		"a machine off the peer link": {[]string{"b"}, func(c *cluster) { c.offLink("a") }, "this machine is not on the OpenBao peer link"},
+		"a node id without the letter": {[]string{"b"}, func(c *cluster) {
+			c.write(c.machineFile("a", "machine.env"), "FILONE_CONTROL_DIR="+c.path("control")+
+				"\nOPENBAO_NODE_ID=filone-staging-test\nOPENBAO_ADDRESS=192.0.2.10\n")
+		}, "in machines/a/machine.env"},
+		"an OpenBao that leads here":     {[]string{"b"}, func(c *cluster) { c.leader = "a" }, "docker stop filone-openbao"},
+		"a machine to join off the link": {[]string{"b"}, func(c *cluster) { c.offLink("b") }, "machine b is not on the peer link"},
+		"a machine to join without a pin": {[]string{"b"}, func(c *cluster) {
+			os.Remove(c.path(c.machineFile("b", "openbao.crt")))
+		}, "machine b has no committed certificate"},
+		"a machine to join that does not lead":   {[]string{"b"}, func(c *cluster) { c.leader = "" }, "does not answer as the leader"},
+		"a machine to join that does not answer": {[]string{"b"}, func(c *cluster) { c.peerDown = true }, "does not answer as the leader"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newRejoin(t)
+			if test.change != nil {
+				test.change(c)
+			}
+			c.refuses(c.rejoin(test.args...), test.message)
+			c.hasFile(c.path("control/openbao/raft/raft.db"), true)
+		})
+	}
+}
+
+func TestRejoinMovesTheStoreAsideAndJoins(t *testing.T) {
+	for name, mounted := range map[string]bool{"a plain directory": false, "a mount point": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newRejoin(t)
+			c.mountedStore = mounted
+			c.write("control/openbao-non-voter", "")
+			calls := slices.Clone(emptied)
+			if mounted {
+				calls = append(calls, "copy store")
+			}
+			c.succeeds(c.rejoin("b"), "Not enabled on this machine: filone-reconcile.timer filone-openbao-snapshot.timer filone-seal-token-renew.timer.",
+				append(calls, "join-openbao.sh b")...)
+			c.hasFile(c.path("control/"+aside+"/raft/raft.db"), true)
+			c.hasFile(c.path("control/openbao"), true)
+			c.hasFile(c.path("control/openbao/raft"), false)
+			c.hasFile(c.permit(), false)
+			if !strings.Contains(c.out.String(), "The old store is in "+c.path("control/"+aside)) {
+				t.Errorf("did not say where the old store is:\n%s", c.out.String())
+			}
+		})
+	}
+}
+
+func TestRejoinKeepsAStoreItCannotCopy(t *testing.T) {
+	c := newRejoin(t)
+	c.mountedStore, c.copyFails = true, true
+	c.refuses(c.rejoin("b"), "no space left", append(slices.Clone(emptied), "copy store")...)
+	c.hasFile(c.path("control/openbao/raft/raft.db"), true)
+	c.hasFile(c.path("control/"+aside), false)
+}
+
+func TestRejoinStopsAtATimerItCannotDisableAndSaysWhy(t *testing.T) {
+	c := newRejoin(t)
+	c.disableFails = true
+	c.refuses(c.rejoin("b"), "could not disable filone-reconcile.timer: access denied")
+	c.hasFile(c.path("control/openbao/raft/raft.db"), true)
+}
+
+func TestRejoinNamesATimerThatWasOffBeforeIt(t *testing.T) {
+	c := newRejoin(t)
+	c.follows = "https://192.0.2.20:8210"
+	c.disabled = map[string]bool{"filone-openbao-snapshot.timer": true}
+	c.enabled = map[string]bool{"filone-seal-token-renew.timer": true}
+	c.succeeds(c.rejoin("b"), "Not enabled on this machine: filone-openbao-snapshot.timer.", "join-openbao.sh b")
+	for _, want := range []string{"one may have been off before it", "  systemctl enable --now filone-openbao-snapshot.timer\n"} {
+		if !strings.Contains(c.out.String(), want) {
+			t.Errorf("does not say %q:\n%s", want, c.out.String())
+		}
+	}
+	if strings.Contains(c.out.String(), "filone-reconcile.timer") {
+		t.Errorf("names a timer that is enabled:\n%s", c.out.String())
+	}
+}
+
+func TestRejoinSaysNothingOfTimersThatAreAllEnabled(t *testing.T) {
+	c := newRejoin(t)
+	c.follows = "https://192.0.2.20:8210"
+	c.enabled = map[string]bool{"filone-seal-token-renew.timer": true}
+	c.succeeds(c.rejoin("b"), "Skipped", "join-openbao.sh b")
+	if strings.Contains(c.out.String(), "timer") {
+		t.Errorf("speaks of timers:\n%s", c.out.String())
+	}
+}
+
+func TestRejoinAfterAFailedJoinStillNamesTheTimersThatAreDisabled(t *testing.T) {
+	const timers = "filone-reconcile.timer filone-openbao-snapshot.timer"
+	for name, follows := range map[string]string{
+		"a machine that joined and follows the leader": "https://192.0.2.20:8210",
+		"a machine that did not join":                  "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newRejoin(t)
+			c.joinFails = true
+			if err := c.rejoin("b"); err == nil {
+				t.Fatal("the first run succeeded")
+			}
+			t.Logf("the first run said:\n%s", c.out.String())
+			c.out.Reset()
+			c.joinFails, c.running, c.follows = false, true, follows
+			if follows == "" {
+				c.follows = "https://192.0.2.99:8210"
+				os.Rename(c.path("control/"+aside), c.path("control/first-aside"))
+			}
+			if err := c.rejoin("b"); err != nil {
+				t.Fatal(err)
+			}
+			said := c.out.String()
+			if !strings.Contains(said, timers) {
+				t.Errorf("the second run does not name %s:\n%s", timers, said)
+			}
+			if !strings.Contains(said, "systemctl enable --now") {
+				t.Error("the second run does not say how to enable them")
+			}
+		})
+	}
+}
+
+func TestRejoinOnAnEmptyStoreMovesNothing(t *testing.T) {
+	c := newRejoin(t)
+	c.running, c.timersOff = false, true
+	os.RemoveAll(c.path("control/openbao/raft"))
+	c.succeeds(c.rejoin("b"), "the store is empty", "systemctl stop filone-openbao-snapshot.service",
+		"systemctl stop filone-reconcile.service", "join-openbao.sh b")
+	c.hasFile(c.path("control/"+aside), false)
+}
+
+func TestRejoinOfAMachineThatFollowsTheLeaderOnlyJoinsAgain(t *testing.T) {
+	c := newRejoin(t)
+	c.follows = "https://192.0.2.20:8210"
+	c.succeeds(c.rejoin("b"), "Skipped", "join-openbao.sh b")
+	c.hasFile(c.path("control/openbao/raft/raft.db"), true)
+}
+
+func TestRejoinSaysWhereTheOldStoreIsWhenTheJoinFails(t *testing.T) {
+	c := newRejoin(t)
+	c.joinFails = true
+	c.refuses(c.rejoin("b"), "The old store is in "+c.path("control/"+aside), append(slices.Clone(emptied), "join-openbao.sh b")...)
+	c.hasFile(c.path("control/"+aside+"/raft/raft.db"), true)
 }
