@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/activerole"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
 
@@ -17,6 +18,8 @@ var version = "dev"
 var help string
 
 const usage = `Usage:
+  appliancectl active-role status | stand-down | resume
+  appliancectl active-role boot | reclaim | claim | release
   appliancectl version
   appliancectl --help
 `
@@ -47,6 +50,16 @@ func run(h *node.Host, args []string) int {
 func parse(h *node.Host, args []string) func() error {
 	if len(args) == 1 && args[0] == "version" {
 		return func() error { h.Printf("%s", version); return nil }
+	}
+	if len(args) < 2 {
+		return nil
+	}
+	rest := args[2:]
+	switch args[0] {
+	case "active-role":
+		if command, ok := activerole.Commands[args[1]]; ok && len(rest) == 0 {
+			return func() error { return command(h) }
+		}
 	}
 	return nil
 }

@@ -146,6 +146,7 @@ check-import-ca:
 	scripts/ci/check-import-ca.sh
 
 # The Go commands in appliancectl/, and their build for both platforms.
+# main_test.go also runs scripts/host/tests/active-role.test.sh against them.
 # GOWORK=off: a go.work above the checkout must not choose the dependencies.
 .PHONY: check-appliancectl
 check-appliancectl: export GOWORK := off
