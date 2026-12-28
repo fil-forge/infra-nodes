@@ -21,6 +21,7 @@ func TestCommandLine(t *testing.T) {
 			var out, errors bytes.Buffer
 			h := node.New()
 			h.Out, h.Err = &out, &errors
+			h.Docker, h.Systemd = nil, nil
 			code := run(h, test.args)
 			if code != test.code || out.String() != test.out || errors.String() != test.error {
 				t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errors.String())
