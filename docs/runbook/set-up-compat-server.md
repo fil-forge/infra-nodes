@@ -25,6 +25,8 @@ change.
   devices: an upload exists only there until it commits. The bind has `create_host_path: false`,
   so the server does not start until the dataset is mounted. `deploy-compat.sh` stops while it
   is not a mount point, and gives its root to the shards' user, uid 10001, the first time.
+  `bootstrap-prod-us-east-2.sh` creates it, 200 GiB on the state pool, when it is missing, so run
+  the bootstrap again before the first deploy.
 - **The lab check.** A commit killed halfway, and an Ingot upload that fails, both still land.
 
 ## Settings
@@ -84,3 +86,12 @@ A server recreate holds the node's deploy lock while it runs: up to 15 minutes f
 for the stop and 15 for the health wait, about 45 at worst. Every other deploy on the node waits
 for it, Piri's and Ingot's included, and gives up after an hour. Merge a new server pin when no
 other deploy is due; a window that limits server recreates to set hours comes in a later change.
+
+## The ledger over the VPN
+
+compat-ledger-pgbouncer reaches the ledger through the site-to-site VPN, which admits only the
+Docker networks in `VPN_DOCKER_NETWORKS`. The first compat deploy creates `filone-compat`, and
+`setup-vpn.sh` refuses a network that does not exist yet, so the order is: deploy, then run
+`setup-vpn.sh` again with `VPN_DOCKER_NETWORKS="filone filone-compat"`. Reconcile never changes the
+VPN. Leave `VPN_PSK_SOURCE` unset: the script reuses the keys already installed, which survive a
+reboot. Its other inputs are as [Set up the database VPN](set-up-database-vpn.md) lists them.

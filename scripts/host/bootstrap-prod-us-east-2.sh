@@ -569,6 +569,11 @@ fi
 # pool the other datasets share. The two sizes are this script's choice; no
 # record sets them.
 #
+# compat holds the IST-1 compatibility server's shards. An upload stays in
+# their scratch directories until it commits, so it is on the mirror, and it
+# grows while Ingot or central is unreachable, so it is capped. 200 GiB is the
+# starting size; growing it to about 700 GiB needs the drives repartitioned.
+#
 # nodes/prod/us-east-2 binds these mount points, under /mnt/data/fil-one, into
 # the containers, and tests/ checks that every bind there under /mnt lies in
 # one of them or in the cache dataset below.
@@ -589,6 +594,7 @@ control/caddy quota $((1 * GIB))
 control/alloy quota $((10 * GIB))
 piri quota $((50 * GIB))
 ingot/segments quota $((50 * GIB))
+compat quota $((200 * GIB))
 "
 # The datasets zfs create -p makes on the way, which set nothing of their own.
 parents="fil-one fil-one/control fil-one/ingot"

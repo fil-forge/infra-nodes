@@ -30,7 +30,7 @@ check "succeeds" succeeded
 mounts="$(sed -nE 's#^zfs create .* data/(fil-one/[^ ]+)$#/mnt/data/\1#p' "$STATE/calls")
 $(cat "$STATE/zfs/blobcache%blobs/mountpoint")"
 # One line per bind: project, source, target.
-binds="$(for project in platform apps; do
+binds="$(for project in platform apps compat; do
   awk -v project="$project" '
     $1 == "source:" { source = $2; next }
     $1 == "target:" && source != "" { print project " " source " " $2 }
@@ -79,6 +79,8 @@ check "Ingot's data directory is the cache dataset's mount point" \
   test "$(bind_source apps /data)" = /mnt/data/fil-one/ingot/blobs
 check "Ingot's segments are ingot/segments" \
   test "$(bind_source apps /data/segments)" = /mnt/data/fil-one/ingot/segments
+check "the compatibility server's data directory is the compat dataset" \
+  test "$(bind_source compat /var/pandora)" = /mnt/data/fil-one/compat
 # Every bind from /mnt, named above or not, lies on a dataset the run created
 # or on the cache dataset, rather than on a parent such as control, which has
 # no quota of its own.
