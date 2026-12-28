@@ -1203,9 +1203,8 @@ on a healthy pair the difference is the WAL written in that time, and it keeps g
 standby is not replaying. A standby whose Postgres is down reports nothing, and the difference then
 reads 0. No alert reads this difference, which is too coarse for one. The primary's own report says
 whether its standby keeps up, and the alerts on it cover a standby that stops:
-[Postgres's replication mode](#postgress-replication-mode) below. What the standby can say about
-itself, and whether it could take over, comes with
-[sc-1547](https://app.shortcut.com/filone/story/1547).
+[Postgres's replication mode](#postgress-replication-mode) below. What the standby says about
+itself, and whether it could take over, is under [Standby readiness](#standby-readiness).
 
 The position only moves forward. Unlike `pg_stat_wal`, no statistics reset touches it, and it keeps
 its value across a restart. A new cluster starts near zero, as one a dump is restored into does,
