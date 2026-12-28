@@ -2,9 +2,11 @@ package standby
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/http/httptrace"
 	"sync/atomic"
 	"time"
@@ -227,16 +229,35 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), by)
 	defer cancel()
-	var connected atomic.Bool // after the TLS handshake
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
-	status, err := readNodeStatus(ctx, newPublicClient(h, ""), host)
+	client := newPublicClient(h, "")
+	transport := client.Transport.(*http.Transport)
+	dial := transport.DialContext
+	var connected, secured atomic.Bool
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err == nil {
+			connected.Store(true)
+		}
+		return conn, err
+	}
+	// GotConn comes after the TLS handshake.
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { secured.Store(true) }})
+	status, err := readNodeStatus(ctx, client, host)
 	var other otherAnswer
+	var untrusted *tls.CertificateVerificationError
+	late := errors.Is(err, context.DeadlineExceeded)
 	switch {
 	case errors.As(err, &other):
 		return "", err
-	case err != nil && connected.Load():
+	case errors.As(err, &untrusted):
+		return "", otherAnswer{fmt.Errorf("%s accepts connections, and its certificate is not trusted: %w", host, untrusted.Err)}
+	case err != nil && secured.Load():
 		return "", otherAnswer{fmt.Errorf("%s accepts connections and gave no answer", host)}
-	case errors.Is(err, context.DeadlineExceeded):
+	case late && connected.Load():
+		return "", otherAnswer{fmt.Errorf("%s accepts connections and did not finish the TLS handshake", host)}
+	case err != nil && connected.Load():
+		return "", otherAnswer{fmt.Errorf("%s accepts connections and did not finish the TLS handshake: %w", host, err)}
+	case late:
 		return "", errors.New("no answer")
 	case err != nil:
 		return "", err

@@ -64,12 +64,14 @@ Test the management path yourself, then find the row:
 | `HERE` | any | up | is alive | do not promote; route clients back to it |
 | `OTHER` | any | up | is alive, and the entry point fails | do not promote; repair in place |
 
-- `HERE` means that this machine answers at the public name, and `OTHER` that something else does, such
-  as a proxy with a 404 or a 502. On staging any answer there means that machine `a`'s host is up.
-  [Switch staging's entry point](switch-staging-entry-point.md) routes clients back.
+- `HERE` means that this machine answers at the public name. `OTHER` means that something else took the
+  connection: a proxy with a 404 or a 502, a certificate that has expired or is not trusted, or a
+  server that says nothing. `DOWN` means that no connection opened. On staging
+  `HERE` and `OTHER` both mean that machine `a`'s host is up.
+  [Switch staging's entry point](switch-staging-entry-point.md) routes clients back from `HERE`.
 - `PART` for the private link means that Postgres or OpenBao answers and the other does not. Machine
   `a` is alive: do not promote. A port that accepts connections counts as an answer, also when OpenBao
-  "did not say whether it leads", and so does a public name that accepts one and says no more.
+  "did not say whether it leads".
 
 ## Read the checks
 

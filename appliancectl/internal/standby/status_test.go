@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/testcert"
 )
 
 // showStatus runs status and compares its whole screen, in which {now} is this
@@ -206,8 +208,6 @@ func TestStatusShowsAPathAs(t *testing.T) {
 			[]string{"public endpoint    OTHER  machine \"c\" answers"}},
 		"OTHER when no document comes back": {func(m *machine) { m.entryText = "any text" },
 			[]string{"public endpoint    OTHER  " + piriHost + " serves no status document: "}},
-		"DOWN when the certificate is not trusted": {func(m *machine) { m.host.Roots = x509.NewCertPool() },
-			[]string{"public endpoint    DOWN   tls: failed to verify certificate"}},
 		"PART when Postgres alone does not answer": {func(m *machine) { m.unreachable = []string{"192.0.2.10:5432"} },
 			[]string{"private link       PART   Postgres 5432: no answer. OpenBao 8210: leads", "Machine a is alive: part of the private link answers."}},
 		"PART when OpenBao alone does not answer": {func(m *machine) { m.unreachable = []string{"192.0.2.10:8210"} },
@@ -250,7 +250,7 @@ func TestStatusGoesOnPastAPathThatHangs(t *testing.T) {
 	}
 }
 
-func TestStatusKeepsWhatAnsweredWhenTheRestIsSlow(t *testing.T) {
+func TestStatusKeepsWhatAnsweredWhenTheRestIsSlowOrFails(t *testing.T) {
 	setShortLimit(t)
 	postgresDown := func(m *machine) { m.unreachable = append(m.unreachable, "192.0.2.10:5432") }
 	noPostgresLink := func(m *machine) { m.dropPostgresAddress("b") }
@@ -272,6 +272,24 @@ func TestStatusKeepsWhatAnsweredWhenTheRestIsSlow(t *testing.T) {
 			"public endpoint    OTHER  " + piriHost + " serves no status document: "},
 		"the public name accepts a connection and says nothing": {"entry point", []func(*machine){postgresDown, openBaoDown},
 			"public endpoint    OTHER  " + piriHost + " accepts connections and gave no answer"},
+		"the public name presents a certificate that is not trusted": {"", []func(*machine){postgresDown, openBaoDown,
+			func(m *machine) { m.host.Roots = x509.NewCertPool() }},
+			"public endpoint    OTHER  " + piriHost + " accepts connections, and its certificate is not trusted: x509: "},
+		"the public name stalls in the TLS handshake": {"", []func(*machine){postgresDown, openBaoDown,
+			func(m *machine) { m.entryTLS = "stalls" }},
+			"public endpoint    OTHER  " + piriHost + " accepts connections and did not finish the TLS handshake\n"},
+		"the public name closes the connection at once": {"", []func(*machine){postgresDown, openBaoDown,
+			func(m *machine) { m.entryTLS = "closes" }},
+			"public endpoint    OTHER  " + piriHost + " accepts connections and did not finish the TLS handshake"},
+		"OpenBao presents another certificate than the committed one": {"", []func(*machine){postgresDown, publicDown,
+			func(m *machine) {
+				_, another, err := testcert.New("192.0.2.10")
+				if err != nil {
+					m.t.Fatal(err)
+				}
+				m.write("checkout/nodes/staging/test/machines/a/openbao.crt", another)
+			}},
+			"private link       PART   Postgres 5432: no answer. OpenBao 8210: " + silent},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

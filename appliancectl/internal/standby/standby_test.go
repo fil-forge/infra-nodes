@@ -63,6 +63,7 @@ type machine struct {
 	peerCommit  string
 	chainStatus int
 	unreachable []string // addresses nothing answers at
+	entryTLS    string   // "stalls" or "closes" once it has taken the connection
 	entryText   string   // in place of a document
 	entryStatus int      // the HTTP status it answers with in place of a document
 	entryPoint  string   // the machine a client reaches
@@ -204,6 +205,13 @@ func newMachine(t *testing.T) *machine {
 			if m.hangs == "connection to the entry point" {
 				<-ctx.Done()
 				return nil, ctx.Err()
+			}
+			if m.entryTLS != "" {
+				ours, theirs := net.Pipe()
+				if m.entryTLS == "closes" {
+					theirs.Close()
+				}
+				return ours, nil
 			}
 			server = entryPoint
 		case network == "tcp" && (address == "192.0.2.10:8210" || address == "192.0.2.10:5432"):
