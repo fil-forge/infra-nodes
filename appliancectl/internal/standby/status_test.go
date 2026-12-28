@@ -62,8 +62,8 @@ func TestStatusOfAReadyStandbyWithEveryPathUp(t *testing.T) {
 Machine b of staging/test, {now}
 
 Paths to machine a
-  public endpoint    UP     machine a answers
-  private link       UP     Postgres 5432: answers. OpenBao 8210: leads
+  public endpoint    UP       machine a answers
+  private link       UP       Postgres 5432: answers. OpenBao 8210: leads
   management path    test it yourself: ssh to machine a through the jump host
 
   Machine a is alive and serves clients. There is nothing to decide.
@@ -77,8 +77,8 @@ func TestStatusWhenOnlyThePrivateLinkIsDown(t *testing.T) {
 Machine b of staging/test, {now}
 
 Paths to machine a
-  public endpoint    UP     machine a answers
-  private link       DOWN   Postgres 5432: no answer. OpenBao 8210: no answer
+  public endpoint    UP       machine a answers
+  private link       DOWN     Postgres 5432: no answer. OpenBao 8210: no answer
   management path    test it yourself: ssh to machine a through the jump host
 
   The private link failed and replication fell back.
@@ -100,8 +100,8 @@ func TestStatusWhenMachineADoesNotAnswer(t *testing.T) {
 Machine b of staging/test, {now}
 
 Paths to machine a
-  public endpoint    DOWN   connection refused
-  private link       DOWN   Postgres 5432: no answer. OpenBao 8210: no answer
+  public endpoint    DOWN     connection refused
+  private link       DOWN     Postgres 5432: no answer. OpenBao 8210: no answer
   management path    test it yourself: ssh to machine a through the jump host
 
   Management path down too: machine a is dead, hung, powered off or cut off.
@@ -137,8 +137,8 @@ func TestStatusWhenSomethingElseAnswersClients(t *testing.T) {
 Machine b of staging/test, {now}
 
 Paths to machine a
-  public endpoint    OTHER  piri-0.node.example.invalid answered with status 502
-  private link       DOWN   Postgres 5432: no answer. OpenBao 8210: no answer
+  public endpoint    OTHER    piri-0.node.example.invalid answered with status 502
+  private link       DOWN     Postgres 5432: no answer. OpenBao 8210: no answer
   management path    test it yourself: ssh to machine a through the jump host
 
   Something answers at the public name, so machine a may be alive.
@@ -153,8 +153,8 @@ func TestStatusWhenClientsAreRoutedToTheStandby(t *testing.T) {
 Machine b of staging/test, {now}
 
 Paths to machine a
-  public endpoint    HERE   this machine answers: the entry point routes clients to it
-  private link       UP     Postgres 5432: answers. OpenBao 8210: leads
+  public endpoint    HERE     this machine answers: the entry point routes clients to it
+  private link       UP       Postgres 5432: answers. OpenBao 8210: leads
   management path    test it yourself: ssh to machine a through the jump host
 
   Machine a is alive, and clients are routed to this machine, which runs no apps.
@@ -176,6 +176,10 @@ func TestReadPathsSaysToFailOverOnlyWhenNothingAnswers(t *testing.T) {
 		{pathOther, pathUp, "Machine a is alive, and the public name gives no status document of its own.\n  Do not promote; repair the entry point in place."},
 		{pathOther, pathPart, part},
 		{pathOther, pathDown, answered},
+		{pathUnknown, pathUp, "Machine a is alive: the private link answers. Do not promote."},
+		{pathUnknown, pathPart, part},
+		{pathUnknown, pathDown, "The public name could not be checked from here, so machine a may be alive.\n" +
+			"  Test it from elsewhere before you read the table in the runbook. Do not promote before that."},
 		{pathDown, pathUp, "Management path down too: machine a is alive and lost its uplink.\n  Do not promote; reach it through this machine.\n" +
 			"Management path up: the entry point failed.\n  Repair it in place."},
 		{pathDown, pathPart, part},
@@ -201,29 +205,29 @@ func TestStatusShowsAPathAs(t *testing.T) {
 			m.entryPoint = "b"
 			m.unreachable = []string{"192.0.2.10:5432", "192.0.2.10:8210"}
 		},
-			[]string{"public endpoint    HERE   this machine answers: the entry point routes clients to it", "Something answers at the public name, so machine a may be alive."}},
+			[]string{"public endpoint    HERE     this machine answers: the entry point routes clients to it", "Something answers at the public name, so machine a may be alive."}},
 		"OTHER when no machine is named": {func(m *machine) { m.entryPoint = "" },
-			[]string{"public endpoint    OTHER  " + piriHost + " does not say which machine answered"}},
+			[]string{"public endpoint    OTHER    " + piriHost + " does not say which machine answered"}},
 		"OTHER when an unknown machine is named": {func(m *machine) { m.entryPoint = "c" },
-			[]string{"public endpoint    OTHER  machine \"c\" answers"}},
+			[]string{"public endpoint    OTHER    machine \"c\" answers"}},
 		"OTHER when no document comes back": {func(m *machine) { m.entryText = "any text" },
-			[]string{"public endpoint    OTHER  " + piriHost + " serves no status document: "}},
+			[]string{"public endpoint    OTHER    " + piriHost + " serves no status document: "}},
 		"PART when Postgres alone does not answer": {func(m *machine) { m.unreachable = []string{"192.0.2.10:5432"} },
-			[]string{"private link       PART   Postgres 5432: no answer. OpenBao 8210: leads", "Machine a is alive: part of the private link answers."}},
+			[]string{"private link       PART     Postgres 5432: no answer. OpenBao 8210: leads", "Machine a is alive: part of the private link answers."}},
 		"PART when OpenBao alone does not answer": {func(m *machine) { m.unreachable = []string{"192.0.2.10:8210"} },
-			[]string{"private link       PART   Postgres 5432: answers. OpenBao 8210: no answer"}},
+			[]string{"private link       PART     Postgres 5432: answers. OpenBao 8210: no answer"}},
 		"UP without a Postgres link": {func(m *machine) { m.dropPostgresAddress("b") },
-			[]string{"private link       UP     Postgres 5432: not configured. OpenBao 8210: leads"}},
+			[]string{"private link       UP       Postgres 5432: not configured. OpenBao 8210: leads"}},
 		"DOWN without a Postgres link and an OpenBao that answers": {func(m *machine) {
 			m.dropPostgresAddress("a")
 			m.unreachable = []string{"192.0.2.10:8210"}
-		}, []string{"private link       DOWN   Postgres 5432: not configured. OpenBao 8210: no answer"}},
+		}, []string{"private link       DOWN     Postgres 5432: not configured. OpenBao 8210: no answer"}},
 		"UP when machine a does not lead": {func(m *machine) { m.peerLeads = `{"is_self":false}` },
-			[]string{"private link       UP     Postgres 5432: answers. OpenBao 8210: does not lead"}},
+			[]string{"private link       UP       Postgres 5432: answers. OpenBao 8210: does not lead"}},
 		"UP when machine a votes and does not say that it leads": {func(m *machine) { m.peerLeads, m.peerVotes = `{"is_self":false}`, true },
 			[]string{"OpenBao 8210: leads or votes"}},
 		"UP when machine a's OpenBao is unclear": {func(m *machine) { m.peerLeads = `{}` },
-			[]string{"private link       UP     Postgres 5432: answers. OpenBao 8210: accepts connections, and did not say whether it leads"}},
+			[]string{"private link       UP       Postgres 5432: answers. OpenBao 8210: accepts connections, and did not say whether it leads"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMachine(t)
@@ -245,7 +249,7 @@ func TestStatusGoesOnPastAPathThatHangs(t *testing.T) {
 	if err := m.status(); err != nil {
 		t.Error(err)
 	}
-	if want := "public endpoint    DOWN   no answer\n"; !strings.Contains(m.out.String(), want) {
+	if want := "public endpoint    DOWN     no answer\n"; !strings.Contains(m.out.String(), want) {
 		t.Errorf("showed\n%s\nwithout %s", m.out.String(), want)
 	}
 }
@@ -263,24 +267,24 @@ func TestStatusKeepsWhatAnsweredWhenTheRestIsSlowOrFails(t *testing.T) {
 		want    string
 	}{
 		"OpenBao never says who leads, Postgres down": {"leadership", []func(*machine){postgresDown, publicDown},
-			"private link       PART   Postgres 5432: no answer. OpenBao 8210: " + silent},
+			"private link       PART     Postgres 5432: no answer. OpenBao 8210: " + silent},
 		"OpenBao never says who leads, no Postgres link": {"leadership", []func(*machine){noPostgresLink, publicDown},
-			"private link       UP     Postgres 5432: not configured. OpenBao 8210: " + silent},
+			"private link       UP       Postgres 5432: not configured. OpenBao 8210: " + silent},
 		"OpenBao stops answering after its first answer": {"leadership asked again", []func(*machine){postgresDown, publicDown},
-			"private link       PART   Postgres 5432: no answer. OpenBao 8210: leads or votes"},
+			"private link       PART     Postgres 5432: no answer. OpenBao 8210: leads or votes"},
 		"the public name starts a document and stops": {"document", []func(*machine){postgresDown, openBaoDown},
-			"public endpoint    OTHER  " + piriHost + " serves no status document: "},
+			"public endpoint    OTHER    " + piriHost + " serves no status document: "},
 		"the public name accepts a connection and says nothing": {"entry point", []func(*machine){postgresDown, openBaoDown},
-			"public endpoint    OTHER  " + piriHost + " accepts connections and gave no answer"},
+			"public endpoint    OTHER    " + piriHost + " accepts connections and gave no answer"},
 		"the public name presents a certificate that is not trusted": {"", []func(*machine){postgresDown, openBaoDown,
 			func(m *machine) { m.host.Roots = x509.NewCertPool() }},
-			"public endpoint    OTHER  " + piriHost + " accepts connections, and its certificate is not trusted: x509: "},
+			"public endpoint    OTHER    " + piriHost + " accepts connections, and its certificate is not trusted: x509: "},
 		"the public name stalls in the TLS handshake": {"", []func(*machine){postgresDown, openBaoDown,
 			func(m *machine) { m.entryTLS = "stalls" }},
-			"public endpoint    OTHER  " + piriHost + " accepts connections and did not finish the TLS handshake\n"},
+			"public endpoint    OTHER    " + piriHost + " accepts connections and did not finish the TLS handshake\n"},
 		"the public name closes the connection at once": {"", []func(*machine){postgresDown, openBaoDown,
 			func(m *machine) { m.entryTLS = "closes" }},
-			"public endpoint    OTHER  " + piriHost + " accepts connections and did not finish the TLS handshake"},
+			"public endpoint    OTHER    " + piriHost + " accepts connections and did not finish the TLS handshake"},
 		"OpenBao presents another certificate than the committed one": {"", []func(*machine){postgresDown, publicDown,
 			func(m *machine) {
 				_, another, err := testcert.New("192.0.2.10")
@@ -289,7 +293,7 @@ func TestStatusKeepsWhatAnsweredWhenTheRestIsSlowOrFails(t *testing.T) {
 				}
 				m.write("checkout/nodes/staging/test/machines/a/openbao.crt", another)
 			}},
-			"private link       PART   Postgres 5432: no answer. OpenBao 8210: " + silent},
+			"private link       PART     Postgres 5432: no answer. OpenBao 8210: " + silent},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -301,6 +305,40 @@ func TestStatusKeepsWhatAnsweredWhenTheRestIsSlowOrFails(t *testing.T) {
 			_ = m.status()
 			if out := m.out.String(); !strings.Contains(out, test.want) || strings.Contains(out, "Fail over") {
 				t.Errorf("showed\n%s\nwithout %q, or with the words Fail over", out, test.want)
+			}
+		})
+	}
+}
+
+func TestStatusDoesNotCallAPublicNameDownThatItCouldNotAsk(t *testing.T) {
+	setShortLimit(t)
+	for name, test := range map[string]struct {
+		change func(*machine)
+		reason string
+	}{
+		"docker compose fails": {func(m *machine) { m.composeFails = true },
+			"could not work out the public name: could not read nodes/staging/test/apps/compose.yml: any failure"},
+		"docker compose hangs": {func(m *machine) { m.hangs = "compose" }, "could not work out the public name: docker compose gave no answer"},
+		"the node gives no hostname": {func(m *machine) {
+			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "PIRI_HOSTNAME_SUFFIX", "ANY", 1))
+		}, "could not work out the public name: nodes/staging/test/node.env has no PIRI_HOSTNAME_SUFFIX"},
+		"DNS gives no address": {func(m *machine) { m.noAddress = true }, "could not find the public name's address: lookup " + piriHost + ": no such host"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMachine(t)
+			m.unreachable = []string{"192.0.2.10:5432", "192.0.2.10:8210"}
+			test.change(m)
+			_ = m.status()
+			out := m.out.String()
+			for _, want := range []string{"  public endpoint    UNKNOWN  " + test.reason + "\n",
+				"  The public name could not be checked from here, so machine a may be alive.\n    Test it from elsewhere"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("showed\n%s\nwithout %q", out, want)
+				}
+			}
+			if strings.Contains(out, "Fail over") {
+				t.Errorf("said to fail over:\n%s", out)
 			}
 		})
 	}

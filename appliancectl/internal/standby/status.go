@@ -72,11 +72,14 @@ var errNotConfigured = errors.New("not configured")
 
 func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) {
 	h.Printf("\nPaths to machine %s", peer.Letter)
-	printPath := func(name, state, detail string) { h.Printf("  %-17s  %-5s  %s", name, state, detail) }
+	printPath := func(name, state, detail string) { h.Printf("  %-17s  %-7s  %s", name, state, detail) }
 
 	state, detail := pathUp, "machine "+peer.Letter+" answers"
 	var other otherAnswer
+	var unasked notAsked
 	switch {
+	case errors.As(public.err, &unasked):
+		state, detail = pathUnknown, joinLines(public.err)
 	case errors.As(public.err, &other):
 		state, detail = pathOther, joinLines(public.err)
 	case public.err != nil:
@@ -112,11 +115,12 @@ func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) 
 
 // What a path to the other machine shows. HERE and OTHER are the public name's.
 const (
-	pathHere  = "HERE"  // this machine answers there
-	pathOther = "OTHER" // something answers that is not the other machine's document
-	pathUp    = "UP"
-	pathPart  = "PART"
-	pathDown  = "DOWN"
+	pathHere    = "HERE"    // this machine answers there
+	pathUnknown = "UNKNOWN" // this machine could not ask
+	pathOther   = "OTHER"   // something answers that is not the other machine's document
+	pathUp      = "UP"
+	pathPart    = "PART"
+	pathDown    = "DOWN"
 )
 
 // readPaths says what the paths to the other machine mean. This machine cannot
@@ -137,6 +141,11 @@ func readPaths(peer, public, private string) []string {
 	case public == pathOther && private == pathUp:
 		return []string{"Machine " + peer + " is alive, and the public name gives no status document of its own.",
 			"  Do not promote; repair the entry point in place."}
+	case public == pathUnknown && private == pathUp:
+		return []string{"Machine " + peer + " is alive: the private link answers. Do not promote."}
+	case public == pathUnknown:
+		return []string{"The public name could not be checked from here, so machine " + peer + " may be alive.",
+			"  Test it from elsewhere before you read the table in the runbook. Do not promote before that."}
 	case public != pathDown:
 		return []string{"Something answers at the public name, so machine " + peer + " may be alive.",
 			"  Do not promote until it is known to be stopped."}
@@ -220,12 +229,33 @@ func askWALPositions(h *node.Host) (string, error) {
 	return fmt.Sprintf("WAL received %s, replayed %s, last transaction %s", row[0], row[1], row[2]), nil
 }
 
+// notAsked is why this machine could not ask the public name, which says nothing
+// about what answers there.
+type notAsked struct{ error }
+
+// findPublicName finds the node's public hostname, which docker compose is asked
+// for, within a limit.
+func findPublicName(h *node.Host, limit time.Duration) (string, error) {
+	found := make(chan answer, 1)
+	go func() {
+		host, err := h.FindPiriHostname()
+		found <- answer{host, err}
+	}()
+	select {
+	case a := <-found:
+		return a.text, a.err
+	case <-time.After(limit):
+		return "", errors.New("docker compose gave no answer")
+	}
+}
+
 // askPublicEndpoint asks which machine answers a client. A server that takes the
 // connection has answered, whatever becomes of the request.
 func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
-	host, err := h.FindPiriHostname()
+	// At most half the time, so that the connection gets the other half.
+	host, err := findPublicName(h, time.Until(by)/2)
 	if err != nil {
-		return "", err
+		return "", notAsked{fmt.Errorf("could not work out the public name: %w", err)}
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), by)
 	defer cancel()
@@ -244,6 +274,7 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { secured.Store(true) }})
 	status, err := readNodeStatus(ctx, client, host)
 	var other otherAnswer
+	var unresolved *net.DNSError
 	var untrusted *tls.CertificateVerificationError
 	late := errors.Is(err, context.DeadlineExceeded)
 	switch {
@@ -257,6 +288,8 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 		return "", otherAnswer{fmt.Errorf("%s accepts connections and did not finish the TLS handshake", host)}
 	case err != nil && connected.Load():
 		return "", otherAnswer{fmt.Errorf("%s accepts connections and did not finish the TLS handshake: %w", host, err)}
+	case errors.As(err, &unresolved):
+		return "", notAsked{fmt.Errorf("could not find the public name's address: %w", unresolved)}
 	case late:
 		return "", errors.New("no answer")
 	case err != nil:

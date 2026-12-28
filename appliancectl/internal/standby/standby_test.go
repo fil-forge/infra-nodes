@@ -56,21 +56,23 @@ type machine struct {
 	freeErr       error
 	pool          node.Result // what zpool answers
 
-	names       string // the primary's synchronous_standby_names
-	primaryErr  error
-	documentBy  string // the machine that wrote the status document machine a serves
-	document    string // in place of the status document, when set
-	peerCommit  string
-	chainStatus int
-	unreachable []string // addresses nothing answers at
-	entryTLS    string   // "stalls" or "closes" once it has taken the connection
-	entryText   string   // in place of a document
-	entryStatus int      // the HTTP status it answers with in place of a document
-	entryPoint  string   // the machine a client reaches
-	peerLeads   string   // what machine a's OpenBao says to whether it leads
-	peerVotes   bool
-	leaderAsked atomic.Int32
-	wal         []string
+	names        string // the primary's synchronous_standby_names
+	primaryErr   error
+	documentBy   string // the machine that wrote the status document machine a serves
+	document     string // in place of the status document, when set
+	peerCommit   string
+	chainStatus  int
+	unreachable  []string // addresses nothing answers at
+	composeFails bool
+	noAddress    bool   // DNS gives the public name no address
+	entryTLS     string // "stalls" or "closes" once it has taken the connection
+	entryText    string // in place of a document
+	entryStatus  int    // the HTTP status it answers with in place of a document
+	entryPoint   string // the machine a client reaches
+	peerLeads    string // what machine a's OpenBao says to whether it leads
+	peerVotes    bool
+	leaderAsked  atomic.Int32
+	wal          []string
 
 	hangs   string // which question never gets an answer
 	release chan struct{}
@@ -202,6 +204,9 @@ func newMachine(t *testing.T) *machine {
 		case network == "tcp" && (address == peerAddress || address == chainHost+":443" || address == registrarHost+":443"):
 			server = public
 		case network == "tcp" && address == piriHost+":443":
+			if m.noAddress {
+				return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "no such host", Name: piriHost, IsNotFound: true}}
+			}
 			if m.hangs == "connection to the entry point" {
 				<-ctx.Done()
 				return nil, ctx.Err()
@@ -227,6 +232,10 @@ func newMachine(t *testing.T) *machine {
 		}
 		line := strings.Join(append([]string{command.Name}, command.Args...), " ")
 		if strings.HasPrefix(line, "docker compose ") && strings.HasSuffix(line, " config --no-interpolate --format json") {
+			m.wait("compose")
+			if m.composeFails {
+				return node.Result{Code: 1, Stderr: "any failure"}
+			}
 			return node.Result{Stdout: `{"services": {"ingot": {}, "piri-10": {}, "piri-0": {}, "piri-2": {}}}`}
 		}
 		if line != "zpool list -H -o health tank" {

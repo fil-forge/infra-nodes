@@ -26,8 +26,8 @@ It changes nothing, takes up to half a minute, and exits 0 only when every check
 Machine b of staging/example-1, 2026-12-25 14:05:12 UTC
 
 Paths to machine a
-  public endpoint    DOWN   no answer
-  private link       DOWN   Postgres 5432: no answer. OpenBao 8210: no answer
+  public endpoint    DOWN     no answer
+  private link       DOWN     Postgres 5432: no answer. OpenBao 8210: no answer
   management path    test it yourself: ssh to machine a through the jump host
 
   Management path down too: machine a is dead, hung, powered off or cut off.
@@ -66,7 +66,8 @@ Test the management path yourself, then find the row:
 
 - `HERE` means that this machine answers at the public name. `OTHER` means that something else took the
   connection: a proxy with a 404 or a 502, a certificate that has expired or is not trusted, or a
-  server that says nothing. `DOWN` means that no connection opened. On staging
+  server that says nothing. `DOWN` means that no connection opened. `UNKNOWN` means that this machine
+  could not ask, so test the public name from elsewhere before you read the table. On staging
   `HERE` and `OTHER` both mean that machine `a`'s host is up.
   [Switch staging's entry point](switch-staging-entry-point.md) routes clients back from `HERE`.
 - `PART` for the private link means that Postgres or OpenBao answers and the other does not. Machine
