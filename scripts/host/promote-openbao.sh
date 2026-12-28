@@ -6,7 +6,9 @@
 # operations from its own copy, and refuses every write until this has run. Run
 # as root, on the standby, once the lost machine is known to be stopped. This
 # script cannot see a leader that is running and cut off from this machine, and
-# promoting next to one gives the node two stores.
+# promoting next to one gives the node two stores. It also recovers either
+# machine of a node with two voters, the state a switchover that stopped can
+# leave, once the other one is stopped.
 #
 # The promotion is OpenBao's peers.json recovery: a file in the Raft directory
 # names this machine as the only voter, and OpenBao rewrites its Raft
@@ -175,6 +177,9 @@ sync_openbao_permit
 
 echo
 echo "=== machine $FILONE_MACHINE leads the node's OpenBao as its only voter ==="
-echo "The machine that led before must not start OpenBao on its old store: it would take"
-echo "leadership back and serve what it held when it stopped. rejoin-openbao.sh brings it"
-echo "back as a non-voter."
+while read -r letter _; do
+  [ -n "$letter" ] || continue
+  echo "Machine $letter must not start OpenBao on its old store. If it led before, it would take"
+  echo "leadership back and serve what it held when it stopped. 'scripts/host/rejoin-openbao.sh $FILONE_MACHINE'"
+  echo "on machine $letter brings it back as a non-voter."
+done <<<"$(openbao_peers "$FILONE_NODE_DIR" "$FILONE_MACHINE")"
