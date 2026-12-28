@@ -64,6 +64,8 @@ cp "$SCRIPTS/switchover-openbao.sh" "$HOST/"
 #                 its own address
 #   third-voter   exists when machine c is a third member, which votes
 #   stray-member  exists when the configuration lists an id no machine has
+#   peer-state    what machine b says about itself: promoted, not-promoted or
+#                 nothing without the file
 #
 # A promote or demote applies at once, unless promote-never-applies or
 # demote-never-applies exists. While promote-pending exists, a promote is
@@ -93,6 +95,10 @@ openbao_peers() {
   [ ! -e "$STUB_STATE/third-voter" ] || echo "c 192.0.2.30"
 }
 recorded_at() { cat "$STUB_STATE/address-$1" 2>/dev/null || echo "$2"; }
+peer_state() {
+  [ "$*" = "b 192.0.2.20" ] || die "asked for the state of $*"
+  cat "$STUB_STATE/peer-state" 2>/dev/null || true
+}
 take_deploy_lock() { echo "take deploy lock" >>"$STUB_STATE/calls"; }
 sync_openbao_permit() { echo "sync permit, machine a votes: $(cat "$STUB_STATE/votes-a")" >>"$STUB_STATE/calls"; }
 bao_is_active() { [ "$(cat "$STUB_STATE/active")" = self ]; }
@@ -175,6 +181,9 @@ run_switchover() {
 succeeded() { [ "$status" -eq 0 ]; }
 failed() { [ "$status" -ne 0 ]; }
 said() { grep -qF -- "$1" "$CASE/output"; }
+not_said() { ! said "$1"; }
+# The output with its lines joined, for a sentence that spans two.
+said_unwrapped() { tr -s ' \n' ' ' <"$CASE/output" | grep -qF -- "$1"; }
 called() { grep -qxF -- "$1" "$STUB_STATE/calls"; }
 not_called() { ! grep -qF -- "$1" "$STUB_STATE/calls"; }
 called_times() { [ "$(grep -cxF -- "$2" "$STUB_STATE/calls")" -eq "$1" ]; }
@@ -315,8 +324,35 @@ echo nobody >"$STUB_STATE/active"
 before=$failures
 run_switchover b
 check "exits non-zero" failed
-check "says what to restart" said "neither this machine nor machine b is the active OpenBao"
+check "says what to restart" eval 'said "neither this machine nor machine b is the active OpenBao" && said "docker restart"'
+check "does not name the promotion, since machine b does not vote" not_said "promote-openbao.sh"
 check "changes nothing" changed ""
+show_output_on_failure "$before"
+
+new_case "neither machine active, and machine b, a voter, does not answer"
+echo nobody >"$STUB_STATE/active"
+echo true >"$STUB_STATE/votes-b"
+before=$failures
+run_switchover b
+check "exits non-zero" failed
+check "says there is no quorum" said_unwrapped "While its OpenBao is down there is no quorum, and no restart here brings a leader back."
+check "names the promotion and its condition" said_unwrapped \
+  "Once you know that machine b's OpenBao is stopped and stays stopped, run 'scripts/host/promote-openbao.sh' on this machine"
+check "says machine b needs a rejoin" said_unwrapped "Machine b then needs a rejoin."
+check "advises no restart" not_said "docker restart"
+check "changes nothing" changed ""
+show_output_on_failure "$before"
+
+# Promoting next to an OpenBao that runs gives the node two stores.
+new_case "neither machine active, and machine b, a voter, answers"
+echo nobody >"$STUB_STATE/active"
+echo true >"$STUB_STATE/votes-b"
+echo promoted >"$STUB_STATE/peer-state"
+before=$failures
+run_switchover b
+check "exits non-zero" failed
+check "says what to restart" said "docker restart"
+check "does not name the promotion" not_said "promote-openbao.sh"
 show_output_on_failure "$before"
 
 new_case "machine b not healthy"

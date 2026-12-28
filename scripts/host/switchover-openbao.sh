@@ -26,7 +26,8 @@
 # two voters only when OpenBao refuses a change or does not apply it, and the
 # message then says so and what to run. Rarely, no machine becomes active after
 # the step-down; nothing can be changed then, so it stops and says what to
-# restart before the next run.
+# restart before the next run. When the other machine votes and does not answer,
+# no restart helps: the script says so and names promote-openbao.sh.
 #
 # Reads and transit operations go on throughout, on both machines. Writes fail
 # for a second or two around the step-down. It touches OpenBao alone, and
@@ -183,6 +184,13 @@ take_deploy_lock
 if [ "$(bao_leader_address)" = "$target_api" ]; then
   echo "[2/4] and [3/4] Skipped: machine $target is active already"
 elif ! bao_is_active; then
+  if [ "$(votes "$target_id")" = true ] && [ -z "$(peer_state "$target" "$target_address")" ]; then
+    die "neither this machine nor machine $target is the active OpenBao, and machine $target, which
+       votes, gives no answer this machine can use. While its OpenBao is down there is no
+       quorum, and no restart here brings a leader back. Once you know that machine $target's
+       OpenBao is stopped and stays stopped, run 'scripts/host/promote-openbao.sh' on this
+       machine, which makes it the leader and only voter. Machine $target then needs a rejoin."
+  fi
   die "neither this machine nor machine $target is the active OpenBao, so nothing can be
        changed. 'docker logs $FILONE_BAO_CONTAINER' on each machine says which one is the
        Raft leader: restart OpenBao on that one with 'docker restart $FILONE_BAO_CONTAINER',
