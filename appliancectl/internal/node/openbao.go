@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hashicorp/go-secure-stdlib/parseutil"
@@ -495,5 +497,108 @@ func (h *Host) OpenBaoMayRun() (bool, error) {
 // OpenBaoDir holds this machine's OpenBao store.
 func (h *Host) OpenBaoDir() string { return filepath.Join(h.ControlDir, "openbao") }
 
+const snapshotTimer = "filone-openbao-snapshot.timer"
+
+// nodeTimers are the timers that must not run while the store is replaced.
+var nodeTimers = []string{"filone-reconcile.timer", snapshotTimer, "filone-seal-token-renew.timer"}
+
+// ListDisabledTimers returns the node's timers that are not enabled now, whoever
+// disabled them.
+func (h *Host) ListDisabledTimers() []string {
+	return slices.DeleteFunc(slices.Clone(nodeTimers), h.Systemd.IsEnabled)
+}
+
+// PauseTimers disables the node's timers and waits for a deploy in flight, so
+// that nothing uses the store while it is replaced. It returns the timers it
+// disabled. Nothing re-enables them but the operator.
+func (h *Host) PauseTimers() ([]string, error) {
+	var paused []string
+	for _, timer := range nodeTimers {
+		if !h.Systemd.IsEnabled(timer) {
+			continue
+		}
+		if err := h.Systemd.DisableNow(timer); err != nil {
+			return paused, fmt.Errorf("could not disable %s: %w", timer, err)
+		}
+		paused = append(paused, timer)
+		h.Printf("  disabled %s", timer)
+	}
+	// A run in flight outlives its timer. A snapshot only reads, so it is stopped.
+	// A reconcile pass may be part-way through a deploy, so this waits for it on
+	// the lock, then cancels the retry systemd may have queued.
+	_ = h.Systemd.Stop("filone-openbao-snapshot.service")
+	if err := h.TakeDeployLock(); err != nil {
+		return paused, err
+	}
+	_ = h.Systemd.Stop("filone-reconcile.service")
+	return paused, nil
+}
+
+// MoveStoreAside moves the OpenBao store to destination, which is in the control
+// directory and must not exist, and leaves an empty directory with the same
+// owner and mode in its place.
+//
+// The move is a rename, except where the store is a mount point, which Linux
+// cannot rename. There it is copied, and emptied only once the copy is complete.
+func (h *Host) MoveStoreAside(destination string) error {
+	dir := h.OpenBaoDir()
+	if h.ContainerRunning(BaoContainer) {
+		return fmt.Errorf("%s is running; stop it before moving its store", BaoContainer)
+	}
+	if exists(destination) {
+		return fmt.Errorf("%s exists already", destination)
+	}
+	var stat syscall.Stat_t
+	if err := syscall.Stat(dir, &stat); err != nil {
+		return fmt.Errorf("could not read %s: %w", dir, err)
+	}
+	makeLike := func(path string) error {
+		mode := os.FileMode(stat.Mode & 0o777)
+		if err := os.Mkdir(path, mode); err != nil {
+			return err
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			return err
+		}
+		return h.Chown(path, int(stat.Uid), int(stat.Gid))
+	}
+	mounted, err := h.isMountRoot(dir)
+	if err != nil {
+		return err
+	}
+	if !mounted {
+		if err := os.Rename(dir, destination); err != nil {
+			return err
+		}
+		return makeLike(dir)
+	}
+	if err := makeLike(destination); err != nil {
+		return err
+	}
+	if r := h.exec("cp", "-a", "--", dir+"/.", destination+"/"); !r.OK() {
+		os.RemoveAll(destination)
+		return fmt.Errorf("could not copy %[1]s to %[2]s; %[1]s is unchanged%[3]s", dir, destination, detail(r))
+	}
+	entries, err := os.ReadDir(dir)
+	for _, entry := range entries {
+		if err == nil {
+			err = os.RemoveAll(filepath.Join(dir, entry.Name()))
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("copied %[1]s to %[2]s but could not empty %[1]s; the full copy is in %[2]s: %[3]w", dir, destination, err)
+	}
+	return nil
+}
+
 // RestartOpenBao restarts the container, as after its configuration changed.
 func (h *Host) RestartOpenBao() error { return h.Docker.Restart(BaoContainer) }
+
+// JoinOpenBao runs join-openbao.sh, which asks the operator for the root token,
+// on the terminal.
+func (h *Host) JoinOpenBao(leader string) bool {
+	return h.run(Command{
+		Name: filepath.Join(h.Checkout, "scripts/host/join-openbao.sh"), Args: []string{leader},
+		Stdin: h.In, Stream: true,
+	}).OK()
+}
