@@ -996,8 +996,21 @@ reports.
 
 | Metric | Type | Value |
 |---|---|---|
-| `postgres_wal_position_bytes` | counter | Where Postgres is writing WAL, `pg_current_wal_lsn()` in bytes from `0/0` |
+| `postgres_wal_position_bytes` | counter | Where Postgres is writing WAL, `pg_current_wal_lsn()` in bytes from `0/0`. On a standby, the position it has replayed, `pg_last_wal_replay_lsn()` |
 | `postgres_databases_size_bytes` | gauge | `pg_database_size` summed over every database: about what a base backup copies, less the WAL it carries |
+
+A node with a standby reports the series from both machines, told apart by `filone_machine`. How
+far the standby is behind, in bytes:
+
+```promql
+max by (node) (postgres_wal_position_bytes) - min by (node) (postgres_wal_position_bytes)
+```
+
+Each machine reads its position on its own reconcile pass, up to five minutes from the other's, so
+on a healthy pair the difference is the WAL written in that time, and it keeps growing while the
+standby is not replaying. A standby whose Postgres is down reports nothing, and the difference then
+reads 0. No alert reads it yet; [sc-1547](https://app.shortcut.com/filone/story/1547) adds the
+standby's alerts.
 
 The position only moves forward. Unlike `pg_stat_wal`, no statistics reset touches it, and it keeps
 its value across a restart. A new cluster starts near zero, as one a dump is restored into does,

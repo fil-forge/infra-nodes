@@ -85,7 +85,7 @@ bao_is_unsealed || die "OpenBao is sealed. Either the seal token is revoked or e
 renew_bao_token
 # Only where Ingot runs. A machine without apps would renew it through the
 # node's other OpenBao, and fail whenever that one is down.
-! machine_runs_postgres || renew_ingot_regionkey_token
+! machine_is_active || renew_ingot_regionkey_token
 
 # The template of a node whose machines differ names every secret any of them
 # reads. A machine renders the ones it does not read empty, and no service it
@@ -206,7 +206,7 @@ restore_apps() {
 trap restore_apps EXIT
 
 echo "[5/7] Applying"
-if [ "${#changed_services[@]}" -gt 0 ] && ! machine_runs_postgres; then
+if [ "${#changed_services[@]}" -gt 0 ] && ! machine_is_active; then
   # No Piri or Ingot runs here, so there is no proving window to wait for and
   # nothing to stop.
   compose_platform up -d --force-recreate "${changed_services[@]}"

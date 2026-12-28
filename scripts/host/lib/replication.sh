@@ -20,6 +20,76 @@ postgres_tls_dir() {
   echo "$FILONE_CONTROL_DIR/postgres-tls"
 }
 
+# The host directory this machine's Postgres keeps its clusters in: the one the
+# platform's compose.yml binds at /var/lib/postgresql. Read from compose.yml
+# alone and not through project_definition, which leaves Postgres out on a
+# machine that does not run it, and asks platform_includes_postgres below which
+# machine that is.
+postgres_host_dir() {
+  local definition source
+  definition="$(docker compose --project-directory "$FILONE_NODE_DIR/platform" -p filone-platform \
+    -f "$FILONE_NODE_DIR/platform/compose.yml" config --no-interpolate --format json)" ||
+    die "could not read nodes/$FILONE_NODE/platform/compose.yml"
+  source="$(python3 -c '
+import json, sys
+
+for volume in json.load(sys.stdin)["services"].get("postgres", {}).get("volumes", []):
+    if volume.get("target") == "/var/lib/postgresql":
+        print(volume["source"])
+' <<<"$definition")"
+  [ -n "$source" ] || die "Postgres binds no host directory at /var/lib/postgresql"
+  printf '%s\n' "$source"
+}
+
+# The data directory of this machine's Postgres cluster, which the image keeps
+# under <major>/docker in that directory.
+postgres_cluster_dir() {
+  local source
+  source="$(postgres_host_dir)" || exit 1
+  shopt -s nullglob
+  local versions=("$source"/*/docker/PG_VERSION)
+  shopt -u nullglob
+  [ "${#versions[@]}" -eq 1 ] ||
+    die "expected one Postgres cluster under $source, found ${#versions[@]}"
+  dirname "${versions[0]}"
+}
+
+# The file seed-postgres-standby.sh keeps beside the cluster while its base
+# backup runs. pg_basebackup writes standby.signal before it has flushed the
+# copy to disk, so the signal alone does not say that the copy is whole: a
+# machine that lost power meanwhile holds the signal over files cut short.
+postgres_seed_marker() {
+  local source
+  source="$(postgres_host_dir)" || exit 1
+  printf '%s/seed-in-progress\n' "$source"
+}
+
+# Whether this machine's Postgres cluster is a standby's: it holds
+# standby.signal, which a base backup taken for a standby writes and a
+# promotion removes, and no base backup into it was cut short. False without a
+# cluster.
+postgres_cluster_is_standby() {
+  local cluster marker
+  cluster="$(postgres_cluster_dir 2>/dev/null)" || return 1
+  [ -e "$cluster/standby.signal" ] || return 1
+  marker="$(postgres_seed_marker 2>/dev/null)" || return 1
+  [ ! -e "$marker" ]
+}
+
+# Whether the platform project on this machine includes Postgres. Without the
+# runtime role, every machine that runs Postgres, as before. With it, the
+# machine that holds the active role, and a machine whose cluster is a
+# standby's. Any other machine has an empty directory, where the image would
+# initialise a second, unrelated primary, or the cluster of a primary that was
+# replaced, and a deploy starts neither.
+#
+# This decides what a deploy starts. Docker still starts a container that ran
+# before a reboot; a gate for that comes with promotion (sc-1545).
+platform_includes_postgres() {
+  machine_runs_postgres || return 1
+  ! is_active_role_enforced || machine_is_active || postgres_cluster_is_standby
+}
+
 # Have the running Postgres read its configuration files again: pg_hba.conf,
 # and the key and certificate. By signal, which needs no connection, so it
 # works while Postgres is starting or has none to spare. Sent from inside the

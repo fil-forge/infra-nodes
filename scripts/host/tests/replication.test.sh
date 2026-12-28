@@ -7,12 +7,14 @@
 # Covers what a machine does so that the node's standby can replicate from its
 # Postgres: the firewall table loaded before the port is published, the key
 # and certificate copied for Postgres's user, the replication role's password,
-# and the pg_hba.conf lines that admit the node's machines.
+# and the pg_hba.conf lines that admit the node's machines. And which machines
+# run Postgres at all once the active role is runtime state: the one that holds
+# it, and one whose cluster is a standby's.
 #
 # lib.sh is sourced into this shell, and each case runs against a directory of
-# its own. Stub docker, install and timeout come first on PATH: docker answers `ps` from
-# a file, runs the pg_hba.conf edit against the case's own pg_hba.conf, and
-# logs every call. bao is replaced by a function that keeps the fields of one
+# its own. Stub docker, install and timeout come first on PATH: docker answers `ps` and
+# `compose config` from files, runs the pg_hba.conf edit against the case's own
+# pg_hba.conf, and logs every call. bao is replaced by a function that keeps the fields of one
 # path as files. Nothing outside the temporary directory changes, and nothing
 # needs root.
 #
@@ -70,6 +72,7 @@ cat >"$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >>"$STUB_STATE/calls"
 case "$1" in
+  compose) cat "$STUB_STATE/platform.json" ;;
   ps) cat "$STUB_STATE/container" 2>/dev/null || true ;;
   exec)
     while [ "$#" -gt 0 ] && [ "$1" != sh ]; do shift; done
@@ -162,6 +165,15 @@ setup() {
   echo cid-postgres >"$STUB_STATE/container"
   echo "host all all all scram-sha-256" >"$STUB_STATE/pgdata/pg_hba.conf"
   printf '%s' admin-secret >"$STUB_STATE/bao/admin_password"
+  # A primary's cluster, where the platform's compose.yml binds it.
+  mkdir -p "$STUB_STATE/postgresql/18/docker" "$FILONE_NODE_DIR/platform"
+  echo 18 >"$STUB_STATE/postgresql/18/docker/PG_VERSION"
+  cat >"$STUB_STATE/platform.json" <<JSON
+{"services": {"postgres": {"volumes": [
+  {"type": "bind", "source": "/run/fil-one/walg", "target": "/etc/wal-g"},
+  {"type": "bind", "source": "$STUB_STATE/postgresql", "target": "/var/lib/postgresql"}]}}}
+JSON
+  unset FILONE_ACTIVE_ROLE FILONE_POSTGRES
   printf '#!/usr/bin/env bash\necho "openbao-firewall.sh $*" >>"%s"\n[ ! -e "%s" ]\n' \
     "$STUB_STATE/calls" "$STUB_STATE/firewall-fails" >"$FILONE_CHECKOUT/scripts/host/openbao-firewall.sh"
   chmod +x "$FILONE_CHECKOUT/scripts/host/openbao-firewall.sh"
@@ -338,6 +350,42 @@ touch "$STUB_STATE/firewall-fails"
 run prepare_postgres_peer_link
 check "fails" failed
 check "says the port would be open" said "would be open to every address"
+
+# description | FILONE_ACTIVE_ROLE, or - for unset | FILONE_POSTGRES, or - | holds the role | the cluster | included
+while IFS='|' read -r description role postgres active cluster expected; do
+  setup "platform_includes_postgres, $description"
+  [ "$role" = - ] || FILONE_ACTIVE_ROLE="$role"
+  [ "$postgres" = - ] || FILONE_POSTGRES="$postgres"
+  ACTIVE="$active"
+  case "$cluster" in
+    standby) touch "$STUB_STATE/postgresql/18/docker/standby.signal" ;;
+    unfinished) touch "$STUB_STATE/postgresql/18/docker/standby.signal" "$STUB_STATE/postgresql/seed-in-progress" ;;
+    none) rm -r "$STUB_STATE/postgresql/18" ;;
+  esac
+  run platform_includes_postgres
+  check "returns $expected" test "$status" -eq "$expected"
+done <<'CASES'
+no runtime role, as every machine ran before|-|-|1|primary|0
+no runtime role, FILONE_POSTGRES=false|-|false|0|primary|1
+the machine that holds the active role|true|-|1|primary|0
+a machine without the role whose cluster is a standby's|true|-|0|standby|0
+a machine without the role whose cluster is a primary's, as after a failover|true|-|0|primary|1
+a machine without the role whose base backup was cut short, standby.signal written|true|-|0|unfinished|1
+a machine without the role and without a cluster, before it is seeded|true|-|0|none|1
+FILONE_POSTGRES=false under the runtime role|true|false|0|standby|1
+CASES
+
+setup "platform_project_args, a machine without the role that is not seeded yet"
+FILONE_ACTIVE_ROLE=true ACTIVE=0
+rm -r "$STUB_STATE/postgresql/18"
+(platform_project_args && printf '%s\n' "${FILONE_PLATFORM_ARGS[@]}") >"$STUB_STATE/args" 2>&1
+check "leaves Postgres out of the project" grep -qxF "$FILONE_NODE_DIR/platform/without-postgres.yml" "$STUB_STATE/args"
+
+setup "platform_project_args, a seeded standby"
+FILONE_ACTIVE_ROLE=true ACTIVE=0
+touch "$STUB_STATE/postgresql/18/docker/standby.signal"
+(platform_project_args && printf '%s\n' "${FILONE_PLATFORM_ARGS[@]}") >"$STUB_STATE/args" 2>&1
+check "runs Postgres" not grep -qF without-postgres.yml "$STUB_STATE/args"
 
 echo
 if [ "$failures" -gt 0 ]; then

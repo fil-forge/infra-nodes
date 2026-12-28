@@ -27,6 +27,11 @@ certificate the machine serves.
    It replaces the files in `openbao-tls/` on the control volume. The running OpenBao keeps serving
    the old certificate until it restarts.
 
+   A machine that publishes Postgres to its peers serves the same certificate there, from a copy.
+   Its next reconcile pass copies the new one and reloads Postgres, which serves it at once. Until
+   step 2 has reached the peers, a standby that reconnects is refused; it retries every five
+   seconds and streams again once its pins arrive. Do step 2 without delay.
+
 2. Commit both certificates in `openbao.crt`, the new one first and the old one after it, and merge.
    Within five minutes every peer reconciles, and its `peers.crt` trusts both. On each peer, check
    that its checkout has the merge and that reconcile wrote the new pins since:

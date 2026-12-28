@@ -261,6 +261,32 @@ check "loads the firewall table and installs the pins all the same" \
 check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"
 
+new_case "machine a on the peer link, publishing Postgres to the node's other machines"
+as_machine a true
+push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)
+POSTGRES_ADDRESS=10.0.0.1"
+git -C "$CHECKOUT" pull --quiet
+deployed_at_head
+mkdir -p "$ROOT/mnt/fil-one/control/openbao-tls"
+echo key >"$ROOT/mnt/fil-one/control/openbao-tls/openbao.key"
+echo certificate >"$ROOT/mnt/fil-one/control/openbao-tls/openbao.crt"
+echo pins >"$ROOT/mnt/fil-one/control/openbao-tls/peers.crt"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "copies the peers' pins for Postgres, with no deploy" \
+  test "$(cat "$ROOT/mnt/fil-one/control/postgres-tls/peers.crt" 2>/dev/null)" = pins
+check "deploys nothing" only_deployed "$(printf '%s\n' openbao-firewall.sh openbao-peer-cert.sh)"
+echo pins-after-a-rotation >"$ROOT/mnt/fil-one/control/openbao-tls/peers.crt"
+run_reconcile
+check "copies a peer's new pin on the next pass" \
+  test "$(cat "$ROOT/mnt/fil-one/control/postgres-tls/peers.crt" 2>/dev/null)" = pins-after-a-rotation
+rm "$ROOT/mnt/fil-one/control/openbao-tls/openbao.key"
+run_reconcile
+check "fails the pass when the key is gone" failed
+check "says why" said "Postgres's copy of the peer link's key, certificate and pins could not be refreshed"
+show_output_on_failure "$before"
+
 new_case "machine a on the peer link, its firewall table fails to load"
 as_machine a true
 push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)"

@@ -206,8 +206,9 @@ FILONE_ACTIVE_TARGET=filone-active.target
 # create_host_path: false, so Docker refuses to start it, also at its own start
 # after a reboot, while the file is missing. filone-gates.service empties the
 # directory at every boot, before Docker starts. The apps have one gate and
-# OpenBao another; lib/openbao.sh says when OpenBao's opens. Postgres gets its
-# own with replication to the standby.
+# OpenBao another; lib/openbao.sh says when OpenBao's opens. Until Postgres has
+# one, platform_includes_postgres in lib/replication.sh decides which machine's
+# deploys start it.
 FILONE_GATE_DIR=/run/fil-one/gate
 FILONE_APPS_GATE="$FILONE_GATE_DIR/apps"
 FILONE_OPENBAO_GATE="$FILONE_GATE_DIR/openbao"
@@ -834,7 +835,8 @@ print()
 # The platform project as this machine runs it, into FILONE_PLATFORM_ARGS: its
 # compose files, its profiles and its committed env files, without the secrets.
 #
-#   without-postgres.yml          on a machine without Postgres, which takes
+#   without-postgres.yml          on a machine that runs no Postgres now
+#                                 (platform_includes_postgres), which takes
 #                                 Postgres out by giving it a profile nothing
 #                                 enables, so the definitions in compose.yml
 #                                 stay as the machine with Postgres hashes them
@@ -851,7 +853,7 @@ FILONE_PLATFORM_ARGS=()
 platform_project_args() {
   local platform="$FILONE_NODE_DIR/platform"
   FILONE_PLATFORM_ARGS=(--project-directory "$platform" -p filone-platform -f "$platform/compose.yml")
-  machine_runs_postgres || FILONE_PLATFORM_ARGS+=(-f "$platform/without-postgres.yml")
+  platform_includes_postgres || FILONE_PLATFORM_ARGS+=(-f "$platform/without-postgres.yml")
   if is_active_role_enforced; then
     write_openbao_gate_override
     FILONE_PLATFORM_ARGS+=(-f "$FILONE_OPENBAO_GATE_OVERRIDE")
@@ -1769,7 +1771,7 @@ require_reset_for_postgres_18() {
   [ "$FILONE_NODE" = staging/eu-central-3 ] || return 0
   # A machine of the node that runs no Postgres starts no cluster, and holds no
   # app data directories for the check to read.
-  machine_runs_postgres || return 0
+  platform_includes_postgres || return 0
   if [ -s "$FILONE_POSTGRES_18_DIR/18/docker/PG_VERSION" ]; then
     local exists=0 mounts
     container_exists filone-platform-postgres-1 || exists=$?
@@ -2057,7 +2059,10 @@ FILONE_POSTGRES_WAL_DOCKER_WAIT="${FILONE_POSTGRES_WAL_DOCKER_WAIT:-20}"
 #   postgres_wal_position_bytes    where Postgres is writing WAL, in bytes from
 #                                  0/0. It only moves forward, so its rate() is
 #                                  the WAL the node writes per second, and no
-#                                  statistics reset touches it.
+#                                  statistics reset touches it. On a standby,
+#                                  the position it has replayed, so the
+#                                  primary's value less the standby's is how
+#                                  far the standby is behind.
 #   postgres_databases_size_bytes  pg_database_size summed over every
 #                                  database: about what a base backup copies,
 #                                  less the WAL it carries.
@@ -2078,7 +2083,7 @@ stamp_postgres_wal() {
   local container values tmp status=0 nl=$'\n' deadline="$FILONE_POSTGRES_WAL_DOCKER_WAIT"
   # A machine without Postgres has nothing to report, and no postgres.prom
   # left from one: the series stop rather than warn on every pass.
-  if ! machine_runs_postgres; then
+  if ! platform_includes_postgres; then
     rm -f "$FILONE_METRICS_DIR/postgres.prom"
     return 0
   fi
@@ -2105,7 +2110,8 @@ stamp_postgres_wal() {
   # included, is no answer.
   values="$(timeout -s KILL "$deadline" docker exec -e PGOPTIONS='-c statement_timeout=8s' \
     "$container" timeout 10 psql -X -U admin -d admin -v ON_ERROR_STOP=1 -At -F ' ' -c \
-    "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0'),
+    "SELECT pg_wal_lsn_diff(CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn()
+                                 ELSE pg_current_wal_lsn() END, '0/0'),
             (SELECT sum(pg_database_size(oid)) FROM pg_database)" 2>&1)" || status=$?
   # Either timeout stops its command silently: psql's with 124 from GNU's
   # (Debian) or 143 from BusyBox's (Alpine), the host's with 137 or 124. The
@@ -2125,7 +2131,7 @@ stamp_postgres_wal() {
     return 0
   fi
   if ! printf '%s\n' \
-    "# HELP postgres_wal_position_bytes Where Postgres is writing WAL, in bytes from 0/0. Its rate is the WAL written per second." \
+    "# HELP postgres_wal_position_bytes Where Postgres is writing WAL, or on a standby has replayed it, in bytes from 0/0. Its rate is the WAL written per second." \
     "# TYPE postgres_wal_position_bytes counter" \
     "postgres_wal_position_bytes ${values% *}" \
     "# HELP postgres_databases_size_bytes The size of every database in Postgres, summed." \

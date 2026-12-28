@@ -6,8 +6,9 @@ addresses. `FILONE_MACHINE` in the machine's `/etc/fil-one/node.conf` says
 which letter the box is. Git never says which machine is active.
 
 Staging's `eu-central-3` runs on machine `a` (23.83.66.244), whose host owns
-Caddy and Alloy, and machine `b` (172.255.232.182), which runs OpenBao and
-Alloy from the platform's `compose.yml` and nothing else.
+Caddy and Alloy, and machine `b` (172.255.232.182), which runs OpenBao, Caddy and
+Alloy from the platform's `compose.yml`, and Postgres as a standby of machine
+`a`'s once [it is seeded](seed-postgres-standby.md).
 
 [The machines record](../decisions/2026-12-machines-of-a-node.md) says why the node is split this
 way.
@@ -23,7 +24,10 @@ Put the machine's files under `nodes/<node>/machines/<letter>/` on a branch and 
 request, without merging it yet:
 
 - `machine.env`: the control and data paths, `OPENBAO_NODE_ID` (`filone-<stage>-<region>-<letter>`),
-  `OPENBAO_ADDRESS`, and the six `GRAFANA_*` values when the machine ships its own telemetry.
+  `OPENBAO_ADDRESS`, and the six `GRAFANA_*` values when the machine ships its own telemetry. On a
+  node whose `compose.yml` publishes Postgres to its machines, as staging's does, also
+  `POSTGRES_ADDRESS`, `POSTGRES_SHARED_BUFFERS`, `POSTGRES_MEM_LIMIT` and `POSTGRES_CPUS`: the
+  platform does not render without them, on a machine that runs no Postgres yet too.
 - `platform-versions.env`, empty apart from a comment.
 - a bootstrap script for the host, such as `scripts/host/bootstrap-staging-eu-central-3-b.sh`.
 

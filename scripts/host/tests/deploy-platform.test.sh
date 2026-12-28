@@ -87,6 +87,7 @@ renew_bao_token() { :; }
 renew_ingot_regionkey_token() { echo "renew region key token" >>"$STUB_STATE/calls"; }
 bao_get() { echo "bao get $1 $2" >>"$STUB_STATE/calls"; echo value; }
 machine_runs_postgres() { [ "$STUB_NO_POSTGRES" -eq 0 ]; }
+machine_is_active() { [ "$STUB_NO_POSTGRES" -eq 0 ] && [ "${STUB_STANDBY:-0}" -eq 0 ]; }
 prepare_postgres_peer_link() { echo "prepare postgres peer link" >>"$STUB_STATE/calls"; }
 replication_password() { echo "replication password" >>"$STUB_STATE/calls"; echo value; }
 ensure_postgres_replication_access() {
@@ -280,6 +281,16 @@ check "recreates OpenBao" called "up -d --force-recreate openbao"
 check "records OpenBao's hash" called "record platform-openbao hash-openbao"
 check "stamps success" called "stamp platform"
 check "succeeds" test "$status" -eq 0
+
+export STUB_STANDBY=1
+deploy "a standby, Postgres changed" postgres 0 0
+check "takes no gate: no Piri proves here" not_called "gate .*"
+check "stops no app" not_called "stop apps"
+check "recreates Postgres" called "up -d --force-recreate postgres"
+check "renews no region-key token, which only Ingot needs" not_called "renew region key token"
+check "reads the admin password" called "bao get postgres admin_password"
+check "succeeds" test "$status" -eq 0
+export STUB_STANDBY=0
 
 deploy "a machine with Postgres, nothing changed" "" 0 0
 check "reads the admin password" called "bao get postgres admin_password"

@@ -86,7 +86,7 @@ FILONE_POSTGRES_BACKUP_CPUS=2
 # machine that is not: refresh_walg_config, sync_postgres_backups,
 # request_postgres_backup and stamp_postgres_archive among them.
 node_has_walg() {
-  machine_runs_postgres && node_takes_backups && [ -n "${WALG_VERSION:-}" ]
+  platform_includes_postgres && node_takes_backups && [ -n "${WALG_VERSION:-}" ]
 }
 
 # The archive_mode the node's platform/versions.env starts Postgres with, which
@@ -544,7 +544,7 @@ stamp_postgres_archive() {
   local prom="$FILONE_METRICS_DIR/postgres-archive.prom"
   # A machine that stopped running Postgres keeps no report of an archive it
   # no longer has, which would otherwise go on ageing.
-  if ! machine_runs_postgres; then
+  if ! platform_includes_postgres; then
     rm -f "$prom" || echo "  WARNING: could not remove $prom, which keeps its last values" >&2
     return 0
   fi
