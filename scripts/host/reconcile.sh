@@ -130,6 +130,11 @@ if [ -n "$FILONE_MACHINE_DIR" ] &&
   fi
 fi
 
+# The timer that keeps a synchronous Postgres from waiting for ever on a
+# standby that is away. Here, ahead of the deploys: one that hangs on such
+# commits would otherwise keep every pass from reaching it.
+sync_postgres_sync_timer
+
 # --- 3. Work out what changed ----------------------------------------------
 
 # Per project, against the revision that project was last deployed from rather

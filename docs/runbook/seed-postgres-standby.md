@@ -6,9 +6,10 @@ A node's standby runs Postgres as a streaming replica of the machine that holds 
 copy. [The machines record](../decisions/2026-12-machines-of-a-node.md#postgres-on-the-peer-link)
 describes the link the two use.
 
-Replication is asynchronous: a commit on the primary does not wait for the standby. Synchronous
-mode is [sc-328](https://app.shortcut.com/filone/story/328), and promoting a standby is
-[sc-1545](https://app.shortcut.com/filone/story/1545).
+A seeded standby starts out asynchronous. Within a minute the primary's watcher, `postgres-sync.sh`,
+makes it synchronous, and it falls back to asynchronous whenever the standby is away
+([Postgres's replication mode](../observability.md#postgress-replication-mode)). Promoting a standby
+is [sc-1545](https://app.shortcut.com/filone/story/1545).
 
 The steps below seed staging's machine `b` from machine `a`.
 
@@ -77,9 +78,9 @@ docker exec filone-platform-postgres-1 psql -U admin -d admin -c \
   "SELECT application_name, state, sync_state, client_addr FROM pg_stat_replication"
 ```
 
-`sync_state` is `async` until sc-328. How far the standby is behind, in bytes, is the difference
-between the two machines' WAL positions, which
-[Postgres's WAL rate](../observability.md#postgress-wal-rate) describes.
+`sync_state` is `async` at first and `sync` within a minute, once the watcher has seen the standby
+healthy for 30 seconds. `postgres_replication_standby_lag_bytes` on the primary is how far the
+standby is behind ([Postgres's replication mode](../observability.md#postgress-replication-mode)).
 
 On the standby, the receiver shows the connection it uses, which names `sslmode=verify-ca` and the
 peers' pins:
@@ -117,6 +118,25 @@ been removed, and its slot on the primary is lost. Seed it again:
    ```sh
    systemctl start filone-reconcile.timer
    ```
+
+## When the primary commits alone
+
+`postgres_replication_synchronous == 0` on the primary means it has fallen back: the standby was
+silent for 30 seconds, and commits no longer wait for it. Nothing is broken on the primary, and
+it returns to synchronous replication by itself once the standby has been healthy for 30 seconds.
+
+- **Find why the standby is away.** On the standby, `docker ps` and
+  `docker logs filone-platform-postgres-1`; on the primary,
+  `scripts/host/openbao-firewall.sh status` for the link.
+- **Do not promote the standby as if it were current.** Every write since the fallback is on the
+  primary alone. If the primary's machine is lost now, promoting the standby loses those writes
+  unless the WAL archive is replayed past the standby's position first.
+- **Watch the slot.** `postgres_replication_slot_retained_bytes` grows while the standby is away.
+  Past `max_slot_wal_keep_size` the slot is lost and the standby is seeded again, as above.
+
+`scripts/host/postgres-sync.sh`, run by hand as root, decides at once instead of at the timer's next
+run. It prints a line only when it switches; its report is `state/metrics/postgres_replication.prom`
+on the control volume.
 
 ## What the standby does not run
 

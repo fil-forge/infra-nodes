@@ -274,6 +274,8 @@ echo pins >"$ROOT/mnt/fil-one/control/openbao-tls/peers.crt"
 before=$failures
 run_reconcile
 check "exits zero" succeeded
+check "enables the replication watcher's timer" \
+  grep -qxF "systemctl enable --now filone-postgres-sync.timer" "$STUB_STATE/calls"
 check "copies the peers' pins for Postgres, with no deploy" \
   test "$(cat "$ROOT/mnt/fil-one/control/postgres-tls/peers.crt" 2>/dev/null)" = pins
 check "deploys nothing" only_deployed "$(printf '%s\n' openbao-firewall.sh openbao-peer-cert.sh)"
@@ -286,6 +288,11 @@ run_reconcile
 check "fails the pass when the key is gone" failed
 check "says why" said "Postgres's copy of the peer link's key, certificate and pins could not be refreshed"
 show_output_on_failure "$before"
+
+new_case "the replication watcher's timer"
+check "is enabled before the pass deploys anything, so a deploy that hangs on commits cannot keep it off" \
+  test "$(grep -nx 'sync_postgres_sync_timer' "$SCRIPTS/reconcile.sh" | cut -d: -f1)" \
+  -lt "$(grep -n 'scripts/host/deploy-platform.sh"' "$SCRIPTS/reconcile.sh" | head -n 1 | cut -d: -f1)"
 
 new_case "machine a on the peer link, its firewall table fails to load"
 as_machine a true
