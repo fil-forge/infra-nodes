@@ -89,10 +89,29 @@ case "$*" in
     # What Postgres sends with every connection after its C library changed.
     [ ! -e "$STUB_STATE/warns" ] || echo 'WARNING:  database "admin" has a collation version mismatch' >&2
     cat "$STUB_STATE/answer" ;;
+  # What a new session sees the setting as: the case's seen-setting file, or
+  # nothing, as once Postgres has read a cleared setting.
+  *"SHOW synchronous_standby_names"*)
+    echo "docker ${*: -1}" >>"$STUB_STATE/calls"
+    cat "$STUB_STATE/seen-setting" 2>/dev/null || true ;;
+  # The checkpoint a hold asks for, which checkpoint-fails keeps from finishing.
+  # A case's during-checkpoint file is what happens while the checkpoint runs.
+  *CHECKPOINT)
+    echo "docker ${*: -1}" >>"$STUB_STATE/calls"
+    # shellcheck disable=SC1091 # written by the case
+    [ ! -e "$STUB_STATE/during-checkpoint" ] || . "$STUB_STATE/during-checkpoint"
+    [ ! -e "$STUB_STATE/checkpoint-fails" ] ;;
   *)
     echo "docker ${*: -1}" >>"$STUB_STATE/calls"
     [ ! -e "$STUB_STATE/statement-fails" ] ;;
 esac
+STUB
+# flock is logged. A case's lock-busy file makes it fail, as when another run
+# holds the lock for longer than this one waits.
+cat >"$BIN/flock" <<'STUB'
+#!/usr/bin/env bash
+echo "flock $*" >>"$STUB_STATE/calls"
+[ ! -e "$STUB_STATE/lock-busy" ]
 STUB
 chmod +x "$BIN"/*
 
@@ -500,6 +519,8 @@ a machine that publishes no Postgres to its peers|STUB_LINK=0
 a machine whose node.conf turns Postgres off|STUB_POSTGRES=0
 CASES
 
+held_until() { cat "$STUB_STATE/run/hold-until" 2>/dev/null; }
+
 before=$failures
 setup "a clock set back while the standby is silent"
 watch
@@ -546,11 +567,271 @@ check "waits for the first of them that is connected" \
 show_output_on_failure "$before"
 
 before=$failures
-setup "an argument"
-watch now
-check "fails" failed
-check "says what it takes" said "unknown argument: now"
+setup "a hold, on a primary in sync with a healthy standby"
+watch
+forget_calls
+watch_at 10 report-2
+watch hold 20
+check "succeeds" succeeded
+check "switches to asynchronous at once, so the standby can be stopped" cleared
+check "says until when" said "on hold for 20 minutes"
+check "records when the hold ends" test "$(held_until)" = "$((T0 + 10 + 1200))"
+check "reports asynchronous mode" reports "postgres_replication_synchronous 0"
+check "and the hold's end" reports "postgres_replication_hold_until_timestamp_seconds $((T0 + 10 + 1200))"
+forget_calls
+standby "" streaming report-3
+at 20
+watch
+watch_at 60 report-4
+watch_at 600 report-5
+check "the watcher leaves it asynchronous while the hold lasts, though the standby is healthy" changed_nothing
+watch_at 1211 report-6
+check "and restores synchronous mode once the hold has run out" restored
+check "forgetting the hold" test -z "$(held_until)"
+check "and no longer reporting it" not grep -q '^postgres_replication_hold_until' "$STUB_STATE/$prom"
 show_output_on_failure "$before"
+
+before=$failures
+setup "a hold, when the clock is then set back by more than a hold can last"
+watch hold 30
+forget_calls
+standby "" streaming report-2
+at -604800
+watch
+check "is forgotten: kept, it would last as long as the step" test -z "$(held_until)"
+check "says so" said "the clock was set back"
+watch_at -604780 report-3
+watch_at -604769 report-4
+check "and the watcher restores synchronous mode once the standby has been healthy for the set time" restored
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold, when the clock is then set back by less than a hold can last"
+watch hold 30
+forget_calls
+standby "" streaming report-2
+at -3600
+watch
+watch_at -3500 report-3
+check "is kept, since a hold may end that far ahead" test "$(held_until)" = "$((T0 + 1800))"
+check "and the primary stays asynchronous" changed_nothing
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold that is released early"
+watch hold 60
+forget_calls
+standby "" streaming report-2
+at 10
+watch
+watch_at 45 report-3
+check "the watcher changes nothing while it holds" changed_nothing
+at 50
+watch release
+check "the release succeeds" succeeded
+check "says the watcher takes over" said "The hold is released"
+check "and restores at once, the standby having stayed healthy for the set time" restored
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold on a primary that is asynchronous already"
+standby "" streaming report-1
+watch hold 5
+check "succeeds" succeeded
+check "changes no setting" changed_nothing
+check "holds all the same" test "$(held_until)" = "$((T0 + 300))"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a setting someone turned on during a hold"
+watch hold 30
+forget_calls
+standby machine_b streaming report-2
+at 10
+watch
+check "is cleared again by the watcher's next run" cleared
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold whose switch fails"
+watch
+touch "$STUB_STATE/reload-fails"
+watch hold 20
+check "fails" failed
+check "says commits still wait" said "commits still wait for the standby"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold, which Postgres applies only when its checkpointer next looks"
+watch
+forget_calls
+watch hold 20
+check "succeeds" succeeded
+check "asks for a checkpoint, which ends only after the checkpointer has applied the switch" \
+  called "^docker CHECKPOINT$"
+check "after the reload, never before" test "$(grep -n '^reload postgres$' "$STUB_STATE/calls" | tail -1 | cut -d: -f1)" \
+  -lt "$(grep -n '^docker CHECKPOINT$' "$STUB_STATE/calls" | cut -d: -f1)"
+check "and only then says the standby can be stopped" said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold whose checkpoint does not finish"
+watch
+touch "$STUB_STATE/checkpoint-fails"
+watch hold 20
+check "fails" failed
+check "says the switch is not confirmed" said "could not confirm that Postgres has applied the switch"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+check "keeps the hold, so the watcher does not switch back meanwhile" test -n "$(held_until)"
+rm "$STUB_STATE/checkpoint-fails"
+watch hold 20
+check "a second run, once a checkpoint finishes, succeeds" succeeded
+check "and says the standby can be stopped" said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold that runs out while its checkpoint is awaited"
+watch
+# The checkpoint takes 90 seconds; the hold lasts 60.
+echo "echo $((T0 + 90)) >\"\$STUB_STATE/now\"" >"$STUB_STATE/during-checkpoint"
+watch hold 1
+check "fails" failed
+check "says the hold ended meanwhile" said "the hold ended while its switch was being confirmed"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold that the watcher's run ended while its checkpoint was awaited"
+watch
+# What the timer's run does once a hold has run out: it forgets the hold and
+# restores synchronous mode.
+echo "rm -f \"\$STUB_STATE/run/hold-until\"; echo machine_b >\"\$STUB_STATE/seen-setting\"" \
+  >"$STUB_STATE/during-checkpoint"
+watch hold 20
+check "fails" failed
+check "says the hold ended meanwhile" said "the hold ended while its switch was being confirmed"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold whose setting someone turned back on while its checkpoint was awaited"
+watch
+echo "echo machine_b >\"\$STUB_STATE/seen-setting\"" >"$STUB_STATE/during-checkpoint"
+watch hold 20
+check "fails" failed
+check "says synchronous replication is back" said "synchronous replication is back"
+check "and never that the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold, which gives up the lock while it waits for the checkpoint"
+watch
+forget_calls
+watch hold 20
+check "takes it again before it answers, so no run of the timer changes anything in between" \
+  test "$(grep -c '^flock -w 10 8$' "$STUB_STATE/calls")" -eq 2
+check "after the checkpoint" test "$(grep -n '^docker CHECKPOINT$' "$STUB_STATE/calls" | cut -d: -f1)" \
+  -lt "$(grep -n '^flock -w 10 8$' "$STUB_STATE/calls" | tail -1 | cut -d: -f1)"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold, while a new session still sees the old setting"
+watch
+echo machine_b >"$STUB_STATE/seen-setting"
+watch hold 20
+check "fails" failed
+check "says Postgres has not read the cleared setting" said "has not read the cleared setting"
+check "asks for no checkpoint, which would prove nothing yet" not called "^docker CHECKPOINT$"
+check "and never says the standby can be stopped" not said "its standby can be stopped"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold on a primary that is asynchronous already, whose last switch may not be applied yet"
+standby "" streaming report-1
+watch
+forget_calls
+watch hold 5
+check "confirms with a checkpoint all the same" called "^docker CHECKPOINT$"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold whose end cannot be stored"
+watch
+forget_calls
+# A directory where the count's file is written, so the write fails.
+mkdir -p "$STUB_STATE/run/hold-until.new"
+watch hold 20
+check "fails" failed
+check "says the standby must not be stopped" said "is not on hold: do not stop the standby"
+check "does not say the hold is on" not said "on hold for 20 minutes"
+check "leaves synchronous mode as it was" changed_nothing
+show_output_on_failure "$before"
+
+before=$failures
+setup "a hold whose end cannot be stored, over an earlier hold"
+watch hold 5
+mkdir -p "$STUB_STATE/run/hold-until.new"
+at 10
+watch hold 60
+check "fails, though a hold is stored: it ends sooner than was asked for" failed
+check "says the standby must not be stopped" said "is not on hold: do not stop the standby"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a run, which no other run may overlap"
+forget_calls
+watch
+check "takes the lock" called '^flock -w 10 8$'
+check "before it reads what Postgres says" test "$(grep -n '^flock' "$STUB_STATE/calls" | head -1 | cut -d: -f1)" \
+  -lt "$(grep -n '^docker read' "$STUB_STATE/calls" | head -1 | cut -d: -f1)"
+show_output_on_failure "$before"
+
+# description | the arguments
+while IFS='|' read -r description arguments; do
+  before=$failures
+  setup "$description, while another run holds the lock"
+  touch "$STUB_STATE/lock-busy"
+  # shellcheck disable=SC2086 # the arguments, one a word
+  watch $arguments
+  check "fails" failed
+  check "says it changed nothing" said "so this one changed nothing"
+  check "asks Postgres nothing" not called "docker"
+  check "holds nothing" test -z "$(held_until)"
+  show_output_on_failure "$before"
+done <<'CASES'
+a hold|hold 20
+a release|release
+the watcher's run|
+CASES
+
+before=$failures
+setup "a hold on a standby"
+answer t machine_b "" "" f "" "" "$CAP"
+watch hold 20
+check "fails" failed
+check "says where to run it" said "Run it on the machine whose Postgres is the primary"
+check "holds nothing" test -z "$(held_until)"
+show_output_on_failure "$before"
+
+# description | the arguments | what the refusal says
+while IFS='|' read -r description arguments refusal; do
+  before=$failures
+  setup "$description"
+  # shellcheck disable=SC2086 # the arguments, one a word
+  watch $arguments
+  check "fails" failed
+  check "says why" said "$refusal"
+  check "asks Postgres nothing" not called "docker"
+  show_output_on_failure "$before"
+done <<'CASES'
+a hold with no length|hold|pass how many minutes to hold for
+a hold whose length is not a number|hold soon|pass how many minutes to hold for
+a hold of no minutes|hold 0|pass how many minutes to hold for
+a hold longer than a day|hold 1441|a hold lasts a day at most
+a release with an argument|release now|release takes no argument
+an argument that is no command|now|unknown argument: now
+CASES
 
 before=$failures
 setup "--help"
