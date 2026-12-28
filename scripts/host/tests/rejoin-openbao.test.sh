@@ -55,7 +55,9 @@ cp "$SCRIPTS/rejoin-openbao.sh" "$HOST/"
 # This box is machine a at a documentation address (RFC 5737), off the peer
 # link while a-off-link exists, and machine b is on it unless b-off-link
 # exists. node-id overrides this machine's node id. Its OpenBao container runs
-# while running exists and leads while active exists. Two timers are enabled.
+# while running exists and leads while active exists. A timer is enabled unless
+# off-<timer> exists, which disabling it creates. The timer functions are
+# lib/openbao.sh's own.
 cat >"$HOST/lib.sh" <<'STUB'
 die() { echo "DIE: $*" >&2; exit 1; }
 filone_init() {
@@ -78,16 +80,24 @@ bao_leader_address() {
 }
 container_running() { [ -e "$STUB_STATE/running" ]; }
 remove_openbao_permit() { echo "remove permit" >>"$STUB_STATE/calls"; }
-pause_node_timers() {
-  echo "pause timers" >>"$STUB_STATE/calls"
-  PAUSED_TIMERS="filone-reconcile.timer filone-openbao-snapshot.timer"
-}
+take_deploy_lock() { :; }
+FILONE_SNAPSHOT_SERVICE=filone-openbao-snapshot.service
 move_bao_store_aside() {
   [ ! -e "$STUB_STATE/running" ] || die "moved the store of a running OpenBao"
   echo "move store aside to $1" >>"$STUB_STATE/calls"
   mv "$FILONE_CONTROL_DIR/openbao" "$1"
   mkdir "$FILONE_CONTROL_DIR/openbao"
 }
+STUB
+
+sed -n '/^disabled_node_timers() {/,/^}/p; /^pause_node_timers() {/,/^}/p; /^pause_timer() {/,/^}/p' \
+  "$SCRIPTS/lib/openbao.sh" >>"$HOST/lib.sh"
+cat >"$BIN/systemctl" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  is-enabled) [ ! -e "$STUB_STATE/off-${!#}" ] ;;
+  disable) echo "systemctl $*" >>"$STUB_STATE/calls"; touch "$STUB_STATE/off-${!#}" ;;
+esac
 STUB
 
 # join-openbao.sh: records its arguments, fails while join-fails exists, and
@@ -126,7 +136,7 @@ new_case() {
   mkdir -p "$STUB_STATE/node/machines/b" "$STUB_STATE/control/openbao/raft"
   echo "pinned certificate" >"$STUB_STATE/node/machines/b/openbao.crt"
   echo "old data" >"$STUB_STATE/control/openbao/raft/raft.db"
-  touch "$STUB_STATE/running"
+  touch "$STUB_STATE/running" "$STUB_STATE/off-filone-seal-token-renew.timer"
   : >"$STUB_STATE/calls"
 }
 
@@ -144,7 +154,7 @@ not_said() { ! said "$1"; }
 called() { grep -qF -- "$1" "$STUB_STATE/calls"; }
 not_called() { ! called "$1"; }
 changed_nothing() {
-  not_called "pause timers" && not_called "docker stop" && not_called "move store" &&
+  not_called "systemctl disable" && not_called "docker stop" && not_called "move store" &&
     not_called "join b" && [ -e "$STUB_STATE/control/openbao/raft/raft.db" ]
 }
 moved_old_store() {
@@ -252,11 +262,12 @@ check "succeeds" succeeded
 check "asks machine b on its pin, briefly, whether it leads" \
   called "curl -sS --max-time 10 --cacert $STUB_STATE/node/machines/b/openbao.crt https://192.0.2.20:8210/v1/sys/leader"
 check "pauses the timers, stops OpenBao, moves the store, then joins" \
-  in_order "pause timers" "docker stop filone-openbao" "remove permit" "move store aside to $STUB_STATE/control/$ASIDE" "join b"
+  in_order "systemctl disable --now filone-reconcile.timer" "docker stop filone-openbao" "remove permit" "move store aside to $STUB_STATE/control/$ASIDE" "join b"
 check "keeps the old store whole, and leaves an empty one" moved_old_store
 check "names the timers for the operator to enable, without the snapshot timer" \
-  said "Still disabled: filone-reconcile.timer. Enable"
-check "says reconcile sets the snapshot timer" said "Reconcile enables filone-openbao-snapshot.timer on the machine that leads"
+  said "Not enabled on this machine: filone-reconcile.timer filone-seal-token-renew.timer."
+check "says reconcile sets the snapshot timer" said "Reconcile enables filone-openbao-snapshot.timer on the machine that leads; leave it off here."
+check "does not tell the operator to enable the snapshot timer" not_said "enable --now filone-openbao-snapshot.timer"
 check "says where the old store is" said "The old store is in $STUB_STATE/control/$ASIDE"
 check "says the join's Next line is for a new machine" said "That Next line is for a new machine"
 check "says the host token is needed only if it lapsed" said "only if its host token lapsed"
@@ -278,10 +289,57 @@ touch "$STUB_STATE/follows-b"
 before=$failures
 run_rejoin b
 check "succeeds" succeeded
-check "pauses no timer" not_called "pause timers"
+check "pauses no timer" not_called "systemctl disable"
 check "stops nothing" not_called "docker stop"
 check "keeps the store" not_called "move store"
 check "runs the join again for its membership check" called "join b"
+show_output_on_failure "$before"
+
+new_case "a second run after a join that failed, on a machine that now follows machine b"
+touch "$STUB_STATE/join-fails"
+before=$failures
+run_rejoin b
+check "the first run fails" failed
+rm "$STUB_STATE/join-fails"
+touch "$STUB_STATE/running" "$STUB_STATE/follows-b"
+run_rejoin b
+check "the second run succeeds" succeeded
+check "the second run names the timers still disabled" \
+  said "Not enabled on this machine: filone-reconcile.timer filone-seal-token-renew.timer."
+check "and how to enable them" said "  systemctl enable --now filone-reconcile.timer"
+show_output_on_failure "$before"
+
+new_case "a second run after a join that never happened"
+touch "$STUB_STATE/join-fails"
+before=$failures
+run_rejoin b
+check "the first run fails" failed
+rm "$STUB_STATE/join-fails"
+rm -r "$STUB_STATE/control/$ASIDE"
+run_rejoin b
+check "the second run succeeds" succeeded
+check "the second run disables nothing more" said "  none was enabled"
+check "the second run names the timers still disabled" \
+  said "Not enabled on this machine: filone-reconcile.timer filone-seal-token-renew.timer."
+show_output_on_failure "$before"
+
+new_case "a timer that was off before the rejoin"
+touch "$STUB_STATE/follows-b"
+before=$failures
+run_rejoin b
+check "succeeds" succeeded
+check "names it alone" said "Not enabled on this machine: filone-seal-token-renew.timer."
+check "says it may have been off before" said "one may have been off before it"
+check "does not name a timer that is enabled" not_said "filone-reconcile.timer"
+show_output_on_failure "$before"
+
+new_case "timers that are all enabled at the end"
+rm "$STUB_STATE/off-filone-seal-token-renew.timer"
+touch "$STUB_STATE/follows-b"
+before=$failures
+run_rejoin b
+check "succeeds" succeeded
+check "says nothing of timers" not_said "timer"
 show_output_on_failure "$before"
 
 new_case "a join that fails"

@@ -942,7 +942,7 @@ func TestRejoinNamesATimerThatWasOffBeforeIt(t *testing.T) {
 // told to enable it here would have a standby take a snapshot.
 func TestRejoinLeavesTheSnapshotTimerToReconcile(t *testing.T) {
 	c := newRejoin(t)
-	c.succeeds(c.rejoin("b"), "Reconcile enables filone-openbao-snapshot.timer on the machine that leads", append(slices.Clone(emptied), "join-openbao.sh b")...)
+	c.succeeds(c.rejoin("b"), "Reconcile enables filone-openbao-snapshot.timer on the machine that leads; leave it off here.", append(slices.Clone(emptied), "join-openbao.sh b")...)
 	if strings.Contains(c.out.String(), "systemctl enable --now filone-openbao-snapshot.timer") {
 		t.Errorf("tells the operator to enable the snapshot timer:\n%s", c.out.String())
 	}
