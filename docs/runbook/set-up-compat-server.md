@@ -80,6 +80,46 @@ ones across the same buckets.
 The database passwords are minted in central's secret store, which has no path into the node's
 OpenBao yet; they are copied in by hand.
 
+### The routers' certificate
+
+For the first prod test the routers serve a self-signed pair, made on the appliance and written
+straight into OpenBao, so the key never leaves the host or touches its disk. The test client runs
+with certificate checking off. A SpiderOak-signed pair replaces it before any customer account
+moves, written to the same two fields.
+
+The key is RSA: every cipher suite the routers offer for the 7.5.x client's TLS 1.0 signs or
+exchanges keys with RSA, so an ECDSA key fails the handshake. Run this as the operator on the
+appliance; the key stays in a shell variable, and `openssl` reads it through a pipe:
+
+```sh
+bao_exec() {
+  BAO_TOKEN="$(cat /etc/fil-one/bao-token)" docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 \
+    -e BAO_TOKEN filone-openbao bao "$@"
+}
+key="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048)"
+cert="$(openssl req -x509 -new -sha256 -days 365 -key <(printf '%s\n' "$key") \
+  -subj /CN=ist1-router-test)"
+bao_exec kv patch -mount=filone compat router_certificate=- <<<"$cert"
+bao_exec kv patch -mount=filone compat router_key=- <<<"$key"
+unset key cert
+```
+
+`kv patch` keeps the entry's other fields; `kv put` would delete them. Check what OpenBao holds:
+the certificate's subject and expiry, and that the key matches it, without printing the key:
+
+```sh
+cert="$(bao_exec kv get -mount=filone -field=router_certificate compat)"
+openssl x509 -noout -subject -enddate <<<"$cert"
+diff <(openssl x509 -noout -pubkey <<<"$cert") \
+  <(bao_exec kv get -mount=filone -field=router_key compat | openssl pkey -pubout) \
+  && echo "key matches"
+unset cert
+```
+
+The next `deploy-compat.sh` renders both files and recreates the routers. Nothing alerts on this
+certificate's expiry: it runs a year, past the first prod test, and the SpiderOak-signed pair
+replaces it.
+
 ## Deploys
 
 `deploy-compat.sh` renders the secrets into `/run/fil-one/secrets/compat/` and `compat.env`, pulls
