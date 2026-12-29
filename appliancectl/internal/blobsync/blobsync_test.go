@@ -865,7 +865,6 @@ func TestPullLeavesAMachineThatRunsTheAppsAlone(t *testing.T) {
 		"the machine that holds the role":            func(m *machine) { m.active = true },
 		"a machine whose claim is starting":          func(m *machine) { m.claim = "activating" },
 		"a machine whose claim is stopping the apps": func(m *machine) { m.claim = "deactivating" },
-		"a machine whose systemd does not answer":    func(m *machine) { m.claim = "" },
 		"a machine whose apps gate is open":          func(m *machine) { m.write("run/fil-one/gate/apps", "") },
 		"a machine without the role switch":          func(m *machine) { m.roleEnforced = false },
 		"a node whose Piris keep blobs in object storage": func(m *machine) {
@@ -883,6 +882,26 @@ func TestPullLeavesAMachineThatRunsTheAppsAlone(t *testing.T) {
 			m.hasFile(prom, false)
 			m.hasFile(seeding, false)
 		})
+	}
+}
+
+func TestPullFailsAndKeepsItsReportWhenSystemdDoesNotAnswer(t *testing.T) {
+	m := trusted(t, "b")
+	m.write(pulled, "2026-12-24T11:00:00Z\n")
+	m.write(prom, fmt.Sprintf("piri_blob_sync_complete_until_timestamp_seconds %d\npiri_blob_sync_last_pass_exit_code 0\n", noon.Unix()-3600))
+	// A claim may be starting or stopping the apps.
+	m.claim = ""
+	m.refuses(m.run(Pull), "the pass copied and deleted nothing: systemd gave no answer about filone-claim.service")
+	m.made()
+	m.hasFile(seeding, false)
+	want := fmt.Sprintf(`piri_blob_sync_complete_until_timestamp_seconds %d
+piri_blob_sync_seeding 0
+piri_blob_sync_last_pass_timestamp_seconds %d
+piri_blob_sync_last_pass_exit_code -1
+piri_blob_sync_pass_duration_seconds 7
+piri_blob_sync_pass_received_bytes 0`, noon.Unix()-3600, noon.Unix()+7)
+	if got := m.samples(); got != want {
+		t.Errorf("reported\n%s\nnot\n%s", got, want)
 	}
 }
 

@@ -217,7 +217,7 @@ journalctl -u filone-blob-sync.service -n 50
 | Exit code | Meaning |
 |---|---|
 | 0, 24 | The pass succeeded. 24 means blobs were deleted on the other machine while it ran |
-| -1 | The pass copied nothing. The journal says why: no key, the other machine's host key not installed, the data directory not mounted, a Piri running on a machine without the role, or both machines saying that they ran the apps last |
+| -1 | The pass copied nothing. The journal says why: no key, the other machine's host key not installed, the data directory not mounted, a Piri running on a machine without the role, systemd giving no answer about the claim of the role, or both machines saying that they ran the apps last |
 | -2 | The sync is [held](#hold-the-sync) on this machine, so the pass copied and deleted nothing |
 | 255 | SSH could not connect: port 22 is closed between the machines, the other machine does not trust this one's key, or it serves another host key than the committed one |
 | 12 | The other machine refused. Its reason follows `refusing to serve blobs:` in the journal: it did not run the apps last, its apps are still stopping or its systemd does not say whether they have, a Piri runs on it without the role, the sync is [held](#hold-the-sync) on it, its first copy never finished, or a store has no `SHARDING` file |

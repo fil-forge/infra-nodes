@@ -1036,6 +1036,9 @@ An operator can [hold the sync](runbook/sync-piri-blobs.md#hold-the-sync). The s
 reports -2 when the hold is on the standby, and 12 when it is on the machine that runs the apps. Either
 way the first query grows, and the alert on it fires: a held standby is not a ready one.
 
+A pass that gets no answer from systemd about the claim of the role copies nothing and reports -1. It
+keeps the file, so the first query grows until systemd answers again.
+
 A timer that stopped leaves its file in place, so the first query grows then too. A machine whose
 timer never ran has no series: every reconcile pass enables the timer and starts one that is stopped,
 and says in its own log why it did not.

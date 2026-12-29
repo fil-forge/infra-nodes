@@ -39,16 +39,17 @@ func forget(h *node.Host) error {
 }
 
 // runsApps reports whether this machine runs the apps or is about to: it holds
-// the role, its apps gate is open, or its claim is starting or stopping them.
-func runsApps(h *node.Host) (bool, error) {
+// the role, its apps gate is open, or its claim is starting or stopping them. It
+// is not known when systemd gives no answer about the claim.
+func runsApps(h *node.Host) (runs, known bool, err error) {
 	active, err := h.IsActive()
 	if err != nil || active || node.IsOpen(h.AppsGate()) {
-		return true, err
+		return true, true, err
 	}
 	// The target is inactive while the claim takes the role, and already
 	// inactive again while the claim's release is still stopping the apps.
 	state := h.Systemd.ActiveState(claimService)
-	return state != "inactive" && state != "failed", nil
+	return state != "inactive" && state != "failed", state != "", nil
 }
 
 // findRunningPiri names a Piri container that runs, or "" when none does.
@@ -89,16 +90,20 @@ func Pull(h *node.Host) error {
 		return fmt.Errorf("another pass, or a claim of the active role, holds %s", h.Path(lockFile))
 	}
 	defer lock.Close()
-	runs, err := runsApps(h)
+	runs, known, err := runsApps(h)
 	if err != nil {
 		return err
 	}
-	if runs {
+	if runs && known {
 		return forget(h)
 	}
 
 	p := pass{h: h, lock: lock, start: h.Now(), exit: -1}
-	err = p.run(peer)
+	if known {
+		err = p.run(peer)
+	} else {
+		err = fmt.Errorf("the pass copied and deleted nothing: systemd gave no answer about %[1]s, so this machine may be about to run the apps. 'systemctl status %[1]s' says whether it answers now", claimService)
+	}
 	if p.idle {
 		return forget(h)
 	}
