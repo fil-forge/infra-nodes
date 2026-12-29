@@ -17,6 +17,19 @@ func (h *Host) PostgresContainer(stopped bool) (string, error) {
 	return container, nil
 }
 
+// RecreatePostgres replaces the platform's Postgres container with one of the
+// checkout's definition and does not start it. Its cluster is on the host and
+// stays as it is.
+func (h *Host) RecreatePostgres() error {
+	if err := h.writeOpenBaoEnv(); err != nil {
+		return err
+	}
+	if err := h.platformCompose("up", "--no-start", "--no-deps", "--force-recreate", "postgres"); err != nil {
+		return fmt.Errorf("could not make the Postgres container anew: %w", err)
+	}
+	return nil
+}
+
 // PostgresDataDir is the host directory the platform binds at
 // /var/lib/postgresql, where the image keeps its cluster under <major>/docker.
 // Unlike PostgresClusterDir, it reads compose.yml alone, whatever this

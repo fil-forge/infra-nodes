@@ -8,6 +8,7 @@ Usage:
   appliancectl openbao rejoin <letter of the machine to join>
   appliancectl postgres promote [--after <position>]
   appliancectl postgres step-down
+  appliancectl postgres rejoin <letter of the machine to follow>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
   appliancectl version
@@ -135,6 +136,7 @@ A planned move from machine a to machine b, after OpenBao's switchover:
   a: appliancectl postgres step-down
   b: appliancectl postgres promote --after <the position a printed>
   b: appliancectl active-role resume
+  a: appliancectl postgres rejoin b
 
 --- promote -------------------------------------------------------------------
 
@@ -180,6 +182,28 @@ What it does, in order:
      cleanly is refused: the standby may then lack writes.
 
 A second run reads the position again and stops nothing.
+
+--- rejoin --------------------------------------------------------------------
+
+Makes this machine's Postgres the standby of the machine named. Run it on the
+machine that was the primary, once the other one has been promoted.
+
+It refuses unless this machine is without the active role, its OpenBao has
+been rejoined as a non-voter, and the other machine's Postgres answers on a
+later timeline than this cluster's. A Postgres that still runs here as a
+primary is stopped first, unless a standby streams from it.
+
+What it does:
+  1. A cluster that stopped cleanly follows in place: it gets a slot on the
+     new primary, standby.signal and the connection to it, and is started.
+     Postgres itself decides whether it can follow: a cluster that holds
+     writes the new primary never received does not start streaming.
+  2. A cluster that crashed, or one that does not stream within a minute, is
+     moved aside, beside the directory it was in, and
+     scripts/host/seed-postgres-standby.sh copies the new primary's. Nothing
+     is deleted.
+  3. The slot left from when this machine was the primary is dropped, so that
+     it holds no WAL back here.
 
 === active-role ===
 

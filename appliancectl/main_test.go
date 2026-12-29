@@ -232,6 +232,7 @@ func TestCommandLine(t *testing.T) {
 		"a command refuses to run without root":         {[]string{"active-role", "status"}, 1, "", "ERROR: must run as root\n"},
 		"an unknown postgres command prints the usage":  {[]string{"postgres", "demote"}, 2, "", usage},
 		"step-down takes no argument":                   {[]string{"postgres", "step-down", "now"}, 2, "", usage},
+		"rejoin without a letter says what to pass":     {[]string{"postgres", "rejoin"}, 1, "", "ERROR: pass the letter of the machine to follow, such as b\n"},
 		// "soon" is no WAL position.
 		"promote refuses what is no WAL position":        {[]string{"postgres", "promote", "--after", "soon"}, 1, "", "ERROR: 'soon' is not a WAL position, such as 0/5000028: pass the one step-down printed\n"},
 		"promote takes only --after":                     {[]string{"postgres", "promote", "now"}, 1, "", "ERROR: promote takes only --after <position>\n"},
