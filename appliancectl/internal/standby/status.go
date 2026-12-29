@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
@@ -70,6 +71,10 @@ func Status(h *node.Host) error {
 // ask.
 var errNotConfigured = errors.New("not configured")
 
+// errRefused is what a question to a port returns that nothing listens on. Only
+// a host that is up refuses a connection.
+var errRefused = errors.New("the host is up and refuses the connection")
+
 func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) {
 	h.Printf("\nPaths to machine %s", peer.Letter)
 	printPath := func(name, state, detail string) { h.Printf("  %-17s  %-7s  %s", name, state, detail) }
@@ -92,7 +97,7 @@ func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) 
 	printPath("public endpoint", state, detail)
 
 	private := pathUp
-	alive := postgres.err == nil || openBao.err == nil
+	alive := postgres.err == nil || openBao.err == nil || postgres.err == errRefused || openBao.err == errRefused
 	if openBao.err != nil || postgres.err != nil && postgres.err != errNotConfigured {
 		private = pathDown
 		if alive {
@@ -117,9 +122,9 @@ func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) 
 const (
 	pathHere    = "HERE"    // this machine answers there
 	pathUnknown = "UNKNOWN" // this machine could not ask
-	pathOther   = "OTHER"   // something answers that is not the other machine's document
+	pathOther   = "OTHER"   // something answers or refuses, without the other machine's document
 	pathUp      = "UP"
-	pathPart    = "PART"
+	pathPart    = "PART" // its host answers, and not every service does
 	pathDown    = "DOWN"
 )
 
@@ -129,7 +134,7 @@ const (
 func readPaths(peer, public, private string) []string {
 	switch {
 	case private == pathPart:
-		return []string{"Machine " + peer + " is alive: part of the private link answers. Do not promote.",
+		return []string{"Machine " + peer + " is alive: its host answers on the private link, and not every service does. Do not promote.",
 			"  Change no role; repair what does not answer."}
 	case public == pathUp && private == pathUp:
 		return []string{"Machine " + peer + " is alive and serves clients. There is nothing to decide."}
@@ -250,8 +255,8 @@ func findPublicName(h *node.Host, limit time.Duration) (string, error) {
 }
 
 // askPublicEndpoint asks which machine answers a client. A server that takes the
-// connection has answered, whatever becomes of the request. Without a connection
-// tried to an address, nothing was asked.
+// connection or refuses it has answered, whatever becomes of the request. Without a
+// connection tried to an address, nothing was asked.
 func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 	// At most half the time, so that the connection gets the other half.
 	host, err := findPublicName(h, time.Until(by)/2)
@@ -263,7 +268,7 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 	client := newPublicClient(h, "")
 	transport := client.Transport.(*http.Transport)
 	dial := transport.DialContext
-	var connected, secured atomic.Bool
+	var connected, secured, refused atomic.Bool
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
 		if err == nil {
@@ -276,6 +281,12 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 		ConnectStart: func(string, string) {
 			now := time.Now()
 			tried.CompareAndSwap(nil, &now)
+		},
+		// The request's own error may be about another of the name's addresses.
+		ConnectDone: func(_, _ string, err error) {
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				refused.Store(true)
+			}
 		},
 		// GotConn comes after the TLS handshake.
 		GotConn: func(httptrace.GotConnInfo) { secured.Store(true) },
@@ -297,6 +308,8 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 		return "", otherAnswer{fmt.Errorf("%s accepts connections and did not finish the TLS handshake", host)}
 	case err != nil && connected.Load():
 		return "", otherAnswer{fmt.Errorf("%s accepts connections and did not finish the TLS handshake: %w", host, err)}
+	case err != nil && refused.Load():
+		return "", otherAnswer{fmt.Errorf("the host at %s is up and refuses connections", host)}
 	case errors.As(err, &unresolved):
 		return "", notAsked{fmt.Errorf("could not find the public name's address: %w", unresolved)}
 	// A lost SYN is sent again after a second, so silence counts after two.
@@ -320,6 +333,9 @@ func dialPeer(h *node.Host, address, port string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), portLimit)
 	defer cancel()
 	conn, err := h.Dial(ctx, "tcp", net.JoinHostPort(address, port))
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return errRefused
+	}
 	if err != nil {
 		return errors.New("no answer")
 	}

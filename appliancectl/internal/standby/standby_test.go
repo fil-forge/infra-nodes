@@ -64,6 +64,7 @@ type machine struct {
 	peerCommit   string
 	chainStatus  int
 	unreachable  []string // addresses nothing answers at
+	refuses      []string // addresses whose host is up and refuses connections
 	composeFails bool
 	noAddress    bool   // DNS gives the public name no address
 	lateAddress  bool   // DNS gives it just before the question ends
@@ -203,7 +204,14 @@ func newMachine(t *testing.T) *machine {
 		switch {
 		case slices.Contains(m.unreachable, address):
 			tryAddress(ctx, address)
-			return nil, errors.New("connection refused")
+			return nil, errors.New("no route to host")
+		case slices.Contains(m.refuses, address):
+			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", "127.0.0.1:1") // nothing listens there
+			if m.hangs == "the next address" {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return conn, err
 		case network == "unix" && address == m.path("run/fil-one/bao/api.sock") && !m.baoDown:
 		case network == "tcp" && (address == peerAddress || address == chainHost+":443" || address == registrarHost+":443"):
 			server = public
@@ -797,7 +805,7 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"another commit": {"commit", func(m *machine) { m.peerCommit = anotherCommit },
 			"machine a is at commit 99999999 and this machine at 11111111"},
 		"a peer that never answered": {"commit", func(m *machine) { m.unreachable = []string{peerAddress} },
-			"machine a's commit has never been read: connection refused"},
+			"machine a's commit has never been read: no route to host"},
 		"a peer whose certificate is not trusted": {"commit", func(m *machine) {
 			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "SUFFIX=node", "SUFFIX=another", 1))
 		}, "machine a's commit has never been read: tls: "},

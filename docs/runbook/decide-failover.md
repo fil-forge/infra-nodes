@@ -66,14 +66,17 @@ Test the management path yourself, then find the row:
 
 - `HERE` means that this machine answers at the public name. `OTHER` means that something else took the
   connection: a proxy with a 404 or a 502, a certificate that has expired or is not trusted, or a
-  server that says nothing. `DOWN` means that DNS gave an address and no connection to it opened.
+  server that says nothing. It also means that a host refuses the connection: the host is up, and
+  nothing listens there. `DOWN` means that DNS gave an address and nothing at it answered.
   `UNKNOWN` means that this machine could not ask, for example because DNS gave no address in time, so
   test the public name from elsewhere before you read the table. On staging `HERE` and `OTHER` both
   mean that machine `a`'s host is up.
   [Switch staging's entry point](switch-staging-entry-point.md) routes clients back from `HERE`.
-- `PART` for the private link means that Postgres or OpenBao answers and the other does not. Machine
-  `a` is alive: do not promote. A port that accepts connections counts as an answer, also when OpenBao
-  "did not say whether it leads".
+- `PART` for the private link means that machine `a`'s host answers and not every service does: do not
+  promote. Either Postgres or OpenBao answers and the other does not, or a port "refuses the
+  connection", because the host is up and that service is down. A port that accepts connections counts
+  as an answer, also when OpenBao "did not say whether it leads". `DOWN` means that neither port
+  accepts or refuses a connection.
 
 ## Read the checks
 

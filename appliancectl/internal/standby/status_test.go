@@ -101,7 +101,7 @@ func TestStatusWhenMachineADoesNotAnswer(t *testing.T) {
 Machine b of staging/test, {now}
 
 Paths to machine a
-  public endpoint    DOWN     connection refused
+  public endpoint    DOWN     no route to host
   private link       DOWN     Postgres 5432: no answer. OpenBao 8210: no answer
   management path    test it yourself: ssh to machine a through the jump host
 
@@ -118,7 +118,7 @@ Can machine b take over?  NO, 3 of 11 checks fail
   ok    storage               100 GiB free, and the ZFS pool tank is ONLINE
   ok    blob_copy             complete up to {1m}
   FAIL  postgres_synchronous  machine a's last answer, at {12m}, is older than 10 minutes and named this machine; now: no route to host
-  FAIL  commit                machine a's commit was last read at {12m}, over 10 minutes ago; now: connection refused
+  FAIL  commit                machine a's commit was last read at {12m}, over 10 minutes ago; now: no route to host
   ok    chain_rpc             chain.example.invalid accepts the node's token
   ok    registrar             registrar.example.invalid answers
 
@@ -128,6 +128,23 @@ What a promotion keeps
 
 docs/runbook/decide-failover.md says how to decide, and what comes next.
 `, false)
+}
+
+func TestStatusWhenMachineAIsUpWithItsServicesDown(t *testing.T) {
+	m := newMachine(t)
+	m.refuses = []string{"192.0.2.10:5432", "192.0.2.10:8210"}
+	m.unreachable = []string{piriHost + ":443"}
+	m.showStatus(`
+Machine b of staging/test, {now}
+
+Paths to machine a
+  public endpoint    DOWN     no route to host
+  private link       PART     Postgres 5432: the host is up and refuses the connection. OpenBao 8210: the host is up and refuses the connection
+  management path    test it yourself: ssh to machine a through the jump host
+
+  Machine a is alive: its host answers on the private link, and not every service does. Do not promote.
+    Change no role; repair what does not answer.
+`+readyChecks, true)
 }
 
 func TestStatusWhenSomethingElseAnswersClients(t *testing.T) {
@@ -164,7 +181,7 @@ Paths to machine a
 }
 
 func TestReadPathsSaysToFailOverOnlyWhenNothingAnswers(t *testing.T) {
-	const part = "Machine a is alive: part of the private link answers. Do not promote.\n  Change no role; repair what does not answer."
+	const part = "Machine a is alive: its host answers on the private link, and not every service does. Do not promote.\n  Change no role; repair what does not answer."
 	const answered = "Something answers at the public name, so machine a may be alive.\n  Do not promote until it is known to be stopped."
 	for _, test := range []struct{ public, private, want string }{
 		{pathUp, pathUp, "Machine a is alive and serves clients. There is nothing to decide."},
@@ -214,9 +231,15 @@ func TestStatusShowsAPathAs(t *testing.T) {
 		"OTHER when no document comes back": {func(m *machine) { m.entryText = "any text" },
 			[]string{"public endpoint    OTHER    " + piriHost + " serves no status document: "}},
 		"PART when Postgres alone does not answer": {func(m *machine) { m.unreachable = []string{"192.0.2.10:5432"} },
-			[]string{"private link       PART     Postgres 5432: no answer. OpenBao 8210: leads", "Machine a is alive: part of the private link answers."}},
+			[]string{"private link       PART     Postgres 5432: no answer. OpenBao 8210: leads", "Machine a is alive: its host answers on the private link, and not every service does. Do not promote."}},
 		"PART when OpenBao alone does not answer": {func(m *machine) { m.unreachable = []string{"192.0.2.10:8210"} },
 			[]string{"private link       PART     Postgres 5432: answers. OpenBao 8210: no answer"}},
+		"PART when Postgres alone refuses and OpenBao does not answer": {func(m *machine) {
+			m.refuses, m.unreachable = []string{"192.0.2.10:5432"}, []string{"192.0.2.10:8210"}
+		}, []string{"private link       PART     Postgres 5432: the host is up and refuses the connection. OpenBao 8210: no answer"}},
+		"PART when OpenBao alone refuses and Postgres does not answer": {func(m *machine) {
+			m.refuses, m.unreachable = []string{"192.0.2.10:8210"}, []string{"192.0.2.10:5432"}
+		}, []string{"private link       PART     Postgres 5432: no answer. OpenBao 8210: the host is up and refuses the connection"}},
 		"UP without a Postgres link": {func(m *machine) { m.dropPostgresAddress("b") },
 			[]string{"private link       UP       Postgres 5432: not configured. OpenBao 8210: leads"}},
 		"DOWN without a Postgres link and an OpenBao that answers": {func(m *machine) {
@@ -280,6 +303,12 @@ func TestStatusKeepsWhatAnsweredWhenTheRestIsSlowOrFails(t *testing.T) {
 		"the public name presents a certificate that is not trusted": {"", []func(*machine){postgresDown, openBaoDown,
 			func(m *machine) { m.host.Roots = x509.NewCertPool() }},
 			"public endpoint    OTHER    " + piriHost + " accepts connections, and its certificate is not trusted: x509: "},
+		"the public name refuses the connection": {"", []func(*machine){postgresDown, openBaoDown,
+			func(m *machine) { m.refuses = []string{piriHost + ":443"} }},
+			"public endpoint    OTHER    the host at " + piriHost + " is up and refuses connections\n"},
+		"the public name has an address that refuses and one that does not answer": {"the next address", []func(*machine){postgresDown, openBaoDown,
+			func(m *machine) { m.refuses = []string{piriHost + ":443"} }},
+			"public endpoint    OTHER    the host at " + piriHost + " is up and refuses connections\n"},
 		"the public name stalls in the TLS handshake": {"", []func(*machine){postgresDown, openBaoDown,
 			func(m *machine) { m.entryTLS = "stalls" }},
 			"public endpoint    OTHER    " + piriHost + " accepts connections and did not finish the TLS handshake\n"},
