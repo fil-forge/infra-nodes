@@ -127,7 +127,8 @@ where clients arrive:
   and its OpenBao, and its record keeps the machine from taking the role back. Then `docker stop` its
   Postgres container: a container stopped by hand stays stopped, and reconcile deploys nothing on a
   machine whose OpenBao may not start. To keep blobs that only machine `a` has,
-  `systemctl stop filone-blob-sync.timer` there as well, for the reason in step 8.
+  [hold the blob sync](sync-piri-blobs.md#hold-the-sync) on machine `b` before step 7, for the reason
+  in step 8.
 
 1. Stop machine `a` in one of these ways. Step 1 of
    [Promote a standby's OpenBao](promote-openbao.md#promote) says what an old leader does if it
@@ -140,7 +141,8 @@ where clients arrive:
 6. Route clients to machine `b`: move the address, or on staging
    [switch the entry point](switch-staging-entry-point.md), once machine `a`'s host is up.
 7. Take the role on machine `b`: `scripts/host/active-role.sh resume`. Reconcile then deploys the apps.
-8. When machine `a` is started again, before anything else on it: its first blob sync pass, about a
-   minute after boot, deletes every blob that machine `b` lacks. The page in step 5 says how to keep
-   them. Then [rejoin its OpenBao](rejoin-openbao.md) and
-   [seed its Postgres](seed-postgres-standby.md) again. It then is the standby.
+8. When machine `a` is started again, its first blob sync pass, about a minute after boot, deletes
+   every blob that machine `b` lacks, unless machine `b` has held the blob sync since before step 7.
+   The page in step 5 says how to copy them to machine `b` and lift the hold. Then
+   [rejoin its OpenBao](rejoin-openbao.md) and [seed its Postgres](seed-postgres-standby.md) again. It
+   then is the standby.
