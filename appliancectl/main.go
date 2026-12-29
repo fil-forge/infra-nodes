@@ -31,6 +31,7 @@ const usage = `Usage:
   appliancectl openbao promote
   appliancectl openbao switchover <letter of the machine to hand over to>
   appliancectl openbao rejoin <letter of the machine to join>
+  appliancectl postgres promote [--after <position>]
   appliancectl postgres step-down
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
@@ -89,6 +90,8 @@ func parse(h *node.Host, args []string) func() error {
 		}
 	case "postgres":
 		switch args[1] {
+		case "promote":
+			return func() error { return postgresrole.Promote(h, rest) }
 		case "step-down":
 			if len(rest) == 0 {
 				return func() error { return postgresrole.StepDown(h, rest) }

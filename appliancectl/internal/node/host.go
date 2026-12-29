@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/coreos/go-systemd/v22/journal"
 )
 
 const (
@@ -53,6 +55,12 @@ type Host struct {
 	Chown  func(path string, uid, gid int) error
 	Sleep  func(time.Duration)
 	Now    func() time.Time
+	// Answers says whether something listens on an address and port. Refused
+	// and not answered within three seconds both count as no.
+	Answers func(address, port string) bool
+	// Journal writes a line to the machine's journal, which the node's Alloy
+	// ships off the machine.
+	Journal func(message string) error
 
 	// BaoToken is what calls to OpenBao run under. The host token when empty.
 	BaoToken string
@@ -83,6 +91,8 @@ func New() *Host {
 		Chown:    os.Chown,
 		Sleep:    time.Sleep,
 		Now:      time.Now,
+		Answers:  answers,
+		Journal:  toJournal,
 		BaoToken: os.Getenv("BAO_TOKEN"),
 		env:      os.Environ(),
 		limits:   defaultBaoLimits,
@@ -159,6 +169,15 @@ func detail(r Result) string {
 	return ""
 }
 
+func answers(address, port string) bool {
+	connection, err := net.DialTimeout("tcp", net.JoinHostPort(address, port), 3*time.Second)
+	if err != nil {
+		return false
+	}
+	connection.Close()
+	return true
+}
+
 func device(path string) (uint64, error) {
 	var stat syscall.Stat_t
 	if err := syscall.Stat(path, &stat); err != nil {
@@ -223,4 +242,8 @@ func WriteDurably(path, content string, mode os.FileMode, owner func(path string
 		return err
 	}
 	return syncPath(filepath.Dir(path))
+}
+
+func toJournal(message string) error {
+	return journal.Send(message, journal.PriNotice, map[string]string{"SYSLOG_IDENTIFIER": "appliancectl"})
 }

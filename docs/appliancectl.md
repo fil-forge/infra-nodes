@@ -42,7 +42,7 @@ promoted, and 10 seconds for `rejoin` to ask whether the peer leads. The clients
 no proxy.
 
 Each SQL statement and replication command has a connection of its own, which may take 10 seconds to
-open. The statement may take 30 seconds.
+open. The statement may take 30 seconds, and `pg_promote`, which waits up to 60 seconds itself, 90.
 The client passes on nothing from the `PG` variables of the environment.
 
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads

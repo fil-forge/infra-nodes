@@ -6,6 +6,7 @@ Usage:
   appliancectl openbao promote
   appliancectl openbao switchover <letter of the machine to hand over to>
   appliancectl openbao rejoin <letter of the machine to join>
+  appliancectl postgres promote [--after <position>]
   appliancectl postgres step-down
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
@@ -128,6 +129,40 @@ Moves the Postgres primary between a node's two machines. One machine's
 Postgres is the primary and takes the writes; the other's is a standby that
 streams from it. It touches Postgres alone: OpenBao moves first, with the
 commands above, and the apps follow with the active role.
+
+A planned move from machine a to machine b, after OpenBao's switchover:
+  a: appliancectl active-role stand-down
+  a: appliancectl postgres step-down
+  b: appliancectl postgres promote --after <the position a printed>
+  b: appliancectl active-role resume
+
+--- promote -------------------------------------------------------------------
+
+Makes this machine's Postgres the primary. Run it on the standby, after the
+primary is lost.
+
+It refuses unless this machine is under the runtime role, its Postgres is a
+running standby, its OpenBao already leads the node, and the other machine's
+Postgres does not answer. A machine that comes back asks the leading OpenBao
+whether it was replaced, so OpenBao is promoted first. The probe cannot tell
+a machine that is powered off from one that is cut off and still running:
+make sure the old primary is off, or its Postgres stopped.
+
+What it does, in order:
+  1. Records the positions the standby had received and replayed, in
+     postgres-promotions.log on the control volume. They say what a primary
+     that had fallen back to asynchronous replication may have committed
+     alone.
+  2. Promotes, and waits for Postgres to finish.
+  3. Clears synchronous_standby_names. The cluster is a copy of the old
+     primary's and inherits its setting, which names this machine, so commits
+     would wait for a standby that no machine is.
+
+A second run on a machine that is the primary already does step 3 alone.
+
+With --after <position>, in a planned move, it first refuses until the
+standby has received the WAL past that position: the shutdown checkpoint that
+step-down printed on the old primary.
 
 --- step-down -----------------------------------------------------------------
 
