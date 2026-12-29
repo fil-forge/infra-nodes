@@ -19,15 +19,17 @@ The binary still runs `join-openbao.sh` and `openbao-firewall.sh` from the check
 shares with the bash scripts, such as what the OpenBao permit and the gates are, are in
 `appliancectl/internal/node` and in `scripts/host/lib.sh` and `lib/openbao.sh`.
 
-## How the commands reach OpenBao, Docker and systemd
+## How the commands reach OpenBao, Postgres, Docker and systemd
 
-The commands use Go clients, so they need no `docker`, `bao`, `curl` or `systemctl` program for the
-calls below:
+The commands use Go clients, so they need no `docker`, `bao`, `psql`, `curl` or `systemctl` program
+for the calls below:
 
 | What | How |
 | --- | --- |
 | This machine's OpenBao | its API on the unix socket `/run/fil-one/bao/api.sock`, which only root and OpenBao's own user can open |
 | A peer's OpenBao | its API over HTTPS on port 8210. The client trusts the certificate in that machine's `openbao.crt` and nothing else, not the system's certificate authorities either |
+| This machine's Postgres | as `admin`, without a password, on the unix socket in `/run/fil-one/postgres`, which only root and Postgres's own user can open ([the socket](../README.md#postgress-socket)) |
+| Another machine's Postgres | the replication protocol over TLS on port 5432, as `replicator` with the password OpenBao holds. The client trusts the certificates in the control volume's `postgres-tls/peers.crt` and nothing else |
 | Docker | the engine's API on its socket, or at `DOCKER_HOST` when that is set. The client negotiates the API version and needs 1.40 or later |
 | systemd | D-Bus on systemd's own socket, `/run/systemd/private`, or on the system bus when that socket refuses |
 
@@ -38,6 +40,10 @@ Nothing changes the other limits: 40 seconds for the write with which `promote` 
 60 seconds for a call without a token, 5 seconds for each question that finds out whether a peer was
 promoted, and 10 seconds for `rejoin` to ask whether the peer leads. The clients read no other `BAO_` setting, and use
 no proxy.
+
+Each SQL statement and replication command has a connection of its own, which may take 10 seconds to
+open. The statement may take 30 seconds.
+The client passes on nothing from the `PG` variables of the environment.
 
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
 `node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, and the `cp -a` that copies
