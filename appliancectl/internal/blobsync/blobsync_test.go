@@ -991,6 +991,29 @@ func TestServeRefusesWhileThisMachineIsStillStoppingItsApps(t *testing.T) {
 	m.made()
 }
 
+func TestServeRefusesWhileAPiriRunsWithoutTheRole(t *testing.T) {
+	for name, test := range map[string]struct {
+		change  func(*machine)
+		message string
+	}{
+		"as after a release that failed": {func(m *machine) { m.containers = []string{"filone-openbao", "filone-piri-0"} },
+			"filone-piri-0 is running on a machine without the active role"},
+		// A Piri may run.
+		"and Docker does not answer": {func(m *machine) { m.dockerDown = true },
+			"could not list the running containers: Cannot connect"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMachine(t, "a")
+			m.original = pulls
+			m.at("active-role-claimed", 5)
+			m.claim = "failed"
+			test.change(m)
+			m.refuses(m.run(Serve), test.message)
+			m.made()
+		})
+	}
+}
+
 func TestServeRefusesWhenSystemdDoesNotSayWhetherItsAppsAreStopping(t *testing.T) {
 	m := newMachine(t, "a")
 	m.original = pulls

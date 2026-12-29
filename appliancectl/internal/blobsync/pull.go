@@ -48,6 +48,20 @@ func runsApps(h *node.Host) (bool, error) {
 	return state != "inactive" && state != "failed", nil
 }
 
+// findRunningPiri names a Piri container that runs, or "" when none does.
+func findRunningPiri(h *node.Host) (string, error) {
+	containers, err := h.Docker.ListRunning()
+	if err != nil {
+		return "", fmt.Errorf("could not list the running containers: %w", err)
+	}
+	for _, name := range containers {
+		if piriDirPattern.MatchString(strings.TrimPrefix(name, "filone-")) {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
 // Pull is one pass: it makes this machine's copy of every Piri's blob stores
 // what the other machine's are, and reports how fresh the copy is. The timer
 // runs it on both machines, and it acts only on the one that does not run the
@@ -114,14 +128,10 @@ func peerState(h *node.Host, peer node.Peer, ssh []string) (string, error) {
 
 func (p *pass) run(peer node.Peer) error {
 	h := p.h
-	containers, err := h.Docker.ListRunning()
-	if err != nil {
-		return fmt.Errorf("could not list the running containers: %w", err)
-	}
-	for _, name := range containers {
-		if piriDirPattern.MatchString(strings.TrimPrefix(name, "filone-")) {
-			return fmt.Errorf("%s is running on a machine without the active role; a pass would delete blobs under it", name)
-		}
+	if piri, err := findRunningPiri(h); err != nil {
+		return err
+	} else if piri != "" {
+		return fmt.Errorf("%s is running on a machine without the active role; a pass would delete blobs under it", piri)
 	}
 	data := h.DataDir()
 	if !h.IsMounted(data) {

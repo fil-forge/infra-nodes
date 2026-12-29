@@ -119,6 +119,16 @@ func Serve(h *node.Host) error {
 	case "":
 		return errors.New("refusing to serve blobs: systemd does not say whether its apps have stopped")
 	}
+	// A release that failed leaves the claim failed, and can leave a Piri running.
+	if active, err := h.IsActive(); err != nil {
+		return err
+	} else if !active {
+		if piri, err := findRunningPiri(h); err != nil {
+			return fmt.Errorf("refusing to serve blobs: %w", err)
+		} else if piri != "" {
+			return fmt.Errorf("refusing to serve blobs: %[1]s is running on a machine without the active role, so its blobs may still change; 'docker stop %[1]s' stops it", piri)
+		}
+	}
 	if exists(seedingMarker(h)) {
 		return fmt.Errorf("refusing to serve blobs: this machine never finished its first copy of them. %s says what to do", runbook)
 	}
