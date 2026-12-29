@@ -670,11 +670,12 @@ commit workers count in its group.
 | `namedprocess_namegroup_cpu_seconds_total{mode}` | CPU by `user` and `system` |
 | `namedprocess_namegroup_memory_bytes{memtype="resident"}` | resident memory |
 
-A restart moves the start time once, and a stop and start (a drain, or a deploy's recreate) twice.
-Restarts per shard process over the last hour:
+A restart moves the start time once. A stop and start (a drain, or a deploy's recreate) passes
+through the empty group's negative value on the way, so the query drops those samples and counts it
+once too. Restarts per shard process over the last hour, as infra-central's rule counts them:
 
 ```promql
-changes(namedprocess_namegroup_oldest_start_time_seconds{service_name="appliance-prod-us-east-2-compat-server"}[1h])
+changes((namedprocess_namegroup_oldest_start_time_seconds{service_name="appliance-prod-us-east-2-compat-server"} > 0)[1h:1m])
 ```
 
 infra-central's compatibility server group alerts on a shard process that keeps restarting, on
