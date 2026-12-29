@@ -3942,6 +3942,94 @@ alert carries the Piri's `instance` label; its last digit is the `n` of
    `piri status` works and the logs show no cause, record the lines on the incident and escalate to
    Piri's maintainers.
 
+### Compatibility server data volume will fill within 6 hours
+
+**Act now; the server's uploads fail once the volume is full.** The volume is the `compat` dataset,
+`data/fil-one/compat`, with a 200 GiB quota, mounted at `/mnt/data/fil-one/compat` and bound into
+`filone-compat-server` as `/var/pandora`. Each shard's scratch root, repository and commit queue is
+`shards/so-shard-NN` on it, and an upload exists only there until node_monitor commits it, so the
+volume fills when commits stop draining it while clients keep uploading. The shards' rotated logs,
+under `logs/`, take up to about 22 GiB of it. The alert fires when the last hour's rate runs the
+volume out within six hours, once it is under 75% free, for 15 minutes. "Appliance free disk space
+below 40%" watches the same volume at working-day pace.
+
+1. On the host, see where it stands and which shard is growing:
+
+   ```sh
+   zfs list -o name,used,avail,quota data/fil-one/compat
+   sudo du -sh /mnt/data/fil-one/compat/shards/* /mnt/data/fil-one/compat/logs | sort -h | tail
+   ```
+
+2. Read node_monitor's lines for the growing shards. In Loki, with the alert's `appliance` and
+   `node` labels:
+
+   ```logql
+   {service_name="appliance-<appliance>-compat-server", node="<node>"} |= "node_monitor: "
+   ```
+
+   Commits that fail say what refused them. Fix that first: the queued commits run once it is
+   fixed, and the volume drains as they do. A node_monitor that logs nothing at all is stuck or
+   restarting; [Compatibility server shard process keeps restarting](#compatibility-server-shard-process-keeps-restarting)
+   covers the second.
+3. If the cause cannot be fixed before the volume fills, record the lines and the `du` output on the
+   incident and escalate to the server's maintainers.
+
+### Compatibility server shard process keeps restarting
+
+**Act within the working day.** The server runs every shard's storagedaemon, fetchdaemon,
+node_monitor and stats server, and an admin relay, under s6 inside the one container, and s6
+restarts a process about a second after it exits, so the container stays up and its own alerts stay
+quiet. The alert fires when a process group's start time moved more than three times in an hour,
+for 5 minutes. A deploy moves it once. While one shard's process loops, that shard's accounts cannot
+back up, and the uploads it leaves in its scratch count toward the volume alert above. The alert
+carries the shard (`so-shard-NN`, none for the admin relay) and the process.
+
+1. Read why the process exits. s6's logger prefixes each of a process's lines with its shard and
+   name, so in Loki, with the alert's labels:
+
+   ```logql
+   {service_name="appliance-<appliance>-compat-server", node="<node>"} |= "so-shard-NN <process>: "
+   ```
+
+   For the admin relay the prefix is `admin_relay: `. The lines before each start say what failed.
+2. An exit with no error line before it is often the kernel's OOM killer. The container's memory
+   limit is 80 GiB, and the image makes shard processes the first ones the kernel kills when the
+   container reaches it. Compare each process's resident memory, and the container's OOM kills:
+
+   ```promql
+   topk(10, namedprocess_namegroup_memory_bytes{service_name="appliance-<appliance>-compat-server", memtype="resident"})
+   container_oom_events_total{service_name="appliance-<appliance>-compat-server"}
+   ```
+
+3. If the lines name no cause you can fix on the node, record them on the incident and escalate to
+   the server's maintainers. Restarts per process over the last hour:
+
+   ```promql
+   changes((namedprocess_namegroup_oldest_start_time_seconds{service_name="appliance-<appliance>-compat-server"} > 0)[1h:1m])
+   ```
+
+### Compatibility server process metrics are missing
+
+**Act within the working day.** The compat project's deploy stamp is present, so the server is
+deployed, and none of its process series has arrived for 15 minutes, so nothing would see a shard
+process restarting. The series come from the platform Alloy's process exporter, which matches the
+server's processes by the `-X shard=so-shard-NN` tag on their command lines, plus the admin relay's
+file.
+
+1. Check that the server is running: `docker ps --filter name=filone-compat-server`. A stopped
+   server also leaves the exporter with nothing to report after Alloy restarts, and "Appliance
+   container is not running" is the alert to follow then.
+2. Check that the processes still carry the tag. On the host, this counts at least four per shard
+   while the server runs (node_monitor's commit workers carry its tag too):
+
+   ```sh
+   pgrep -fc -- '-X shard=so-shard-'
+   ```
+
+   Zero with the server running means the image no longer tags its command lines, and the
+   exporter's matcher in `nodes/prod/us-east-2/platform/config/alloy/config.alloy` has to follow it.
+3. Read Alloy's logs for the exporter: `docker logs filone-platform-alloy-1 2>&1 | grep compat_server`.
+
 ### The node rebooted
 
 The first reconcile pass after boot brings the Piris and Ingot back, about a minute after boot plus
