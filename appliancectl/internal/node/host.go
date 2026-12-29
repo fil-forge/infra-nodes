@@ -42,7 +42,7 @@ type Host struct {
 	Err  io.Writer
 
 	// Run runs what has no Go client: docker compose, bash for the
-	// configuration, the host scripts and cp.
+	// configuration, the host scripts, cp and mv.
 	Run      func(Command) Result
 	Docker   Docker
 	Systemd  Systemd
@@ -149,6 +149,10 @@ func (h *Host) run(c Command) Result {
 	c.base, c.stdout, c.stderr = h.env, h.Out, h.Err
 	return h.Run(c)
 }
+
+// Exec runs a command for a package outside this one, with this machine's
+// environment and, when it streams, this process's output.
+func (h *Host) Exec(c Command) Result { return h.run(c) }
 
 func (h *Host) exec(name string, args ...string) Result {
 	return h.run(Command{Name: name, Args: args})

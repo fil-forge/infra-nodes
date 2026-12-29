@@ -32,9 +32,24 @@ const (
 	postgresUser = "999:999"
 )
 
+// streamTries is how many times, two seconds apart, Rejoin asks a started
+// standby whether it streams before it gives the cluster up. A test shortens
+// it.
+var streamTries = 30
+
 var (
 	positionPattern = regexp.MustCompile(`^[0-9A-Fa-f]+/[0-9A-Fa-f]+$`)
+	letterPattern   = regexp.MustCompile(`^[a-z]$`)
+	numberPattern   = regexp.MustCompile(`^[0-9]+$`)
 )
+
+// failure is what a command said when it failed.
+func failure(r node.Result) error {
+	if said := strings.TrimSpace(r.Stderr); said != "" {
+		return errors.New(said)
+	}
+	return fmt.Errorf("exit status %d", r.Code)
+}
 
 // start loads this machine's configuration and refuses a machine the steps are
 // not for. withoutRole says what goes wrong on a machine whose role is not
