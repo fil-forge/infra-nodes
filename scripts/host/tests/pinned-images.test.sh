@@ -5,13 +5,13 @@
 #   scripts/host/tests/pinned-images.test.sh
 #
 # Covers containers on their pins, a drifted container, an import replica
-# whose image has no registry digest, pins with a trailing comment, and
-# containers with no pin (a tag pin,
-# an unset variable, a project with no unit directory), all in one report; a
-# pin merged and not yet deployed, which is no mismatch; a machine's platform
-# override; a recorded revision the checkout does not have; a Docker daemon
-# that fails or stops answering, which removes the report and does not fail;
-# and a machine with no containers.
+# whose image has no registry digest, pins with a trailing comment, containers
+# with no pin (a tag pin, an unset variable) and containers out of scope, all
+# in one report; a pin merged and not yet deployed, which is no mismatch; a
+# node that runs nothing in scope; a machine's platform override, with the
+# scope widened; a recorded revision the checkout does not have; a Docker
+# daemon that fails or stops answering, which removes the report and does not
+# fail; and a machine with no containers.
 #
 # lib.sh is sourced into this shell, and each case runs stamp_pinned_images in
 # a subshell against a directory of its own, with a git checkout whose commits
@@ -82,6 +82,7 @@ export PATH="$BIN:$PATH"
 
 # shellcheck source=../lib.sh
 . "$SCRIPTS/lib.sh"
+SCOPE="$FILONE_PINNED_IMAGES_SCOPE"
 
 # --- Fixtures ----------------------------------------------------------------
 
@@ -96,9 +97,11 @@ D9="$(digest 9)"
 
 case_count=0
 # A node test/zone-1 whose apps were deployed from a commit pinning Piri at
-# D1, Ingot at D2 and the import service at D3, with a later commit, merged
-# and not deployed, that pins Piri at D5. The platform pins Caddy at D4 and
-# OpenBao by tag, and has no recorded revision.
+# D1, the import service at D3, its load balancer at D2 and its pgbouncer at
+# D6, with a later commit, merged and not deployed, that pins the import
+# service at D5. The compat unit pins its server at D4 and its pgbouncer by
+# tag, leaves its router's variable unset, and has no recorded revision. The
+# platform pins Caddy at D4.
 setup() {
   current="$1"
   case_count=$((case_count + 1))
@@ -112,37 +115,45 @@ setup() {
   FILONE_METRICS_DIR="$STUB_STATE/state/metrics"
   FILONE_REVISIONS_DIR="$STUB_STATE/state/revisions"
   FILONE_PINNED_IMAGES_DOCKER_WAIT=20
+  FILONE_PINNED_IMAGES_SCOPE="$SCOPE"
   PROM="$FILONE_METRICS_DIR/pinned_images.prom"
-  mkdir -p "$FILONE_NODE_DIR/apps" "$FILONE_NODE_DIR/platform" "$FILONE_METRICS_DIR" \
-    "$FILONE_REVISIONS_DIR"
+  mkdir -p "$FILONE_NODE_DIR/apps" "$FILONE_NODE_DIR/compat" "$FILONE_NODE_DIR/platform" \
+    "$FILONE_METRICS_DIR" "$FILONE_REVISIONS_DIR"
   : >"$STUB_STATE/calls"
   : >"$STUB_STATE/containers"
   : >"$STUB_STATE/images"
   : >"$FILONE_NODE_DIR/apps/compose.yml"
+  : >"$FILONE_NODE_DIR/compat/compose.yml"
   : >"$FILONE_NODE_DIR/platform/compose.yml"
   echo "STAGE=test" >"$FILONE_NODE_DIR/node.env"
-  printf '# Pinned images.\n\nPIRI_IMAGE=ghcr.io/fil-forge/piri:main@%s\n\nINGOT_IMAGE=ghcr.io/fil-forge/ingot:main@%s\n\nIMPORT_SERVICE_IMAGE=ghcr.io/fil-one/import:v1@%s # from the release notes' \
-    "$D1" "$D2" "$D3" >"$FILONE_NODE_DIR/apps/versions.env"
-  printf 'OPENBAO_IMAGE=openbao/openbao:2.7.3\nCADDY_IMAGE="caddy:2.11@%s" # by hand\n' "$D4" \
-    >"$FILONE_NODE_DIR/platform/versions.env"
+  printf '# Pinned images.\n\nPIRI_IMAGE=ghcr.io/fil-forge/piri:main@%s\n\nIMPORT_SERVICE_IMAGE=ghcr.io/fil-one/import:v1@%s # from the release notes\nIMPORT_LB_IMAGE=haproxy:3.2@%s\nIMPORT_PGBOUNCER_IMAGE=edoburu/pgbouncer:v1.24@%s' \
+    "$D1" "$D3" "$D2" "$D6" >"$FILONE_NODE_DIR/apps/versions.env"
+  printf 'COMPAT_SERVER_IMAGE="ghcr.io/fil-one/compat:v1@%s" # by hand\nCOMPAT_PGBOUNCER_IMAGE=edoburu/pgbouncer:v1.24\n' \
+    "$D4" >"$FILONE_NODE_DIR/compat/versions.env"
+  printf 'CADDY_IMAGE=caddy:2.11@%s\n' "$D4" >"$FILONE_NODE_DIR/platform/versions.env"
   cat >"$STUB_STATE/definition-apps.json" <<'JSON'
 {"services": {
   "piri-0": {"image": "${PIRI_IMAGE}"},
-  "ingot": {"image": "${INGOT_IMAGE:?pin INGOT_IMAGE in versions.env}"},
-  "import-service": {"image": "$IMPORT_SERVICE_IMAGE"}
+  "import-service": {"image": "$IMPORT_SERVICE_IMAGE"},
+  "import-lb": {"image": "${IMPORT_LB_IMAGE:?pin IMPORT_LB_IMAGE in versions.env}"},
+  "import-pgbouncer": {"image": "${IMPORT_PGBOUNCER_IMAGE}"}
+}}
+JSON
+  cat >"$STUB_STATE/definition-compat.json" <<'JSON'
+{"services": {
+  "compat-server": {"image": "${COMPAT_SERVER_IMAGE}"},
+  "compat-router-fetch": {"image": "${COMPAT_ROUTER_IMAGE}"},
+  "compat-pgbouncer": {"image": "${COMPAT_PGBOUNCER_IMAGE}"}
 }}
 JSON
   cat >"$STUB_STATE/definition-platform.json" <<'JSON'
-{"services": {
-  "openbao": {"image": "${OPENBAO_IMAGE}"},
-  "caddy": {"image": "${CADDY_IMAGE}"},
-  "alloy": {"image": "${ALLOY_IMAGE}"}
-}}
+{"services": {"caddy": {"image": "${CADDY_IMAGE}"}}}
 JSON
   git -C "$FILONE_CHECKOUT" init -q
   commit "deployed"
   git -C "$FILONE_CHECKOUT" rev-parse HEAD >"$FILONE_REVISIONS_DIR/apps"
-  sed -i "s/^PIRI_IMAGE=.*/PIRI_IMAGE=ghcr.io\/fil-forge\/piri:main@$D5/" "$FILONE_NODE_DIR/apps/versions.env"
+  sed -i "s/^IMPORT_SERVICE_IMAGE=.*/IMPORT_SERVICE_IMAGE=ghcr.io\/fil-one\/import:v2@$D5/" \
+    "$FILONE_NODE_DIR/apps/versions.env"
   commit "merged, not deployed"
 }
 
@@ -210,50 +221,67 @@ show_output_on_failure() {
 # --- Cases -------------------------------------------------------------------
 
 before=$failures
-setup "every unit's running containers"
-container filone-piri-0 filone-apps piri-0 sha256:piri
-image sha256:piri "ghcr.io/fil-forge/piri@$D1"
-container filone-ingot filone-apps ingot sha256:ingot-old
-image sha256:ingot-old "ghcr.io/fil-forge/ingot@$D9"
+setup "the running containers in scope"
 container filone-apps-import-service-1 filone-apps import-service sha256:import
 container filone-apps-import-service-2 filone-apps import-service sha256:import-local
 image sha256:import "ghcr.io/fil-one/import@$D3"
 image sha256:import-local
-container filone-platform-caddy-1 filone-platform caddy sha256:caddy
-image sha256:caddy "caddy@$D4" "registry.example/caddy@$D6"
-container filone-openbao filone-platform openbao sha256:openbao
-image sha256:openbao "openbao/openbao@$D6"
-container filone-platform-alloy-1 filone-platform alloy sha256:alloy
-image sha256:alloy "grafana/alloy@$D6"
-container filone-gone-thing-1 filone-gone thing sha256:alloy
-container tenant-web-1 tenant web sha256:alloy
+container filone-apps-import-lb-1 filone-apps import-lb sha256:haproxy
+image sha256:haproxy "haproxy@$D2" "registry.example/haproxy@$D9"
+container filone-apps-import-pgbouncer-1 filone-apps import-pgbouncer sha256:pgbouncer-old
+image sha256:pgbouncer-old "edoburu/pgbouncer@$D9"
+container filone-compat-server-1 filone-compat compat-server sha256:compat
+image sha256:compat "ghcr.io/fil-one/compat@$D4"
+container filone-compat-router-fetch-1 filone-compat compat-router-fetch sha256:router
+image sha256:router "ghcr.io/fil-one/router@$D6"
+container filone-compat-pgbouncer-1 filone-compat compat-pgbouncer sha256:pgbouncer-new
+image sha256:pgbouncer-new "edoburu/pgbouncer@$D6"
+container filone-piri-0 filone-apps piri-0 sha256:piri-old
+image sha256:piri-old "ghcr.io/fil-forge/piri@$D9"
+container filone-platform-caddy-1 filone-platform caddy sha256:piri-old
+container tenant-web-1 tenant web sha256:piri-old
 run_stamp
 check "succeeds" succeeded
 check "writes pinned_images.prom readable by Alloy" mode_is "$PROM" 644
 check "the file parses" well_formed
-check "Piri matches the pin its unit was deployed from, not the one merged since" \
-  match apps piri-0 filone-piri-0 1
-check "Ingot, on another image, does not" match apps ingot filone-ingot 0
-check "and the run names both digests" said "filone-ingot runs $D9; the apps unit pins $D2"
-check "an import replica on its pin matches, the pin read up to its comment" \
+check "an import replica matches the pin its unit was deployed from, read up to its comment" \
   match apps import-service filone-apps-import-service-1 1
 check "one whose image has no registry digest does not" \
   match apps import-service filone-apps-import-service-2 0
-check "Caddy matches under the short name Docker lists it by, its quoted pin read up to the quote" \
-  match platform caddy filone-platform-caddy-1 1
+check "the load balancer matches under the short name Docker lists it by" \
+  match apps import-lb filone-apps-import-lb-1 1
+check "the import pgbouncer, on another image, does not" \
+  match apps import-pgbouncer filone-apps-import-pgbouncer-1 0
+check "and the run names both digests" \
+  said "filone-apps-import-pgbouncer-1 runs $D9; the apps unit pins $D6"
+check "the compat server matches its quoted pin, read up to the quote" \
+  match compat compat-server filone-compat-server-1 1
 check "reports nothing for the rest" samples 5
-check "says OpenBao is pinned by tag" said "filone-openbao: not compared; it is pinned by tag"
-check "says Alloy's variable is unset" said "filone-platform-alloy-1: not compared; ALLOY_IMAGE is not set"
-check "says a project with no unit directory has no pin" \
-  said "filone-gone-thing-1: not compared; its project has no compose.yml"
-check "leaves another tenant's container alone" not_said tenant-web-1
+check "says the compat pgbouncer is pinned by tag" \
+  said "filone-compat-pgbouncer-1: not compared; it is pinned by tag"
+check "says the router's variable is unset" \
+  said "filone-compat-router-fetch-1: not compared; COMPAT_ROUTER_IMAGE is not set"
+check "leaves Piri, the platform and another tenant out, on another image or not" \
+  bash -c '! grep -qE "filone-piri-0|caddy|tenant-web-1" "$1" "$2"' _ "$STUB_STATE/output" "$PROM"
 check "reads only compose containers, no one-off" \
   grep -qF "docker ps -q --no-trunc --filter label=com.docker.compose.project --filter label=com.docker.compose.oneoff=False" "$STUB_STATE/calls"
 check "leaves no temporary file behind" no_temp_files
 show_output_on_failure "$before"
 
 before=$failures
-setup "a machine's own platform pin"
+setup "a node that runs nothing in scope"
+container filone-piri-0 filone-apps piri-0 sha256:piri-old
+image sha256:piri-old "ghcr.io/fil-forge/piri@$D9"
+container filone-platform-caddy-1 filone-platform caddy sha256:caddy
+run_stamp
+check "succeeds" succeeded
+check "writes the family with no samples" samples 0
+check "and says nothing" test ! -s "$STUB_STATE/output"
+show_output_on_failure "$before"
+
+before=$failures
+setup "a machine's own platform pin, with the scope widened to the platform"
+FILONE_PINNED_IMAGES_SCOPE="$SCOPE platform"
 mkdir -p "$FILONE_NODE_DIR/machines/b"
 echo "FILONE_MACHINE=b" >"$FILONE_NODE_DIR/machines/b/machine.env"
 printf 'CADDY_IMAGE=caddy:2.12@%s\n' "$D6" >"$FILONE_NODE_DIR/machines/b/platform-versions.env"
@@ -271,12 +299,13 @@ show_output_on_failure "$before"
 before=$failures
 setup "a recorded revision the checkout does not have"
 echo 0123456789abcdef0123456789abcdef01234567 >"$FILONE_REVISIONS_DIR/apps"
-container filone-piri-0 filone-apps piri-0 sha256:piri
-image sha256:piri "ghcr.io/fil-forge/piri@$D1"
+container filone-apps-import-service-1 filone-apps import-service sha256:import
+image sha256:import "ghcr.io/fil-one/import@$D3"
 run_stamp
 check "succeeds" succeeded
 check "warns" said "which the checkout does not have"
-check "compares with the checkout's pins instead" match apps piri-0 filone-piri-0 0
+check "compares with the checkout's pins instead" \
+  match apps import-service filone-apps-import-service-1 0
 show_output_on_failure "$before"
 
 before=$failures

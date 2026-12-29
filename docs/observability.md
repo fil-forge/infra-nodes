@@ -832,8 +832,10 @@ cluster keeps serving meanwhile. The line goes with the guard, a week after the 
 ### Pinned images
 
 Each reconcile pass writes `pinned_images.prom`, from `stamp_pinned_images` in
-`scripts/host/lib/pinned-images.sh`, with one series for each running container of a deploy unit
-(`apps`, `platform`, and any other `nodes/<node>/<unit>` run as compose project `filone-<unit>`):
+`scripts/host/lib/pinned-images.sh`, with one series for each running container of the
+compatibility server (every service of the `compat` unit) and of the import service (`import-service`,
+`import-lb` and `import-pgbouncer` in the `apps` unit). `FILONE_PINNED_IMAGES_SCOPE` names them; a
+node that runs none of them, as staging, writes the file with no series.
 
 | Metric | Value |
 |---|---|
@@ -846,12 +848,12 @@ writes it before it updates the checkout, under the deploy lock, so it never rea
 through. A 0 is a container left on another image: a manual pull, a deploy that recreated some
 containers and failed, or the import service's deploy, which only warns when it fails.
 
-A container whose unit pins no digest for it has no series, and the pass logs why: a tag pin, as
-staging's OpenBao is, an unset image variable, or a compose project with no directory under the
-node. When Docker fails or does not answer within 20 seconds, the pass warns and removes the file,
-so the series stop; the pass itself goes on.
+A container in scope whose unit pins no digest for it has no series, and the pass logs why: a tag
+pin, an unset image variable, or a compose project with no directory under the node. When Docker
+fails or does not answer within 20 seconds, the pass warns and removes the file, so the series
+stop; the pass itself goes on.
 
-Every container on another image than its pin:
+Every container in scope on another image than its pin:
 
 ```promql
 compose_container_pin_match == 0

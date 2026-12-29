@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Whether each running container of the node's deploy units runs the image its
-# unit pins.
+# Whether the running containers of the compatibility server and the import
+# service run the images their deploy units pin.
 #
 # Sourced by lib.sh, never on its own. The functions here use lib.sh's
 # variables, which filone_init has set by the time reconcile.sh calls them.
@@ -11,7 +11,8 @@
 # on another image, as after a manual pull, a deploy that recreated some
 # containers and failed, or a part of a deploy that only warns, such as the
 # import service's. scripts/ci/smoke-test.sh compares Piri's and Ingot's
-# digests from CI; this covers every container of every unit, from the node.
+# digests from CI; this covers the containers FILONE_PINNED_IMAGES_SCOPE names,
+# from the node.
 
 # shellcheck shell=bash
 # SC2154: filone_init sets FILONE_NODE, FILONE_CHECKOUT and the state paths.
@@ -22,11 +23,17 @@
 # test shortens it.
 FILONE_PINNED_IMAGES_DOCKER_WAIT="${FILONE_PINNED_IMAGES_DOCKER_WAIT:-20}"
 
+# The containers the report covers, each word a unit (every service of it) or
+# <unit>/<service>: the compatibility server's project, and the import service
+# of the apps project. A node that runs none of them reports no series. Widen
+# the report by adding a word here.
+FILONE_PINNED_IMAGES_SCOPE="compat apps/import-service apps/import-lb apps/import-pgbouncer"
+
 # Report to Alloy's textfile collector, in pinned_images.prom:
 #
 #   compose_container_pin_match{project, service, container}
 #       1 when the container's image carries the digest its unit pins for its
-#       service, else 0. project is the unit (apps, platform, compat), as
+#       service, else 0. project is the unit (apps, compat), as
 #       deploy_last_success_timestamp names it; container is the container's
 #       name, so replicas and each Piri are told apart.
 #
@@ -42,7 +49,7 @@ FILONE_PINNED_IMAGES_DOCKER_WAIT="${FILONE_PINNED_IMAGES_DOCKER_WAIT:-20}"
 # digest is compared, since Docker lists an image from Docker Hub under a short
 # name (haproxy@sha256:...).
 #
-# Only running containers of compose projects named filone-* are read, and no
+# Only running containers in FILONE_PINNED_IMAGES_SCOPE are read, and no
 # one-off containers. A container whose unit pins no digest for it has no
 # series and a line in the output saying why: a project with no unit
 # directory, a service whose image variable is unset, or a pin that is only a
@@ -84,11 +91,21 @@ pinned_images_write() { # pinned_images_write <work>
   units=""
   if [ -n "$ids" ]; then
     # shellcheck disable=SC2086 # one id per word
-    if ! timeout -s KILL "$deadline" docker container inspect $ids >"$work/containers.json"; then
+    if ! timeout -s KILL "$deadline" docker container inspect $ids >"$work/all.json"; then
       pinned_images_unreported "Docker did not describe the running containers (${deadline}s allowed)"
       return 1
     fi
-    if ! image_ids="$(jq -r '[.[].Image] | unique | .[]' "$work/containers.json")" ||
+    # Only the containers in scope, from here on.
+    if ! jq --arg scope "$FILONE_PINNED_IMAGES_SCOPE" '
+        ($scope | split(" ") | map(select(. != ""))) as $scope
+        | map(select(
+            (.Config.Labels["com.docker.compose.project"] // "") as $project
+            | (.Config.Labels["com.docker.compose.service"] // "") as $service
+            | ($project | startswith("filone-"))
+              and (($project | ltrimstr("filone-")) as $unit
+                | $scope | any(. == $unit or . == "\($unit)/\($service)"))))' \
+      "$work/all.json" >"$work/containers.json" ||
+      ! image_ids="$(jq -r '[.[].Image] | unique | .[]' "$work/containers.json")" ||
       ! units="$(jq -r '[.[].Config.Labels["com.docker.compose.project"] // empty
           | select(startswith("filone-")) | ltrimstr("filone-")] | unique | .[]' \
         "$work/containers.json")"; then
