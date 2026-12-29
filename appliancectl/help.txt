@@ -255,6 +255,10 @@ pull: it runs the apps, or it gave up the role and the other machine has not
 taken it, which it asks that machine before each pass. It fails while another
 pass or a claim of the role is under way.
 
+While blob-sync-hold is on a machine's control volume, that machine neither
+pulls nor serves blobs, also after a reboot. touch and rm set and lift it, and
+nothing else does. pull fails and names the file.
+
 Reconcile and sshd run the others; not for operators:
 
   appliancectl blob-sync install  reconcile: trust the keys the other machine

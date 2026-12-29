@@ -1021,7 +1021,7 @@ gave up the role and still holds the node's blobs, removes its file, so only a c
 | `piri_blob_sync_complete_until_timestamp_seconds` | the start of the machine's last pass that succeeded, as Unix time: its copy holds every blob older than that. Missing while the copy is seeding |
 | `piri_blob_sync_seeding` | 1 while the machine's copy has never been complete, or is being built again; else 0. Written before the first transfer starts, which can take hours |
 | `piri_blob_sync_last_pass_timestamp_seconds` | when the last pass ended, successful or not |
-| `piri_blob_sync_last_pass_exit_code` | rsync's exit status in the last pass: 0 and 24 are success, and -1 is a pass that stopped before rsync ran. The runbook lists the others |
+| `piri_blob_sync_last_pass_exit_code` | rsync's exit status in the last pass: 0 and 24 are success, -1 is a pass that stopped before rsync ran, and -2 is a pass on a machine where the sync is held. The runbook lists the others |
 | `piri_blob_sync_pass_duration_seconds` | how long the last pass took |
 | `piri_blob_sync_pass_received_bytes` | the bytes of the files the last pass copied |
 
@@ -1031,6 +1031,10 @@ How far behind a standby's copy is, and a standby whose copy has never been comp
 time() - piri_blob_sync_complete_until_timestamp_seconds
 piri_blob_sync_seeding == 1
 ```
+
+An operator can [hold the sync](runbook/sync-piri-blobs.md#hold-the-sync). The standby's last pass then
+reports -2 when the hold is on the standby, and 12 when it is on the machine that runs the apps. Either
+way the first query grows, and the alert on it fires: a held standby is not a ready one.
 
 A timer that stopped leaves its file in place, so the first query grows then too. A machine whose
 timer never ran has no series: every reconcile pass enables the timer and starts one that is stopped,

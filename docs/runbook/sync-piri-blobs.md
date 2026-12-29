@@ -33,6 +33,8 @@ last pass ended. Reconcile enables the timer once a machine has its key and trus
 - A machine's first copy takes hours. Until its first pass succeeds the machine holds
   `blob-sync-seeding` on its control volume, and refuses to serve: a partial copy must not become
   the source that the full one is cut down to.
+- `blob-sync-hold` on a machine's control volume [stops the sync](#hold-the-sync) until an operator
+  removes it.
 
 ## Set up the keys
 
@@ -137,9 +139,68 @@ copy never finished.
 Blobs written after that time were on the lost machine alone. Piri's database may still name them,
 and Piri then fails to prove or serve them. On staging that loss is accepted.
 
-When the lost machine comes back, it is the one without the role, so it pulls. Nothing keeps its
-first pass from deleting: about a minute after it boots, every blob the promoted machine does not
-have is gone. To keep those blobs, copy them off before the machine reaches the network again.
+When the lost machine comes back, it is the one without the role, so it pulls. Unless the sync is
+held, its first pass deletes: about a minute after it boots, every blob the promoted machine does
+not have is gone. To keep those blobs, with `a` the lost machine and `b` the promoted one:
+
+1. On `b`, before it takes the active role, [hold the sync](#hold-the-sync). `a` pulls only from a
+   machine that holds the role, so it cannot have deleted anything yet. Once `b` has the role, the
+   passes of `a` fail with exit code 12 and delete nothing.
+
+2. Once `a` is back, list the blobs only it has, from a computer that reaches both machines as root:
+
+   ```sh
+   data='. /etc/fil-one/node.conf
+     . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine.env"
+     cd "$FILONE_DATA_DIR" || exit 1'
+   list='find piri-*/pdp/datastore piri-*/ipni -type f ! -path "*/.temp/*" | LC_ALL=C sort'
+   ssh root@<a> "bash -c '$data; $list'" >blobs-a &&
+     ssh root@<b> "bash -c '$data; $list'" >blobs-b &&
+     LC_ALL=C comm -23 blobs-a blobs-b >blobs-only-a
+   wc -l blobs-only-a
+   ```
+
+   Some of them may be blobs `b` has deleted since. Copying those back costs only their space.
+
+3. Copy them to `b`, or give them up and go on to step 4. Piri may go on running on `b`: each file
+   appears there whole, and none that `b` has is replaced.
+
+   ```sh
+   ssh root@<a> "bash -c '$data; tar -cf - -T -'" <blobs-only-a |
+     ssh root@<b> "bash -c 'set -eo pipefail; $data
+       mkdir blobs-from-a; tar -xf - -C blobs-from-a
+       cp -rl --update=none blobs-from-a/. .; rm -r blobs-from-a'"
+   ```
+
+   Then run step 2 again: it lists nothing once `b` has them all.
+
+4. Lift the hold on `b`. The next pass of `a` deletes everything `b` does not have, and `a` is a
+   copy again.
+
+If `b` was held only after it took the role, a pass of `a` that had already started goes on, and it
+deletes before it copies. What it deleted is gone.
+
+## Hold the sync
+
+On either machine:
+
+```sh
+bash -c '. /etc/fil-one/node.conf
+  . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine.env"
+  touch "$FILONE_CONTROL_DIR/blob-sync-hold"'
+```
+
+The same with `rm` in place of `touch` lifts it. It outlasts a reboot, and reconcile leaves it
+alone. Stopping the timer does not hold the sync: the next reconcile pass starts it again.
+
+- On the machine that pulls, every pass copies and deletes nothing, and fails with exit code -2. A
+  pass that was already running goes on, unless `systemctl stop filone-blob-sync.service` stops it.
+- On the machine that serves, the other machine's passes are refused before anything is listed or
+  deleted. They fail there with exit code 12, and the journal there names the machine that holds
+  the sync. A pass it was already serving goes on.
+
+While the sync is held the node has no fresh second copy of its blobs, and the alert below fires
+after fifteen minutes. A hold changes nothing about which machine may take the active role.
 
 ## When the copy is behind
 
@@ -157,8 +218,9 @@ journalctl -u filone-blob-sync.service -n 50
 |---|---|
 | 0, 24 | The pass succeeded. 24 means blobs were deleted on the other machine while it ran |
 | -1 | The pass copied nothing. The journal says why: no key, the other machine's host key not installed, the data directory not mounted, a Piri running on a machine without the role, or both machines saying that they ran the apps last |
+| -2 | The sync is [held](#hold-the-sync) on this machine, so the pass copied and deleted nothing |
 | 255 | SSH could not connect: port 22 is closed between the machines, the other machine does not trust this one's key, or it serves another host key than the committed one |
-| 12 | The other machine refused. Its reason follows `refusing to serve blobs:` in the journal: it did not run the apps last, its apps are still stopping or its systemd does not say whether they have, a Piri runs on it without the role, its first copy never finished, or a store has no `SHARDING` file |
+| 12 | The other machine refused. Its reason follows `refusing to serve blobs:` in the journal: it did not run the apps last, its apps are still stopping or its systemd does not say whether they have, a Piri runs on it without the role, the sync is [held](#hold-the-sync) on it, its first copy never finished, or a store has no `SHARDING` file |
 | 23 | Some files could not be read or written, such as on a full disk |
 | 30, 35 | The other machine went silent for two minutes |
 
@@ -183,7 +245,8 @@ Its next pass mirrors the first machine, and deletes what that one does not have
 
 ## Reseed a copy
 
-To build a machine's copy again from nothing, on that machine, while it does not run the apps:
+To build a machine's copy again from nothing, on that machine, while it does not run the apps. Lift
+a [hold](#hold-the-sync) on either machine first, or the emptied stores stay empty:
 
 ```sh
 systemctl stop filone-reconcile.timer                  # a pass would enable the timer again

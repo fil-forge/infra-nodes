@@ -20,6 +20,9 @@ var (
 	piriDirPattern     = regexp.MustCompile(`^piri(-[0-9]+)?$`)
 )
 
+// exitHeld is the exit code a pass reports while the sync is held.
+const exitHeld = -2
+
 // pulledStamp is rewritten by every pull that succeeds, on the control volume.
 func pulledStamp(h *node.Host) string { return filepath.Join(h.ControlDir, "blob-sync-pulled") }
 
@@ -109,7 +112,7 @@ type pass struct {
 	h        *node.Host
 	lock     *os.File
 	start    time.Time
-	exit     int // rsync's, or -1 when the pass ended before rsync ran
+	exit     int // rsync's, -1 when rsync did not run, or exitHeld
 	received int64
 	// idle is a pass with nothing to pull: this machine's blobs are the node's.
 	idle bool
@@ -128,6 +131,10 @@ func peerState(h *node.Host, peer node.Peer, ssh []string) (string, error) {
 
 func (p *pass) run(peer node.Peer) error {
 	h := p.h
+	if held := describeHold(h); held != "" {
+		p.exit = exitHeld
+		return fmt.Errorf("the pass copied and deleted nothing: %s", held)
+	}
 	if piri, err := findRunningPiri(h); err != nil {
 		return err
 	} else if piri != "" {
@@ -259,7 +266,7 @@ func (p *pass) report() error {
 	}
 	b.WriteString(gauge("piri_blob_sync_seeding", seedingHelp, seeding))
 	b.WriteString(gauge("piri_blob_sync_last_pass_timestamp_seconds", "Unix time the last pass ended.", end.Unix()))
-	b.WriteString(gauge("piri_blob_sync_last_pass_exit_code", "rsync's exit status in the last pass, or -1 when the pass ended before rsync ran.", int64(p.exit)))
+	b.WriteString(gauge("piri_blob_sync_last_pass_exit_code", "rsync's exit status in the last pass, -1 when the pass ended before rsync ran, or -2 when the sync is held.", int64(p.exit)))
 	b.WriteString(gauge("piri_blob_sync_pass_duration_seconds", "How long the last pass took.", int64(end.Sub(p.start).Seconds())))
 	b.WriteString(gauge("piri_blob_sync_pass_received_bytes", "Bytes of the files the last pass copied.", p.received))
 	return node.WriteDurably(promFile(p.h), b.String(), 0o644, nil)

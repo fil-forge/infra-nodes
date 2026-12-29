@@ -953,6 +953,64 @@ func TestPullRefuses(t *testing.T) {
 	}
 }
 
+// --- the hold ------------------------------------------------------------------
+
+const hold = "control/blob-sync-hold"
+
+func TestPullTouchesNothingWhileTheSyncIsHeld(t *testing.T) {
+	m := trusted(t, "b")
+	m.write(pulled, "2026-12-24T11:00:00Z\n")
+	m.write(hold, "")
+	m.refuses(m.run(Pull), "the pass copied and deleted nothing: the blob sync is held on machine b; 'rm "+
+		m.path(hold)+"' on that machine resumes it")
+	m.made()
+	want := fmt.Sprintf(`piri_blob_sync_complete_until_timestamp_seconds %d
+piri_blob_sync_seeding 0
+piri_blob_sync_last_pass_timestamp_seconds %d
+piri_blob_sync_last_pass_exit_code -2
+piri_blob_sync_pass_duration_seconds 7
+piri_blob_sync_pass_received_bytes 0`, noon.Unix()-3600, noon.Unix()+7)
+	if got := m.samples(); got != want {
+		t.Errorf("reported\n%s\nnot\n%s", got, want)
+	}
+
+	os.Remove(m.path(hold))
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	m.made(m.rsync("--delete-before "))
+}
+
+func TestPullLeavesAHeldMachineThatNeverPulledAbleToServe(t *testing.T) {
+	m := trusted(t, "b")
+	m.write(hold, "")
+	m.refuses(m.run(Pull), "the blob sync is held")
+	m.hasFile(seeding, false)
+}
+
+func TestServeHandsOutNoBlobsWhileTheSyncIsHeld(t *testing.T) {
+	m := newMachine(t, "a")
+	m.active = true
+	m.original = pulls
+	m.write(hold, "")
+	m.refuses(m.run(Serve), "refusing to serve blobs: the blob sync is held on machine a; 'rm "+
+		m.path(hold)+"' on that machine resumes it")
+	m.made()
+}
+
+func TestServeTellsItsStateWhileTheSyncIsHeld(t *testing.T) {
+	m := newMachine(t, "a")
+	m.active = true
+	m.original = "state"
+	m.write(hold, "")
+	if err := m.run(Serve); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.out.String(); got != "active\n" {
+		t.Errorf("answered %q", got)
+	}
+}
+
 // --- the timer -----------------------------------------------------------------
 
 func TestInstallEnablesTheTimerOnBothMachinesOfANodeThatSyncs(t *testing.T) {

@@ -103,6 +103,9 @@ func Serve(h *node.Host) error {
 	if reason != "" {
 		return errors.New("refusing to serve blobs: " + reason)
 	}
+	if held := describeHold(h); held != "" {
+		return errors.New("refusing to serve blobs: " + held)
+	}
 	ran, err := ranAppsLast(h)
 	if err != nil {
 		return err

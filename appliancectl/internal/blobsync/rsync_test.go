@@ -172,6 +172,13 @@ func TestPassWithRsync(t *testing.T) {
 		holds(before)
 		active = "true"
 	})
+	t.Run("a peer whose sync is held hands out nothing, and nothing is deleted", func(t *testing.T) {
+		a.write("control/blob-sync-hold", "")
+		b.refuses(b.run(Pull), "rsync ended with status 12")
+		b.says("the blob sync is held on machine a")
+		holds(before)
+		os.Remove(a.path("control/blob-sync-hold"))
+	})
 	t.Run("a machine that gave up the role keeps its blobs while its peer is a copy", func(t *testing.T) {
 		b.at("active-role-claimed", 5)
 		active = "false"
