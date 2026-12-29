@@ -119,12 +119,12 @@ func (h *Host) Init() error {
 	if err := os.MkdirAll(filepath.Join(stateDir, "metrics"), 0o755); err != nil {
 		return err
 	}
-	for _, dir := range []string{h.secretsDir(), h.path("/run/fil-one/bao")} {
+	for _, dir := range []string{h.path("/run/fil-one"), h.secretsDir(), h.path("/run/fil-one/bao")} {
 		if err := h.ensureRootDir(dir); err != nil {
 			return err
 		}
 	}
-	return nil
+	return h.ensurePrivateDir(h.PostgresSocketDir(), PostgresUID)
 }
 
 func (h *Host) secretsDir() string { return h.path("/run/fil-one/secrets") }

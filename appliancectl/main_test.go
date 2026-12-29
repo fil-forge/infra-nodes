@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 	if err := stubs.certify(); err != nil {
 		panic(err)
 	}
-	h.Docker, h.Systemd, h.Dial = stubDocker{stubs}, stubSystemd{stubs}, stubs.dial
+	h.Docker, h.Systemd, h.Dial = stubDocker{stubPrograms: stubs}, stubSystemd{stubs}, stubs.dial
 	os.Exit(run(h, append([]string{"active-role"}, os.Args[1:]...)))
 }
 
@@ -94,7 +94,11 @@ func (s stubPrograms) run(stdin, name string, args ...string) (string, error) {
 	return r.Stdout, nil
 }
 
-type stubDocker struct{ stubPrograms }
+// stubDocker answers what active-role asks; a call of another command panics.
+type stubDocker struct {
+	node.Docker
+	stubPrograms
+}
 
 func (d stubDocker) IsRunning(container string) (bool, error) {
 	output, err := d.run("", "docker", "inspect", "-f", "{{.State.Running}}", container)
@@ -233,7 +237,7 @@ func TestCommandLine(t *testing.T) {
 			h.Out, h.Err = &out, &errors
 			h.Euid = func() int { return 1000 }
 			h.Run = func(c node.Command) node.Result { t.Fatalf("ran %s", c.Name); return node.Result{} }
-			h.Docker, h.Systemd = nil, nil
+			h.Docker, h.Systemd, h.Postgres = nil, nil, nil
 			code := run(h, test.args)
 			if code != test.code || out.String() != test.out || errors.String() != test.error {
 				t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errors.String())
