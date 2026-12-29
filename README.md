@@ -60,6 +60,20 @@ The Piris, Ingot, Postgres and OpenBao publish no public ports. On prod, Caddy r
 the shared `filone` Docker network. On staging, the Piris and Ingot bind only to host loopback and
 the host-owned Caddy proxies them; OpenBao is not on the Docker network.
 
+### Postgres's socket
+
+Postgres's unix socket is on the host in `/run/fil-one/postgres`, for `appliancectl`. Whoever
+connects to it is `admin` without a password, because the image trusts local connections. So two
+modes keep it to root and to Postgres's own user: Postgres creates the socket with
+`unix_socket_permissions=0700`, and only root can enter `/run/fil-one`, whatever another user or
+program on the host shares with the container's uid 999. The bind belongs to the Postgres service
+alone, and `make check-postgres-socket` fails when another service has it. The base backup's
+container has it too, since it takes every mount of Postgres's, and runs as the same user.
+
+The bind and the setting are part of Postgres's definition. The first platform deploy that has them
+recreates Postgres once on each machine that runs it, behind each Piri's proving gate with the apps
+stopped.
+
 ## Repository layout
 
 ```
