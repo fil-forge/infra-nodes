@@ -681,6 +681,14 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 
 		"blobs of its own that a leading peer has replaced": {"blob_copy", func(m *machine) { m.runAppsAfterPull(time.Hour) },
 			"machine a holds the role, and this machine has not pulled from it since it last ran the apps"},
+		"blobs of its own that a peer has replaced, the sync held": {"blob_copy", func(m *machine) {
+			m.runAppsAfterPull(time.Hour)
+			m.write("control/blob-sync-hold", "")
+		}, "since it last ran the apps; the blob sync is held on machine b"},
+		"blobs of its own on a machine that rejoined, the sync held": {"blob_copy", func(m *machine) {
+			m.rejoinAfterRunningApps(time.Hour)
+			m.write("control/blob-sync-hold", "")
+		}, "since it last ran the apps; the blob sync is held on machine b"},
 		"blobs of its own that a voting peer has replaced": {"blob_copy", func(m *machine) {
 			m.runAppsAfterPull(time.Hour)
 			m.peerLeads, m.peerVotes = `{"is_self":false}`, true

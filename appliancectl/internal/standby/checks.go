@@ -301,9 +301,9 @@ func (p peerAnswers) checkBlobCopy(h *node.Host) (string, error) {
 	case ran && !h.HasPermit() && h.PeerState(p.peer) != node.PeerPromoted:
 		return "this machine ran the apps since it last pulled, so it holds its own blobs and no copy", nil
 	case ran && h.HasPermit() && (seeding || stale):
-		return "", fmt.Errorf("this machine's OpenBao is a non-voter, so it is a standby again, and it has not pulled from machine %s since it last ran the apps", p.peer.Letter)
+		return "", fmt.Errorf("this machine's OpenBao is a non-voter, so it is a standby again, and it has not pulled from machine %s since it last ran the apps%s", p.peer.Letter, held)
 	case ran && (seeding || stale):
-		return "", fmt.Errorf("machine %s holds the role, and this machine has not pulled from it since it last ran the apps", p.peer.Letter)
+		return "", fmt.Errorf("machine %s holds the role, and this machine has not pulled from it since it last ran the apps%s", p.peer.Letter, held)
 	case seeding:
 		return "", errors.New("the copy has never been complete, or is being built again" + held)
 	case until.IsZero():
