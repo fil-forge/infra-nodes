@@ -22,7 +22,11 @@ change.
   in Aurora over [the database VPN](set-up-database-vpn.md). The link admits one container address,
   compat-pgbouncer's: the one below the last usable address of `COMPAT_SUBNET`, which
   `deploy-compat.sh` also prints. Give it to `setup-legacy-db-link.sh` as
-  `LEGACY_DB_CLIENT_ADDRESS`, and again whenever the subnet changes.
+  `LEGACY_DB_CLIENT_ADDRESS`, and again whenever the subnet changes. The link carries only the
+  node's connections to the database. The admin relay on 2240-2241 and `setup_server`'s key reads
+  over SSH need the database's site to connect to the node, which it cannot yet: an account on the
+  node logs in, uploads and downloads from devices already set up, but new devices and reinstalls
+  fail, and quota changes, disconnects and email verifications from the site do not reach its shard.
 - **The legacy account database has the shards' topology rows**: the data center, 32 one-node clusters and nodes,
   and their `service_workers` rows.
 - **The data volume.** `/mnt/data/fil-one/compat` is a dataset on drives mirrored across two

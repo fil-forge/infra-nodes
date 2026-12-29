@@ -328,6 +328,10 @@ released, and Caddy's bind setting can stay as it is.
 ## Work this leaves
 
 - `filone-compat` in the database VPN's `VPN_DOCKER_NETWORKS`.
+- Connections from the account database's site to the node, which the link does not carry: the
+  admin relay's ports 2240-2241 and `setup_server`'s key reads over SSH. Until the site can open
+  them, new devices and reinstalls fail, and quota changes, disconnects and email verifications do
+  not reach their shard.
 - The two router containers, with their image pins and client-facing certificate.
 - Two public addresses and Caddy bound to the primary one, or the provider's translation.
 - The server image with s6-overlay, the `COMPAT_*` mapping, the shard-list start-up step, per-shard
