@@ -11,6 +11,9 @@ the appliance's half.
 - **The tailnet** has `tag:appliance` and a tag for the far site's subnet router, a rule from
   `tag:appliance` to the database's address on `tcp:5432`, and no other rule for `tag:appliance`.
 - **The subnet router** is on the tailnet and its route to the database's address is approved.
+- **The database's address is on the subnet router itself.** The database then sees the appliance's
+  tailnet address. For a database on another machine, the router would replace that address with its
+  own.
 - **The database** accepts the appliance's tailnet address in `pg_hba.conf`. The address is in
   `tailscale ip -4` once the appliance has joined, and stays the same while it is a member.
 
@@ -45,14 +48,17 @@ scripts/host/setup-legacy-db-link.sh status
 ```
 
 It fails, and says why, when the firewall table is gone, Tailscale is logged out, the route to the
-database is missing, or port 5432 does not answer. `tailscale ping <the subnet router>` says whether
-the two sites talk directly or through one of Tailscale's relays, which adds delay.
+database is missing, or port 5432 does not answer. It does not log in, so `pg_hba.conf` and the
+passwords need a test of their own. `tailscale ping <the subnet router>` says whether the two
+sites talk directly or through one of Tailscale's relays, which adds delay.
 
 ## What the firewall table does
 
 The database's connections have no TLS, so they must never leave outside the tunnel. The nftables
 table `filone_legacy_db` drops traffic for the database on every interface but `tailscale0`,
-including while Tailscale is down. It also admits only the client's address into the tunnel, and
+including while Tailscale is down. An unreachable route to
+the database's address, added at boot from the settings file alone, does the same when the table is
+missing. The table also admits only the client's address into the tunnel, and
 lets nothing in the tailnet open a connection to the appliance.
 `filone-legacy-db-link.service` loads it at boot, before Docker and Tailscale start, and
 Tailscale stays down if that fails. Reconcile loads it again on every pass.

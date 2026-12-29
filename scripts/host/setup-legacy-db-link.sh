@@ -35,6 +35,8 @@
 # connection to the node, and drops traffic for the database that would leave by
 # any other interface: that connection has no TLS, and without the drop it would
 # go out of the default route in clear whenever Tailscale is down.
+# An unreachable route to the database's address backs that drop up without
+# needing the table. Tailscale's own route is looked up ahead of it.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -47,6 +49,9 @@ UNIT=filone-legacy-db-link.service
 LINK=tailscale0
 TAG=tag:appliance
 CLIENT_CONTAINER=filone-compat-pgbouncer
+# Loses to any other route for the same address in the main table. The boot unit
+# adds the same route itself, so it is there when this script cannot run.
+FALLBACK_METRIC=4294967295
 
 APT_LIST=/etc/apt/sources.list.d/tailscale.list
 APT_KEYRING=/usr/share/keyrings/tailscale-archive-keyring.gpg
@@ -133,6 +138,8 @@ NFT
 }
 
 load_firewall() {
+  ip route replace unreachable "$LEGACY_DB_ADDRESS/32" metric "$FALLBACK_METRIC" ||
+    die "could not add the unreachable route for the database"
   install -d -m 0700 -o root -g root /run/fil-one
   nft_ruleset >"$NFT_RULESET.new"
   chmod 0600 "$NFT_RULESET.new"
@@ -212,7 +219,8 @@ status() {
   state="$(tailscale status --json 2>/dev/null |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["BackendState"])' 2>/dev/null)" || state=unknown
   [ "$state" = Running ] || die "Tailscale's state is $state, not Running"
-  route="$(ip -4 route get "$LEGACY_DB_ADDRESS")" || die "nothing routes to the database"
+  # The unreachable route makes this fail when Tailscale has none.
+  route="$(ip -4 route get "$LEGACY_DB_ADDRESS" 2>/dev/null)" || route=""
   grep -q " dev $LINK " <<<"$route " ||
     die "the tailnet does not offer the database's address; its subnet router is down or not approved"
   # The address and port are words of the inner bash, never part of its code.
@@ -228,6 +236,7 @@ status() {
 }
 
 down() {
+  local address
   take_deploy_lock
   # Without the table, its connections would leave outside the tunnel in clear.
   ! container_running "$CLIENT_CONTAINER" ||
@@ -241,6 +250,9 @@ down() {
   if nft list table ip "$NFT_TABLE" >/dev/null 2>&1; then
     nft delete table ip "$NFT_TABLE" || die "could not delete nftables table $NFT_TABLE"
   fi
+  address="$(conf_value LEGACY_DB_ADDRESS)"
+  [ -z "$address" ] ||
+    ip route del unreachable "$address/32" metric "$FALLBACK_METRIC" 2>/dev/null || true
   rm -f "$CONF" "$NFT_RULESET"
   echo "The node has left the tailnet."
 }

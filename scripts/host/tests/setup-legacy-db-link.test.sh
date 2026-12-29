@@ -69,7 +69,8 @@ esac
 STUB
 cat >"$BIN/ip" <<'STUB'
 #!/usr/bin/env bash
-echo "$5 dev $(cat "$STUB_STATE/route-dev") src 100.64.0.1 "
+echo "ip $*" >>"$STUB_STATE/calls"
+[ "$3" != get ] || echo "$4 dev $(cat "$STUB_STATE/route-dev") src 100.64.0.1 "
 STUB
 cat >"$BIN/curl" <<'STUB'
 #!/usr/bin/env bash
@@ -167,6 +168,8 @@ new_case "first run"
 run_link LEGACY_DB_ADDRESS=$DB LEGACY_DB_CLIENT_ADDRESS=$CLIENT
 check "succeeds" succeeded
 check "loads the table before joining" before '^nft -f' '^tailscale up'
+check "blocks every other route to the database before the table" \
+  before "^ip route replace unreachable $DB/32 metric 4294967295\$" '^nft -f'
 check "admits the client alone" loaded_has "elements = { $CLIENT }"
 check "keeps database traffic off every other interface" loaded_has "ip daddr $DB oifname != \"tailscale0\" drop"
 check "joins under the tag, with Tailscale's firewall and DNS off" \
@@ -251,6 +254,7 @@ run_link down
 check "succeeds" succeeded
 check "logs out" called '^tailscale logout'
 check "stops tailscaled before the table goes" before 'disable --now tailscaled' '^nft delete table'
+check "removes the unreachable route" called "^ip route del unreachable $DB/32 "
 check "removes the settings" test ! -e "$ROOT/etc/fil-one/legacy-db-link.conf"
 run_link down
 check "a second down succeeds" succeeded
