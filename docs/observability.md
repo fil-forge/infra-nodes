@@ -1068,7 +1068,7 @@ checks every five minutes whether it could take it, from `filone-standby-check.t
 
 | `check` | What passes |
 |---|---|
-| `postgres_streaming` | the machine's Postgres is in recovery and its WAL receiver is streaming. The check connects to the socket in `/run/fil-one/postgres`, and fails with "Postgres does not answer" on a machine whose Postgres container does not bind that directory |
+| `postgres_streaming` | the machine's Postgres is in recovery and its WAL receiver is streaming. The check asks over [Postgres's socket on the host](../README.md#postgress-socket). It fails with "Postgres does not answer" when Postgres is down, and on a machine whose Postgres container is older than that socket, until a platform deploy recreates it |
 | `openbao_unsealed` | the machine's OpenBao answers and is unsealed |
 | `tokens` | the host token has more than 24 hours left or does not expire, and `seal_token_renew.prom` says the last run of the seal token's timer renewed it, less than 48 hours ago. That token lives 72 hours |
 | `images` | every image pinned in the node's `apps/versions.env` is on the machine. A pin that is empty or `PLACEHOLDER` is left out |
