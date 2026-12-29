@@ -9,7 +9,10 @@
 # PgBouncers healthy before the server starts, the server pointed at them), a
 # pass with nothing changed, a new server pin (the running server drained before
 # it is recreated), and a drain that fails (the server restarted, not recreated, and the
-# retry marker kept).
+# retry marker kept). For the routers: the server deployed without them while
+# they are unconfigured, their secrets, pull and start after the server once
+# they are, addresses that clash, a new certificate, and routers left from
+# before removed once they are unconfigured.
 #
 # deploy-compat.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for OpenBao, compose and the rendering. docker, install
@@ -59,7 +62,11 @@ cp "$SCRIPTS/deploy-compat.sh" "$HOST/"
 # project. STUB_IMAGE_MISSING=1 has the host lack the server's image.
 # STUB_NEW_PIN=1 has the server's running image differ from its pin.
 # STUB_DRAIN_FAILS=1 has the drain exit 2. STUB_RENDERED lists the files whose
-# render writes a change.
+# render writes a change. STUB_ROUTERS=1 configures the routers;
+# STUB_BAD_ADDRESSES=1 has their addresses refused. STUB_ROUTERS_LEFT=1 has
+# router containers in the project. STUB_SERVER_UNHEALTHY=1 fails the server's
+# health wait. STUB_NO_ROUTER_ROLE=1 leaves the routers' role's password out of
+# OpenBao.
 cat >"$HOST/lib.sh" <<'STUB'
 die() { echo "DIE: $*" >&2; exit 1; }
 listed() { [[ " $1 " == *" $2 "* ]]; }
@@ -69,17 +76,26 @@ filone_init() {
   FILONE_STATE_DIR="$STUB_STATE/state" FILONE_REVISIONS_DIR="$STUB_STATE/state/revisions"
   FILONE_BAO_MOUNT=filone IMPORT_SERVICE_RECOVERY_PUBLIC_KEY=ab
   COMPAT_ENABLED="$STUB_ENABLED" COMPAT_SUBNET=10.9.0.0/24
+  COMPAT_STORAGE_PUBLIC_ADDRESS=192.0.2.10 COMPAT_FETCH_PUBLIC_ADDRESS=192.0.2.11
+  CADDY_BIND_ADDRESS=192.0.2.1
+}
+COMPAT_ROUTERS=(compat-router-storage compat-router-fetch)
+compat_router_placeholders() { [ "${STUB_ROUTERS:-0}" = 1 ] || echo COMPAT_ROUTER_IMAGE; }
+compat_public_addresses_valid() {
+  [ "${STUB_BAD_ADDRESSES:-0}" != 1 ] || { echo "both are $1"; return 1; }
 }
 take_deploy_lock() { :; }
 bao_is_unsealed() { :; }
 is_mount_root() { [ "${STUB_DATA_UNMOUNTED:-0}" != 1 ]; }
 ESTATE_BUCKETS_BAO_FIELD=buckets
-bao_has() { return 1; }
+bao_has() { [ "$2" = db_password_router ] && [ "${STUB_NO_ROUTER_ROLE:-0}" != 1 ]; }
 bao_get() {
   log "bao $1#$2"
   case "$2" in
     ledger_dsn) echo 'host=ledger.example dbname=pandora user=pandora_storage_server sslmode=verify-full' ;;
     accounts_dsn) echo 'host=accounts.example dbname=pandora' ;;
+    db_password_storage_server) echo storage-password ;;
+    db_password_router) echo router-password ;;
     *) echo value ;;
   esac
 }
@@ -91,6 +107,7 @@ compat_pin() {
   case "$1" in
     COMPAT_SERVER_IMAGE) echo "registry.example/fork-server:v1@$digest" ;;
     COMPAT_PGBOUNCER_IMAGE) echo "registry.example/pgbouncer:1@$digest" ;;
+    COMPAT_ROUTER_IMAGE) echo "registry.example/ist1-router:v1@$digest" ;;
   esac
 }
 compat_containers() { [ "${STUB_RUNNING:-0}" != 1 ] || printf '%s\n' id-server id-pgbouncer; }
@@ -133,9 +150,15 @@ mark() {
 }
 compose_compat() {
   case "$1" in
-    ps) echo "id-$3" ;;
+    # Both routers at once is the removal's listing; one service is deploy_one's.
+    ps)
+      if [ "$#" -gt 3 ]; then
+        [ "${STUB_ROUTERS_LEFT:-0}" != 1 ] || printf '%s\n' id-router-storage id-router-fetch
+      else
+        echo "id-$3"
+      fi ;;
     up) log "compose $*"; log "addresses ${COMPAT_SERVER_ADDRESS:-} ${COMPAT_PGBOUNCER_ADDRESS:-}" ;;
-    pull) log "compose $*" ;;
+    pull | rm) log "compose $*" ;;
   esac
 }
 image_differs() { [ "$2" = compat-server ] && [ "${STUB_NEW_PIN:-0}" = 1 ]; }
@@ -154,7 +177,10 @@ forget_hash_on_change() {
   rm -f "$FILONE_STATE_DIR/$name.sha256"
 }
 unhealthy_containers() { :; }
-wait_healthy() { log "healthy $3"; }
+wait_healthy() {
+  [ "$3" != compat-server ] || [ "${STUB_SERVER_UNHEALTHY:-0}" != 1 ] || die "compat-server is unhealthy"
+  log "healthy $3"
+}
 stamp_deploy_success() { log "stamp $1"; }
 STUB
 
@@ -196,7 +222,10 @@ deploy() {
   shift 2
   case_count=$((case_count + 1))
   STUB_STATE="$WORK/case$case_count"
-  mkdir -p "$STUB_STATE/node" "$STUB_STATE/secrets/compat/server" "$STUB_STATE/state/revisions" \
+  # A router directory left from an earlier deploy, which a deploy without the
+  # routers removes.
+  mkdir -p "$STUB_STATE/node" "$STUB_STATE/secrets/compat/server" "$STUB_STATE/secrets/compat/router" \
+    "$STUB_STATE/state/revisions" \
     "$STUB_STATE/state/deploys" "$STUB_STATE/data"
   export COMPAT_DATA_DIR="$STUB_STATE/data"
   # What an earlier deploy recorded, so a case can see it forgotten.
@@ -220,7 +249,9 @@ before() { # before <pattern> <pattern>: both called, the first earlier
   [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
 }
 said() { grep -qF -- "$1" "$STUB_STATE/output"; }
+lacks() { ! grep -qF -- "$1" "$2"; } # lacks <text> <file>
 ALL=(compat-compat-pgbouncer compat-compat-ledger-pgbouncer compat-compat-server)
+ROUTERS=(compat-compat-router-storage compat-compat-router-fetch)
 
 echo "==> switched off"
 
@@ -286,6 +317,58 @@ check "gives the data directory to the shards' user before starting the server" 
   before '^chown 10001:10001 .*/data$' ' up .* compat-server$'
 check "starts the services on the fixed addresses from COMPAT_SUBNET" \
   called '^addresses 10.9.0.254 10.9.0.253$'
+check "says the routers are not configured" said "the server runs without them"
+check "reads none of the routers' secrets" not_called '^bao compat#router_'
+check "starts no router" not_called 'compat-router'
+check "leaves no router secrets" test ! -e "$STUB_STATE/secrets/compat/router"
+
+export STUB_ROUTERS=1 STUB_IMAGE_MISSING=1
+deploy "nothing deployed yet, the routers configured" true
+unset STUB_ROUTERS STUB_IMAGE_MISSING
+check "succeeds" test "$status" -eq 0
+check "renders the routers' certificate" called '^write router/cert.pem$'
+check "renders its key" called '^write router/key.pem$'
+check "renders the database password their lookups use" called '^write router/db-password$'
+check "gives them their read-only role's password" \
+  grep -qx router-password "$STUB_STATE/secrets/compat/router/db-password"
+check "has PgBouncer let their role in" \
+  grep -qx '"ist1_router_reader" "router-password"' "$STUB_STATE/secrets/compat/pgbouncer/userlist.txt"
+check "gives the routers' files to their user" called '^chown 10001:10001 .*/router/cert.pem'
+check "logs in once for both private images" test "$(grep -c '^login ' "$STUB_STATE/calls")" -eq 1
+check "pulls the routers' image" called '^pull registry.example/ist1-router:v1@'
+check "starts the storage router once the server is healthy" \
+  before '^healthy compat-server$' ' up .* compat-router-storage$'
+check "starts the fetch router once the server is healthy" \
+  before '^healthy compat-server$' ' up .* compat-router-fetch$'
+check "records both routers once they are healthy" \
+  before '^healthy compat-router-fetch$' '^record compat-compat-router-fetch$'
+check "stamps the deploy after the routers" before '^healthy compat-router-fetch$' '^stamp compat$'
+
+export STUB_ROUTERS=1 STUB_BAD_ADDRESSES=1
+deploy "the routers' addresses refused" true
+unset STUB_ROUTERS STUB_BAD_ADDRESSES
+check "fails" test "$status" -ne 0
+check "says why" said "the routers' addresses in nodes/test/node.env: both are 192.0.2.10"
+check "reads no secret" not_called '^bao '
+check "starts nothing" not_called ' up '
+check "keeps the retry" test -e "$STUB_STATE/state/compat-retry"
+
+export STUB_ROUTERS=1 STUB_NO_ROUTER_ROLE=1
+deploy "the routers configured, their role's password not in OpenBao" true
+unset STUB_ROUTERS STUB_NO_ROUTER_ROLE
+check "fails" test "$status" -ne 0
+check "says which field is missing" said "compat#db_password_router"
+check "starts nothing" not_called ' up '
+check "renders no router secret" not_called '^write router/'
+
+export STUB_NO_ROUTER_ROLE=1
+deploy "no routers, their role's password not in OpenBao" true
+unset STUB_NO_ROUTER_ROLE
+check "succeeds" test "$status" -eq 0
+check "leaves their role out of PgBouncer" \
+  lacks ist1_router_reader "$STUB_STATE/secrets/compat/pgbouncer/userlist.txt"
+check "keeps the server's roles in PgBouncer" \
+  grep -qx '"pandora_storage_server" "storage-password"' "$STUB_STATE/secrets/compat/pgbouncer/userlist.txt"
 
 export STUB_RUNNING=1 STUB_NETWORK_SUBNET=10.8.0.0/24
 deploy "the network left on another subnet" true "${ALL[@]}"
@@ -323,6 +406,33 @@ check "drains the running server before recreating it" \
   before '^drain filone-compat-server$' '^compose up -d --force-recreate --no-deps compat-server$'
 check "leaves the PgBouncers as they are" \
   called '^compose up -d --no-recreate --no-deps compat-pgbouncer$'
+
+export STUB_RUNNING=1 STUB_ROUTERS=1 STUB_RENDERED=cert.pem
+deploy "a new router certificate" true "${ALL[@]}" "${ROUTERS[@]}"
+unset STUB_RUNNING STUB_ROUTERS STUB_RENDERED
+check "succeeds" test "$status" -eq 0
+check "recreates the storage router" called '^compose up -d --force-recreate --no-deps compat-router-storage$'
+check "recreates the fetch router" called '^compose up -d --force-recreate --no-deps compat-router-fetch$'
+check "leaves the server as it is" called '^compose up -d --no-recreate --no-deps compat-server$'
+check "drains nothing" not_called '^drain '
+
+export STUB_RUNNING=1 STUB_ROUTERS=1 STUB_RENDERED=cert.pem STUB_SERVER_UNHEALTHY=1
+deploy "a new router certificate, and the server unhealthy" true "${ALL[@]}" "${ROUTERS[@]}"
+unset STUB_RUNNING STUB_ROUTERS STUB_RENDERED STUB_SERVER_UNHEALTHY
+check "fails" test "$status" -ne 0
+check "starts no router" not_called ' up .* compat-router-'
+check "leaves the storage router marked changed for the next pass" \
+  test ! -e "$STUB_STATE/state/compat-compat-router-storage.sha256"
+check "and the fetch router" test ! -e "$STUB_STATE/state/compat-compat-router-fetch.sha256"
+
+export STUB_RUNNING=1 STUB_ROUTERS_LEFT=1
+deploy "routers left, no longer configured" true "${ALL[@]}" "${ROUTERS[@]}"
+unset STUB_RUNNING STUB_ROUTERS_LEFT
+check "succeeds" test "$status" -eq 0
+check "removes both routers" called '^compose rm --stop --force compat-router-storage compat-router-fetch$'
+check "forgets their deploys" test ! -e "$STUB_STATE/state/compat-compat-router-storage.sha256"
+check "removes their secrets" test ! -e "$STUB_STATE/secrets/compat/router"
+check "leaves the server as it is" called '^compose up -d --no-recreate --no-deps compat-server$'
 
 export STUB_RUNNING=1 STUB_NEW_PIN=1 STUB_DRAIN_FAILS=1
 deploy "a new server pin, and the drain fails" true "${ALL[@]}"
