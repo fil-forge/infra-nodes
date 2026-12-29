@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/coreos/go-systemd/v22/journal"
 )
 
 const (
@@ -56,6 +58,9 @@ type Host struct {
 	// Answers says whether something listens on an address and port. Refused
 	// and not answered within three seconds both count as no.
 	Answers func(address, port string) bool
+	// Journal writes a line to the machine's journal, which the node's Alloy
+	// ships off the machine.
+	Journal func(message string) error
 
 	// BaoToken is what calls to OpenBao run under. The host token when empty.
 	BaoToken string
@@ -87,6 +92,7 @@ func New() *Host {
 		Sleep:    time.Sleep,
 		Now:      time.Now,
 		Answers:  answers,
+		Journal:  toJournal,
 		BaoToken: os.Getenv("BAO_TOKEN"),
 		env:      os.Environ(),
 		limits:   defaultBaoLimits,
@@ -236,4 +242,8 @@ func WriteDurably(path, content string, mode os.FileMode, owner func(path string
 		return err
 	}
 	return syncPath(filepath.Dir(path))
+}
+
+func toJournal(message string) error {
+	return journal.Send(message, journal.PriNotice, map[string]string{"SYSLOG_IDENTIFIER": "appliancectl"})
 }

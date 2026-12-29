@@ -51,7 +51,8 @@ type fakeHost struct {
 	clusterSystem   string
 	clusterTimeline string
 
-	peerAnswers bool // the other machine's Postgres port answers
+	peerAnswers bool     // the other machine's Postgres port answers
+	journal     []string // lines sent to the machine's journal
 
 	holdsRole bool
 	baoLeads  bool
@@ -303,6 +304,13 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", bao.Listener.Addr().String())
 	}
 	h.Answers = func(string, string) bool { return f.peerAnswers }
+	h.Journal = func(message string) error {
+		if f.fail["journal"] {
+			return errors.New("the journal is down")
+		}
+		f.journal = append(f.journal, message)
+		return nil
+	}
 	h.Run = func(c node.Command) node.Result {
 		if c.Name == "bash" {
 			return run(c) // reads the configuration
@@ -368,6 +376,31 @@ func TestPromote(t *testing.T) {
 			if !strings.Contains(out.String(), says) {
 				t.Errorf("output lacks %q:\n%s", says, out)
 			}
+		}
+	})
+
+	t.Run("sends where the standby stood to the journal, which leaves the machine", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"postgres promote: machine b promoted: received 0/5000060, replayed 0/5000060, timeline 3"}
+		if !reflect.DeepEqual(f.journal, want) {
+			t.Errorf("journal = %q, want %q", f.journal, want)
+		}
+	})
+
+	t.Run("promotes with a warning when the journal does not take the record", func(t *testing.T) {
+		m, f, out := aStandby(t)
+		f.fail["journal"] = true
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := record(t, f); !strings.Contains(got, "received 0/5000060") {
+			t.Errorf("record = %q, want the positions", got)
+		}
+		if says := "warning: the record did not reach the journal (the journal is down)"; !strings.Contains(out.String(), says) {
+			t.Errorf("output lacks %q:\n%s", says, out)
 		}
 	})
 

@@ -1179,6 +1179,19 @@ Each switch is one line in the unit's journal, and a run that changes nothing pr
 infra-central alerts on a primary that commits alone, a stale report, a slot past 80% of its cap,
 and a standby that is far behind its primary.
 
+### A Postgres promotion's record
+
+`appliancectl postgres promote` records where the standby stood before it promotes: the WAL position
+it had received, the position it had replayed, and its timeline. After a failover the positions say
+what the lost primary may have committed alone. The record is one line in `postgres-promotions.log`
+on the promoted machine's control volume, and the same line in that machine's journal:
+
+```logql
+{job="journal"} |= "postgres promote: machine"
+```
+
+A promotion whose line did not reach the journal says so on the terminal and still writes the file.
+
 ### The Postgres WAL archive
 
 Two textfile metrics files report the archive on a node whose `platform/versions.env` turns

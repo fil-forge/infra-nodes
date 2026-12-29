@@ -143,16 +143,18 @@ func waitForPosition(h *node.Host, after, received string) error {
 }
 
 // recordPromotion appends where the standby stood to postgres-promotions.log on
-// the control volume. The positions say what a primary that had fallen back to
-// asynchronous replication may have committed alone.
+// the control volume and sends it to the journal, which leaves the machine. The
+// positions say what a primary that had fallen back to asynchronous replication
+// may have committed alone.
 func recordPromotion(h *node.Host, st state) error {
 	path := filepath.Join(h.ControlDir, "postgres-promotions.log")
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("could not write %s: %w", path, err)
 	}
-	_, err = fmt.Fprintf(file, "%s machine %s promoted: received %s, replayed %s, timeline %s\n",
-		h.Now().UTC().Format("2006-01-02T15:04:05Z"), h.Machine, orNothing(st.received), orNothing(st.replayed), st.timeline)
+	record := fmt.Sprintf("machine %s promoted: received %s, replayed %s, timeline %s",
+		h.Machine, orNothing(st.received), orNothing(st.replayed), st.timeline)
+	_, err = fmt.Fprintf(file, "%s %s\n", h.Now().UTC().Format("2006-01-02T15:04:05Z"), record)
 	if err == nil {
 		err = file.Sync()
 	}
@@ -161,6 +163,10 @@ func recordPromotion(h *node.Host, st state) error {
 	}
 	if err != nil {
 		return fmt.Errorf("could not write %s: %w", path, err)
+	}
+	// The file is the record. A journal that is down does not stop a failover.
+	if err := h.Journal("postgres promote: " + record); err != nil {
+		fmt.Fprintf(h.Err, "  warning: the record did not reach the journal (%v); it is in %s\n", err, path)
 	}
 	return nil
 }
