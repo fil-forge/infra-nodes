@@ -1263,3 +1263,18 @@ func TestPullStopsRsyncWhenTheDiskFallsUnderItsReserve(t *testing.T) {
 		t.Errorf("the stamp changed to %q", got)
 	}
 }
+
+func TestPullStopsRsyncWhenTheDiskCanNoLongerBeMeasured(t *testing.T) {
+	m := trusted(t, "b")
+	measured := false
+	m.host.FreeBytes = func(string) (uint64, error) {
+		if measured {
+			return 0, errors.New("input/output error")
+		}
+		measured = true
+		return 1 << 50, nil
+	}
+	m.rsyncHangs = true
+	m.refuses(m.run(Pull), "could not be measured: input/output error")
+	m.hasFile(pulled, false)
+}

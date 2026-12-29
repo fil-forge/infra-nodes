@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
@@ -283,13 +282,17 @@ func (p *pass) run(peer node.Peer) error {
 	// The pass is stopped once the disk falls under the reserve, or can no
 	// longer be measured.
 	ctx, stop := context.WithCancel(context.Background())
-	var low atomic.Bool
+	var stopped error
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
 		for {
-			if free, err := h.FreeBytes(data); err != nil || free < reserveBytes {
-				low.Store(true)
+			if free, err := h.FreeBytes(data); err != nil {
+				stopped = fmt.Errorf("the free space of the data directory %s could not be measured: %w", data, err)
+			} else if free < reserveBytes {
+				stopped = fmt.Errorf("the data directory %s fell under its reserve of %d GiB free", data, reserveBytes>>30)
+			}
+			if stopped != nil {
 				stop()
 				return
 			}
@@ -306,8 +309,8 @@ func (p *pass) run(peer node.Peer) error {
 	if match := transferredPattern.FindStringSubmatch(r.Stdout); match != nil {
 		p.received, _ = strconv.ParseInt(match[1], 10, 64)
 	}
-	if low.Load() {
-		return fmt.Errorf("stopped the pass: the data directory %s fell under its reserve of %d GiB free", data, reserveBytes>>30)
+	if stopped != nil {
+		return fmt.Errorf("stopped the pass: %w", stopped)
 	}
 	if err := failed(r); err != nil {
 		return err
