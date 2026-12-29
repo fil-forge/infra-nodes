@@ -62,6 +62,12 @@ stamp_postgres_wal
 # it only reads and warns (scripts/host/lib/walg.sh).
 stamp_postgres_archive
 
+# And whether each running container runs the image its deploy unit pins,
+# compared with the pins each unit was last deployed from. Here, under the lock
+# and before the checkout moves, so it never reads a deploy halfway through. It
+# only reads and warns (scripts/host/lib/pinned-images.sh).
+stamp_pinned_images
+
 # --- 1. Update the checkout -------------------------------------------------
 
 # Refuse to clobber hand edits. The reset below would discard uncommitted

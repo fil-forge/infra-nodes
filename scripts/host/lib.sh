@@ -682,6 +682,11 @@ take_deploy_lock() {
 # shellcheck source=lib/replication.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/replication.sh"
 
+# --- Pinned images ---------------------------------------------------------
+
+# shellcheck source=lib/pinned-images.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/pinned-images.sh"
+
 # --- Rendering -------------------------------------------------------------
 
 # Substitute ${NAME} in a template from the environment, writing the result into
