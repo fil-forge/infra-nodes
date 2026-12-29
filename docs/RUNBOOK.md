@@ -1017,6 +1017,13 @@ The node reaches its database in central's VPC over a site-to-site VPN, which
 `scripts/host/setup-vpn.sh` sets up. [Set up the database VPN](runbook/set-up-database-vpn.md)
 gives its inputs, how to run it, check it and take it off the node.
 
+##### The legacy account database link
+
+The IST-1 compatibility server reaches the legacy account database over Tailscale, which
+`scripts/host/setup-legacy-db-link.sh` sets up.
+[Set up the link to the legacy account database](runbook/set-up-legacy-db-link.md) says what the far
+site needs, how to run it, check it and take it off the node.
+
 ##### The import service
 
 The node runs the import service, which `scripts/host/deploy-import.sh` deploys.
