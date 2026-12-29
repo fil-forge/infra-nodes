@@ -57,6 +57,7 @@ reconcile never opens.
   that claimed the role since it last pulled. A copy is never the source.
 
 To stop trusting a machine, delete its two committed files; the next reconcile pass of the other
-machine removes the trust. To replace a machine's key, delete `/etc/fil-one/blob-sync-key` and
-`blob-sync-key.pub` on it, run `keygen` again and commit what it prints. That machine's pulls fail
-until the other one has reconciled the commit.
+machine removes the trust. Deleting the node's whole `machines/` directory removes it on both. To
+replace a machine's key, delete `/etc/fil-one/blob-sync-key` and `blob-sync-key.pub` on it, run
+`keygen` again and commit what it prints. That machine's pulls fail until the other one has
+reconciled the commit.

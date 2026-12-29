@@ -379,6 +379,8 @@ func TestInstallRemovesItsFilesWhereThePeerIsNotTrusted(t *testing.T) {
 		}, "object storage"},
 		"a node with one machine": {func(m *machine) { os.RemoveAll(m.path("checkout/nodes/staging/test/machines/a")) },
 			"no other machine"},
+		"a node that lost its machines directory": {func(m *machine) { os.RemoveAll(m.path("checkout/nodes/staging/test/machines")) },
+			"no other machine"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMachine(t, "b")

@@ -158,10 +158,13 @@ fi
 sync_postgres_sync_timer
 
 # On a node with machines, trust the keys its other machine committed for the
-# blob sync, or remove that trust where blobs are not synced. A failure is a
-# warning: the installed appliancectl may be older than this checkout.
-if [ -n "$FILONE_MACHINE_DIR" ] && command -v appliancectl >/dev/null &&
-  ! appliancectl blob-sync install; then
+# blob sync, or remove that trust where blobs are not synced. On a node that
+# lost its machines/ directory too, while the file install wrote is still there.
+# A failure is a warning: the installed appliancectl may be older than this
+# checkout.
+if { [ -n "$FILONE_MACHINE_DIR" ] ||
+  grep -qs '^# Written by appliancectl blob-sync install' /root/.ssh/authorized_keys2; } &&
+  command -v appliancectl >/dev/null && ! appliancectl blob-sync install; then
   echo "WARNING: the blob sync's keys could not be installed. See above." >&2
 fi
 
