@@ -137,6 +137,15 @@ if [ -n "$FILONE_MACHINE_DIR" ] &&
   fi
 fi
 
+# On a node with the link to the legacy account database, load the firewall table
+# that confines it, so a table flushed by hand is loaded again. That database's
+# connections have no TLS, and the table keeps them inside the tunnel. A failure
+# is a warning: Piri, Ingot and the import service are not involved.
+if [ -e /etc/fil-one/legacy-db-link.conf ] &&
+  ! "$FILONE_CHECKOUT/scripts/host/setup-legacy-db-link.sh" firewall; then
+  echo "WARNING: the legacy account database link's firewall table could not be loaded; setup-legacy-db-link.sh status says what is wrong. See above." >&2
+fi
+
 # The timer that keeps a synchronous Postgres from waiting for ever on a
 # standby that is away. Here, ahead of the deploys: one that hangs on such
 # commits would otherwise keep every pass from reaching it.

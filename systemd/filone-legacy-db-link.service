@@ -18,3 +18,5 @@ TimeoutStartSec=60
 
 [Install]
 WantedBy=multi-user.target
+# So Tailscale stays down when the table cannot be loaded.
+RequiredBy=tailscaled.service

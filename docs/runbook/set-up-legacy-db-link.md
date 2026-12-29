@@ -28,14 +28,15 @@ within 15 minutes. The machine joins under its tag, so its login does not expire
 stored for it.
 
 No container may use the link until the script is given the one address that may, which is
-compat-pgbouncer's. `deploy-compat.sh` prints that address. Run the script again with it:
+compat-pgbouncer's fixed address on the compatibility server's Docker network. Run the script again
+with it:
 
 ```sh
 LEGACY_DB_CLIENT_ADDRESS=<compat-pgbouncer's address> scripts/host/setup-legacy-db-link.sh
 ```
 
 Both values are kept in `/etc/fil-one/legacy-db-link.conf`, so a later run needs only the one that
-changes.
+changes. Setting `LEGACY_DB_CLIENT_ADDRESS` to nothing takes the client off again.
 
 ## Check it
 
@@ -53,7 +54,8 @@ The database's connections have no TLS, so they must never leave outside the tun
 table `filone_legacy_db` drops traffic for the database on every interface but `tailscale0`,
 including while Tailscale is down. It also admits only the client's address into the tunnel, and
 lets nothing in the tailnet open a connection to the appliance.
-`filone-legacy-db-link.service` loads it at boot, before Docker and Tailscale start.
+`filone-legacy-db-link.service` loads it at boot, before Docker and Tailscale start, and
+Tailscale stays down if that fails. Reconcile loads it again on every pass.
 
 Tailscale's own firewall rules and DNS are off, so it changes nothing in Docker's or UFW's chains or
 in the host's resolver.
@@ -64,5 +66,5 @@ in the host's resolver.
 scripts/host/setup-legacy-db-link.sh down
 ```
 
-Switch the compatibility server off first: it has no other way to its accounts. This logs the
+Switch the compatibility server off first; the command refuses while its PgBouncer runs. It logs the
 machine out, stops Tailscale, and removes the table and the settings. The package stays installed.

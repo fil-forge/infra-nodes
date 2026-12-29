@@ -282,6 +282,7 @@ ENV
   write_deploy_stub deploy-rag.sh
   write_deploy_stub deploy-import.sh
   write_deploy_stub import-firewall.sh
+  write_deploy_stub setup-legacy-db-link.sh
   write_deploy_stub openbao-firewall.sh
   write_deploy_stub openbao-peer-cert.sh
   write_deploy_stub active-role.sh

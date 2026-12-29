@@ -80,6 +80,10 @@ cat >"$BIN/sha256sum" <<'STUB'
 #!/usr/bin/env bash
 [ ! -e "$STUB_STATE/wrong-key" ]
 STUB
+cat >"$BIN/docker" <<'STUB'
+#!/usr/bin/env bash
+[ -e "$STUB_STATE/compat-running" ] && echo true
+STUB
 # The connection to the database.
 cat >"$BIN/timeout" <<'STUB'
 #!/usr/bin/env bash
@@ -116,6 +120,9 @@ new_case() {
   cat >"$CASE/tailscale" <<'STUB'
 #!/usr/bin/env bash
 echo "tailscale $*" >>"$STUB_STATE/calls"
+if [ "$1" = up ]; then
+  [ -z "${FILONE_DEPLOY_LOCK_HELD:-}" ] && ! { : >&9; } 2>/dev/null || echo "lock held" >>"$STUB_STATE/calls"
+fi
 case "$1" in
   up) [ ! -e "$STUB_STATE/no-approval" ] ;;
   status) echo '{"BackendState": "'"$(cat "$STUB_STATE/backend" 2>/dev/null || echo Running)"'"}' ;;
@@ -164,6 +171,7 @@ check "admits the client alone" loaded_has "elements = { $CLIENT }"
 check "keeps database traffic off every other interface" loaded_has "ip daddr $DB oifname != \"tailscale0\" drop"
 check "joins under the tag, with Tailscale's firewall and DNS off" \
   called '^tailscale up .*--advertise-tags=tag:appliance .*--accept-dns=false --netfilter-mode=off --shields-up'
+check "waits for the sign-in without the deploy lock" not_called '^lock held'
 check "enables the boot unit" called '^systemctl enable filone-legacy-db-link.service'
 check "connects to the database" called "^connect $DB\$"
 check "says so" said "answers over the tailnet"
@@ -172,6 +180,11 @@ run_link
 check "a second run without inputs succeeds" succeeded
 check "and keeps the client" loaded_has "elements = { $CLIENT }"
 check "and installs nothing" not_called '^apt-get'
+run_link LEGACY_DB_CLIENT_ADDRESS=198.51.100.8 status
+check "status fails when the table admits another client" said "admits another client"
+run_link LEGACY_DB_CLIENT_ADDRESS=
+check "an empty client succeeds" succeeded
+check "and takes the client off" loaded_lacks elements
 
 new_case "no client yet"
 run_link LEGACY_DB_ADDRESS=$DB
@@ -229,6 +242,11 @@ check "firewall loads it again" succeeded
 
 new_case "down"
 run_link LEGACY_DB_ADDRESS=$DB
+touch "$STUB_STATE/compat-running"
+run_link down
+check "refuses while the client runs" failed
+check "and keeps the table" test -e "$STUB_STATE/nft-loaded"
+rm "$STUB_STATE/compat-running"
 run_link down
 check "succeeds" succeeded
 check "logs out" called '^tailscale logout'

@@ -16,7 +16,8 @@
 #
 # The first run prints a sign-in link, and waits until a tailnet admin approves
 # it. The node joins under the tag tag:appliance, so its login does not expire
-# and no key is ever stored for it.
+# and no key is ever stored for it. reconcile.sh loads the table again on every
+# pass, and tailscaled does not start at boot when it cannot be loaded.
 #
 # Two inputs, from the environment, because this repository is public. Each is
 # kept in /etc/fil-one/legacy-db-link.conf, and a later run that does not set
@@ -25,7 +26,7 @@
 #   LEGACY_DB_ADDRESS          the database's IPv4 address
 #   LEGACY_DB_CLIENT_ADDRESS   the one container address that may use the link,
 #                              compat-pgbouncer's; until it is set no container
-#                              may
+#                              may, and setting it empty takes the client off
 #
 # Tailscale runs with its own firewall rules off, so it adds nothing to Docker's
 # or UFW's chains, and with its DNS off. The nftables table filone_legacy_db is
@@ -45,6 +46,7 @@ NFT_TABLE=filone_legacy_db
 UNIT=filone-legacy-db-link.service
 LINK=tailscale0
 TAG=tag:appliance
+CLIENT_CONTAINER=filone-compat-pgbouncer
 
 APT_LIST=/etc/apt/sources.list.d/tailscale.list
 APT_KEYRING=/usr/share/keyrings/tailscale-archive-keyring.gpg
@@ -78,7 +80,7 @@ conf_value() { # conf_value <NAME>
 # The environment's value first, then the one a previous run kept.
 load_conf() {
   LEGACY_DB_ADDRESS="${LEGACY_DB_ADDRESS:-$(conf_value LEGACY_DB_ADDRESS)}"
-  LEGACY_DB_CLIENT_ADDRESS="${LEGACY_DB_CLIENT_ADDRESS:-$(conf_value LEGACY_DB_CLIENT_ADDRESS)}"
+  LEGACY_DB_CLIENT_ADDRESS="${LEGACY_DB_CLIENT_ADDRESS-$(conf_value LEGACY_DB_CLIENT_ADDRESS)}"
   [ -n "$LEGACY_DB_ADDRESS" ] || die "LEGACY_DB_ADDRESS is not set, and $CONF does not hold it"
   is_ipv4_address "$LEGACY_DB_ADDRESS" ||
     die "LEGACY_DB_ADDRESS is '$LEGACY_DB_ADDRESS', not an IPv4 address"
@@ -203,6 +205,10 @@ status() {
     die "nftables table $NFT_TABLE is missing; '$(basename "$0") firewall' loads it"
   [ "$(grep -c "ip daddr $LEGACY_DB_ADDRESS oifname != \"$LINK\" drop" <<<"$listing")" -eq 2 ] ||
     die "nftables table $NFT_TABLE has lost its rules; '$(basename "$0") firewall' loads them"
+  local wanted=""
+  [ -z "$LEGACY_DB_CLIENT_ADDRESS" ] || wanted="elements = { $LEGACY_DB_CLIENT_ADDRESS }"
+  [ "$(sed -n 's/^[[:space:]]*\(elements = .*\)$/\1/p' <<<"$listing")" = "$wanted" ] ||
+    die "the loaded table admits another client than '$LEGACY_DB_CLIENT_ADDRESS'; '$(basename "$0") firewall' loads it again"
   state="$(tailscale status --json 2>/dev/null |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["BackendState"])' 2>/dev/null)" || state=unknown
   [ "$state" = Running ] || die "Tailscale's state is $state, not Running"
@@ -223,6 +229,9 @@ status() {
 
 down() {
   take_deploy_lock
+  # Without the table, its connections would leave outside the tunnel in clear.
+  ! container_running "$CLIENT_CONTAINER" ||
+    die "$CLIENT_CONTAINER is running and uses this link; switch the compatibility server off first"
   if command -v tailscale >/dev/null; then
     # Logging out needs the tailnet's servers. The daemon stops either way.
     tailscale logout || echo "  could not log out; remove this machine in the tailnet's admin console"
