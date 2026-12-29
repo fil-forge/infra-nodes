@@ -284,15 +284,19 @@ func checkBlobCopy(h *node.Host) (string, error) {
 		return "", errDoesNotApply // the Piris keep their blobs in object storage
 	}
 	until, seeding := blobsync.ReadCopy(h)
+	held := blobsync.DescribeHold(h)
+	if held != "" {
+		held = "; " + held
+	}
 	switch {
 	case seeding:
-		return "", errors.New("the copy has never been complete, or is being built again")
+		return "", errors.New("the copy has never been complete, or is being built again" + held)
 	case until.IsZero():
 		return "", errors.New("blob-sync-pulled does not say up to when the copy is complete")
 	case isAhead(h.Now(), until):
 		return "", fmt.Errorf("the copy is recorded as complete up to %s, which is in the future", formatTime(until))
 	case !isFresh(h.Now(), until, blobCopyAge):
-		return "", fmt.Errorf("the copy is complete only up to %s", formatTime(until))
+		return "", fmt.Errorf("the copy is complete only up to %s%s", formatTime(until), held)
 	}
 	return "complete up to " + formatTime(until), nil
 }

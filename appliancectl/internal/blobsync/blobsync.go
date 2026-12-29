@@ -31,9 +31,9 @@ func seedingMarker(h *node.Host) string { return filepath.Join(h.ControlDir, "bl
 // serves blobs. It is on the control volume too, and nothing here removes it.
 func holdMarker(h *node.Host) string { return filepath.Join(h.ControlDir, "blob-sync-hold") }
 
-// describeHold says that the sync is held on this machine and how to resume it,
+// DescribeHold says that the sync is held on this machine and how to resume it,
 // or "" when it is not. A marker that cannot be read counts: a pass deletes.
-func describeHold(h *node.Host) string {
+func DescribeHold(h *node.Host) string {
 	if _, err := os.Lstat(holdMarker(h)); os.IsNotExist(err) {
 		return ""
 	}

@@ -156,7 +156,7 @@ func peerState(h *node.Host, peer node.Peer) (string, error) {
 
 func (p *pass) run(peer node.Peer) error {
 	h := p.h
-	if held := describeHold(h); held != "" {
+	if held := DescribeHold(h); held != "" {
 		p.exit = exitHeld
 		return fmt.Errorf("the pass copied and deleted nothing: %s", held)
 	}

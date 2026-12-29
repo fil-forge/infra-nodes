@@ -1074,7 +1074,7 @@ checks every five minutes whether it could take it, from `filone-standby-check.t
 | `images` | every image pinned in the node's `apps/versions.env` is on the machine. A pin that is empty or `PLACEHOLDER` is left out |
 | `certificates` | `caddy_certs.prom` is less than an hour old, and Caddy serves a certificate that has not expired for every host in it. The machine's own OpenBao peer certificate has not expired either |
 | `storage` | the data directory is mounted and has the 50 GiB free that the blob sync keeps in reserve. Where it is on ZFS, its pool is `ONLINE` |
-| `blob_copy` | the machine's copy of the Piri blobs is not seeding, and is complete up to less than 15 minutes ago. Missing on a node whose Piris keep their blobs in object storage |
+| `blob_copy` | the machine's copy of the Piri blobs is not seeding, and is complete up to less than 15 minutes ago. When an operator [holds the sync](runbook/sync-piri-blobs.md#hold-the-sync) on the machine, the reason says so. Missing on a node whose Piris keep their blobs in object storage |
 
 Two limits:
 

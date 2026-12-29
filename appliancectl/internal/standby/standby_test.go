@@ -487,6 +487,14 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"an empty stamp":           {"blob_copy", func(m *machine) { m.write(pulled, "") }, "blob-sync-pulled does not say up to when the copy is complete"},
 		"a copy complete up to the future": {"blob_copy", func(m *machine) { m.recordCopy(-2 * time.Minute) },
 			", which is in the future"},
+		"a copy 15 minutes behind while the sync is held": {"blob_copy", func(m *machine) {
+			m.recordCopy(15 * time.Minute)
+			m.write("control/blob-sync-hold", "")
+		}, "; the blob sync is held on machine "},
+		"a copy never complete while the sync is held": {"blob_copy", func(m *machine) {
+			m.remove(pulled)
+			m.write("control/blob-sync-hold", "")
+		}, "; the blob sync is held on machine "},
 		"a copy 15 minutes behind": {"blob_copy", func(m *machine) { m.recordCopy(15 * time.Minute) }, "the copy is complete only up to "},
 	} {
 		t.Run(name, func(t *testing.T) {
