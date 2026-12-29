@@ -400,18 +400,13 @@ func TestInstallRemovesItsFilesWhereThePeerIsNotTrusted(t *testing.T) {
 
 func TestInstallRecordsTheClaimOfAMachineThatHoldsTheRoleWithoutOne(t *testing.T) {
 	m := newMachine(t, "b")
-	// It took the role before claims were recorded, and pulled before that.
+	// It took the role before claims were recorded.
 	m.active = true
-	m.at("blob-sync-pulled", 10)
 	if err := m.run(Install); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := os.Stat(m.path("control/active-role-claimed"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pulled, _ := os.Stat(m.path("control/blob-sync-pulled")); !claimed.ModTime().After(pulled.ModTime()) {
-		t.Error("the claim is not newer than the last pull")
+	if !exists(m.path("control/active-role-claimed")) {
+		t.Error("recorded no claim")
 	}
 }
 
@@ -457,6 +452,11 @@ func TestServeHandsThePeerTheStoresOfTheMachineThatRanTheAppsLast(t *testing.T) 
 			m.at("active-role-claimed", 5)
 		},
 		"a machine that claimed the role and never pulled": func(m *machine) { m.at("active-role-claimed", 5) },
+		// Its clock was set back between the pull and the claim.
+		"a machine whose claim reads as older than its last pull": func(m *machine) {
+			m.at("active-role-claimed", 10)
+			m.at("blob-sync-pulled", 5)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMachine(t, "a")
@@ -482,10 +482,6 @@ func TestServeRefuses(t *testing.T) {
 		message  string
 	}{
 		"a machine that never held the role": {func(*machine) {}, pulls, "did not run the apps last"},
-		"a machine that pulled since it last claimed the role": {func(m *machine) {
-			m.at("active-role-claimed", 10)
-			m.at("blob-sync-pulled", 5)
-		}, pulls, "did not run the apps last"},
 		"a machine whose first copy never finished": {func(m *machine) {
 			m.active = true
 			m.at("blob-sync-seeding", 5)

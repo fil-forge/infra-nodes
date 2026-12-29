@@ -141,8 +141,9 @@ func (h *Host) DataDir() string {
 	return h.path("/mnt/fil-one/data")
 }
 
-// ClaimRecord is rewritten by every claim of the active role, before the apps
-// gate opens: the machine that claimed last is the one that ran the apps last.
+// ClaimRecord is written by every claim of the active role, before the apps gate
+// opens, and removed by a blob-sync pull that succeeds: a machine that has it ran
+// the apps since its blobs were last a copy.
 // record_claim in scripts/host/lib.sh writes the same file.
 func (h *Host) ClaimRecord() string { return filepath.Join(h.ControlDir, "active-role-claimed") }
 

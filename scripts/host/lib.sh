@@ -277,9 +277,9 @@ ensure_apps_gate() {
   fi
 }
 
-# Record a claim of the active role, before the apps gate opens: the machine
-# that claimed last is the one that ran the apps last, and appliancectl
-# blob-sync takes that machine's Piri blobs for the node's.
+# Record a claim of the active role, before the apps gate opens: appliancectl
+# blob-sync takes the Piri blobs of a machine that has the record for the
+# node's, and removes it once a pull has made them a copy.
 record_claim() {
   local record="$FILONE_CONTROL_DIR/active-role-claimed"
   date -u +%Y-%m-%dT%H:%M:%SZ >"$record" || die "could not write $record"

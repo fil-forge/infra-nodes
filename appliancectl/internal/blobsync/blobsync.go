@@ -21,12 +21,9 @@ var Commands = map[string]func(*node.Host) error{
 
 const runbook = "docs/runbook/sync-piri-blobs.md"
 
-// Written on the control volume, so that they outlast a reboot.
-//
-// pulledStamp is rewritten by every pull that succeeds. seedingMarker exists
-// from this machine's first pull until its first one that succeeds: its copy is
-// partial until then.
-func pulledStamp(h *node.Host) string   { return filepath.Join(h.ControlDir, "blob-sync-pulled") }
+// seedingMarker exists from this machine's first pull until its first one that
+// succeeds: its copy is partial until then. It is on the control volume, so that
+// it outlasts a reboot.
 func seedingMarker(h *node.Host) string { return filepath.Join(h.ControlDir, "blob-sync-seeding") }
 
 func exists(path string) bool {
@@ -67,18 +64,12 @@ func ranAppsLast(h *node.Host) (bool, error) {
 	return claimedSincePull(h)
 }
 
+// claimedSincePull reads no clock: a claim writes its record, and a pull that
+// succeeds removes it.
 func claimedSincePull(h *node.Host) (bool, error) {
-	claimed, err := os.Stat(h.ClaimRecord())
+	_, err := os.Stat(h.ClaimRecord())
 	if os.IsNotExist(err) {
 		return false, nil
-	} else if err != nil {
-		return false, err
 	}
-	pulled, err := os.Stat(pulledStamp(h))
-	if os.IsNotExist(err) {
-		return true, nil
-	} else if err != nil {
-		return false, err
-	}
-	return claimed.ModTime().After(pulled.ModTime()), nil
+	return err == nil, err
 }
