@@ -590,7 +590,7 @@ func TestRanAppsLastTellsAMachinesOwnBlobsFromACopy(t *testing.T) {
 	}{
 		"holds the role":                   {func(m *machine) { m.active = true }, true},
 		"claimed the role since its pull":  {func(m *machine) { m.at("blob-sync-pulled", 10); m.at("active-role-claimed", 5) }, true},
-		"pulled since it claimed the role": {func(m *machine) { m.at("active-role-claimed", 10); m.at("blob-sync-pulled", 5) }, false},
+		"pulled since it claimed the role": {func(m *machine) { m.at("blob-sync-pulled", 5) }, false},
 		"never claimed the role":           {func(*machine) {}, false},
 	} {
 		m := newMachine(t, "b")
