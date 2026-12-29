@@ -250,7 +250,8 @@ func findPublicName(h *node.Host, limit time.Duration) (string, error) {
 }
 
 // askPublicEndpoint asks which machine answers a client. A server that takes the
-// connection has answered, whatever becomes of the request.
+// connection has answered, whatever becomes of the request. Without a connection
+// tried to an address, nothing was asked.
 func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 	// At most half the time, so that the connection gets the other half.
 	host, err := findPublicName(h, time.Until(by)/2)
@@ -270,13 +271,21 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 		}
 		return conn, err
 	}
-	// GotConn comes after the TLS handshake.
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { secured.Store(true) }})
+	var tried atomic.Pointer[time.Time] // when the first connection to an address was
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		ConnectStart: func(string, string) {
+			now := time.Now()
+			tried.CompareAndSwap(nil, &now)
+		},
+		// GotConn comes after the TLS handshake.
+		GotConn: func(httptrace.GotConnInfo) { secured.Store(true) },
+	})
 	status, err := readNodeStatus(ctx, client, host)
 	var other otherAnswer
 	var unresolved *net.DNSError
 	var untrusted *tls.CertificateVerificationError
 	late := errors.Is(err, context.DeadlineExceeded)
+	first := tried.Load()
 	switch {
 	case errors.As(err, &other):
 		return "", err
@@ -290,8 +299,13 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 		return "", otherAnswer{fmt.Errorf("%s accepts connections and did not finish the TLS handshake: %w", host, err)}
 	case errors.As(err, &unresolved):
 		return "", notAsked{fmt.Errorf("could not find the public name's address: %w", unresolved)}
+	// A lost SYN is sent again after a second, so silence counts after two.
+	case late && (first == nil || by.Sub(*first) < limit/5):
+		return "", notAsked{fmt.Errorf("DNS gave no address for %s in time to try it", host)}
 	case late:
 		return "", errors.New("no answer")
+	case err != nil && first == nil:
+		return "", notAsked{fmt.Errorf("could not try the public name: %w", err)}
 	case err != nil:
 		return "", err
 	}

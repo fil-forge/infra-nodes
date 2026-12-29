@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -323,6 +324,9 @@ func TestStatusDoesNotCallAPublicNameDownThatItCouldNotAsk(t *testing.T) {
 			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "PIRI_HOSTNAME_SUFFIX", "ANY", 1))
 		}, "could not work out the public name: nodes/staging/test/node.env has no PIRI_HOSTNAME_SUFFIX"},
 		"DNS gives no address": {func(m *machine) { m.noAddress = true }, "could not find the public name's address: lookup " + piriHost + ": no such host"},
+		"DNS never answers":    {func(m *machine) { m.resolver = listenSilently(m.t) }, "DNS gave no address for " + piriHost + " in time to try it"},
+		"DNS answers too late to wait for a connection": {func(m *machine) { m.lateAddress = true },
+			"DNS gave no address for " + piriHost + " in time to try it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -342,6 +346,23 @@ func TestStatusDoesNotCallAPublicNameDownThatItCouldNotAsk(t *testing.T) {
 			}
 		})
 	}
+}
+
+// listenSilently starts a DNS server that takes questions and never answers.
+func listenSilently(t *testing.T) string {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	go func() {
+		for buffer := make([]byte, 512); ; {
+			if _, _, err := conn.ReadFrom(buffer); err != nil {
+				return
+			}
+		}
+	}()
+	return conn.LocalAddr().String()
 }
 
 func setShortLimit(t *testing.T) {

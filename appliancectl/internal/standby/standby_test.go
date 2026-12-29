@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,6 +66,8 @@ type machine struct {
 	unreachable  []string // addresses nothing answers at
 	composeFails bool
 	noAddress    bool   // DNS gives the public name no address
+	lateAddress  bool   // DNS gives it just before the question ends
+	resolver     string // the DNS server that is asked for it, when set
 	entryTLS     string // "stalls" or "closes" once it has taken the connection
 	entryText    string // in place of a document
 	entryStatus  int    // the HTTP status it answers with in place of a document
@@ -199,6 +202,7 @@ func newMachine(t *testing.T) *machine {
 		server := api
 		switch {
 		case slices.Contains(m.unreachable, address):
+			tryAddress(ctx, address)
 			return nil, errors.New("connection refused")
 		case network == "unix" && address == m.path("run/fil-one/bao/api.sock") && !m.baoDown:
 		case network == "tcp" && (address == peerAddress || address == chainHost+":443" || address == registrarHost+":443"):
@@ -207,7 +211,16 @@ func newMachine(t *testing.T) *machine {
 			if m.noAddress {
 				return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "no such host", Name: piriHost, IsNotFound: true}}
 			}
-			if m.hangs == "connection to the entry point" {
+			if m.resolver != "" {
+				return (&net.Dialer{Resolver: &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "udp", m.resolver)
+				}}}).DialContext(ctx, network, address)
+			}
+			if m.lateAddress {
+				time.Sleep(limit * 7 / 10) // the question ends at 8/10
+			}
+			if m.lateAddress || m.hangs == "connection to the entry point" {
+				tryAddress(ctx, address)
 				<-ctx.Done()
 				return nil, ctx.Err()
 			}
@@ -246,6 +259,14 @@ func newMachine(t *testing.T) *machine {
 	}
 	m.host = h
 	return m
+}
+
+// tryAddress tells the trace of a request that a connection is tried, as
+// net.Dialer does once it has an address.
+func tryAddress(ctx context.Context, address string) {
+	if trace := httptrace.ContextClientTrace(ctx); trace != nil && trace.ConnectStart != nil {
+		trace.ConnectStart("tcp", address)
+	}
 }
 
 func (m *machine) path(name string) string { return filepath.Join(m.root, name) }
