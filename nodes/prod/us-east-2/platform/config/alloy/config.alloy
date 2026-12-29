@@ -440,6 +440,96 @@ prometheus.scrape "compat_routers" {
 	scrape_interval = "60s"
 }
 
+// The compatibility server's shard processes. The server runs every shard's
+// storagedaemon, fetchdaemon, node_monitor and stats server under s6 inside one
+// container, and s6 restarts a process about a second after it exits, so the
+// container's cAdvisor series never show a shard restarting. This exporter reads
+// the host's /proc, mounted at /host/proc in compose.yml, and groups the
+// processes by the tag the image puts on each shard's command line,
+// `-X shard=so-shard-NN`: one group per shard and process, plus the admin relay.
+// node_monitor's commit workers are its children, so they count in its group.
+// The matchers name the shard tag and the relay's file, so no other process on
+// the host lands in a group, and a node without the server reports none.
+//
+// infra-central's compatibility server alerts read a restart as a change in a
+// group's oldest start time. Thread and smaps statistics are off: no alert
+// reads them, and smaps costs a file read per process per scrape.
+//
+// recheck_on_scrape matches every process again on each scrape. Without it the
+// exporter names a process once, the first time it sees it, and ignores it for
+// good if it did not match then. Each shard process starts as the image's
+// wrapper (`shards.py run <process> <k>`) and only then execs into its tagged
+// command line, keeping its pid and start time, so a scrape in that moment
+// would hide the process until it next restarted.
+prometheus.exporter.process "compat_server" {
+	procfs_path       = "/host/proc"
+	track_threads     = false
+	gather_smaps      = false
+	recheck_on_scrape = true
+
+	matcher {
+		name    = "{{.Matches.shard}}/{{.Matches.process}}"
+		cmdline = ["-X shard=(?P<shard>so-shard-[0-9]+) .*/(?P<process>storagedaemon|fetchdaemon|node_monitor|stats_server)(?:\\.tac|_main\\.py)"]
+	}
+
+	matcher {
+		name    = "admin_relay"
+		cmdline = ["/storage/admin_relay\\.tac"]
+	}
+}
+
+prometheus.scrape "compat_server" {
+	targets         = prometheus.exporter.process.compat_server.targets
+	forward_to      = [prometheus.relabel.compat_server.receiver]
+	scrape_interval = "60s"
+}
+
+prometheus.relabel "compat_server" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// About 650 series for 32 shards: each group's process count, oldest start
+	// time, CPU by mode and resident memory. The exporter's other families, and
+	// its other memory types, are dropped.
+	rule {
+		source_labels = ["__name__", "memtype"]
+		separator     = ";"
+		regex         = "namedprocess_namegroup_(?:num_procs|oldest_start_time_seconds|cpu_seconds_total);|namedprocess_namegroup_memory_bytes;resident"
+		action        = "keep"
+	}
+
+	// so-shard-NN/<process> becomes shard and process labels; the relay's
+	// group has no shard.
+	rule {
+		source_labels = ["groupname"]
+		regex         = "(so-shard-[0-9]+)/(.+)"
+		target_label  = "shard"
+	}
+
+	rule {
+		source_labels = ["groupname"]
+		regex         = "(?:so-shard-[0-9]+/)?(.+)"
+		target_label  = "process"
+	}
+
+	rule {
+		action = "labeldrop"
+		regex  = "groupname"
+	}
+
+	// The server's own service_name, which its logs and cAdvisor series carry.
+	rule {
+		replacement  = sys.env("SERVICE_NAME_PREFIX") + "-compat-server"
+		target_label = "service_name"
+	}
+
+	// The scrape's instance would be this container's hostname, as for the
+	// host exporter above.
+	rule {
+		replacement  = sys.env("FILONE_NODE")
+		target_label = "instance"
+	}
+}
+
 // Piri's and Ingot's metrics and traces, pushed over OTLP/HTTP to this receiver
 // on the filone network. compose.yml publishes no port for it, so nothing
 // outside that network reaches it. Piri pushes metrics every 30 seconds and
