@@ -147,6 +147,14 @@ warning for one tunnel down and a critical for both. A host whose Alloy ships on
 {node="prod/us-east-2", unit="filone-vpn-health.service"}
 ```
 
+On a node with the [legacy account database link](runbook/set-up-legacy-db-link.md), Tailscale's own
+log, which records a lost connection to the far site and a login that ended. Nothing alerts on the
+link itself: `scripts/host/setup-legacy-db-link.sh status` tests it from end to end.
+
+```logql
+{service_name="appliance-prod-us-east-2-host", unit="tailscaled.service"}
+```
+
 ### Caddy
 
 Both nodes ship Caddy's runtime log as JSON: certificate issuance and renewal, TLS cache
@@ -1214,6 +1222,19 @@ Each switch is one line in the unit's journal, and a run that changes nothing pr
 
 infra-central alerts on a primary that commits alone, a stale report, a slot past 80% of its cap,
 and a standby that is far behind its primary.
+
+### A Postgres promotion's record
+
+`appliancectl postgres promote` records where the standby stood before it promotes: the WAL position
+it had received, the position it had replayed, and its timeline. After a failover the positions say
+what the lost primary may have committed alone. The record is one line in `postgres-promotions.log`
+on the promoted machine's control volume, and the same line in that machine's journal:
+
+```logql
+{job="journal"} |= "postgres promote: machine"
+```
+
+A promotion whose line did not reach the journal says so on the terminal and still writes the file.
 
 ### The Postgres WAL archive
 

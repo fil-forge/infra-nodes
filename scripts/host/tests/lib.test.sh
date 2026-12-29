@@ -466,6 +466,35 @@ for name in PIRI_S3_ENDPOINT PIRI_S3_PATH PIRI_S3_ACCESS_KEY_ID PIRI_S3_SECRET_A
   check "its Piri base config renders $name" grep -qF "\${$name}" "$template"
 done
 
+echo "==> filone_init"
+
+# The real function, with /etc/fil-one and /run/fil-one moved under the case.
+new_case "filone_init, on a machine whose /run/fil-one Docker made"
+"$REAL_MKDIR" -p "$CASE/etc/fil-one" "$CASE/run/fil-one" "$CASE/checkout/nodes/test/node" "$CASE/control"
+"$REAL_CHMOD" 0755 "$CASE/run/fil-one"
+printf '%s\n' FILONE_NODE=test/node "FILONE_CHECKOUT=$CASE/checkout" >"$CASE/etc/fil-one/node.conf"
+printf '%s\n' FILONE_NODE=test/node REGION_LABEL=any "FILONE_CONTROL_DIR=$CASE/control" \
+  >"$CASE/checkout/nodes/test/node/node.env"
+sed -e "s#/etc/fil-one#$CASE/etc/fil-one#g" -e "s#/run/fil-one#$CASE/run/fil-one#g" \
+  "$SCRIPTS/lib.sh" >"$CASE/lib.sh"
+cp -R "$SCRIPTS/lib" "$CASE/lib"
+status=0
+(
+  # shellcheck disable=SC1091
+  . "$CASE/lib.sh"
+  id() { echo 0; }
+  is_mounted() { return 0; }
+  require_state_mount() { :; }
+  filone_init
+) >"$CASE/stdout" 2>"$CASE/stderr" || status=$?
+check "succeeds" test "$status" -eq 0
+# shellcheck disable=SC2012 # one directory whose name this chose
+mode_of() { ls -ld "$1" | cut -c1-10; }
+check "keeps /run/fil-one to root" test "$(mode_of "$CASE/run/fil-one")" = drwx------
+check "and Postgres's socket below it to Postgres" test "$(mode_of "$CASE/run/fil-one/postgres")" = drwx------
+check "in that order" test "$(grep -n -m1 -- "-o root -g root $CASE/run/fil-one\$" "$STUB_STATE/calls" | cut -d: -f1)" \
+  -lt "$(grep -n -m1 -- "-o 999 -g 999 $CASE/run/fil-one/postgres\$" "$STUB_STATE/calls" | cut -d: -f1)"
+
 echo "==> the machines of a node"
 
 # A node directory with machines a and b, b's machine.env setting its own
@@ -1733,6 +1762,14 @@ current="deploy-platform.sh"
 check "asks before anything it starts or stops" \
   test "$(grep -nx 'require_reset_for_postgres_18' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)" \
   -lt "$(grep -nx 'create_volume_dirs platform' "$SCRIPTS/deploy-platform.sh" | cut -d: -f1)"
+
+# Docker starts Postgres after a boot, before any script runs, so systemd makes
+# the directory of its socket.
+for script in "$SCRIPTS"/bootstrap-*.sh; do
+  current="$(basename "$script")"
+  check "makes the directory of Postgres's socket at each boot, for Postgres alone" \
+    grep -qx 'd /run/fil-one/postgres 0700 999 999 -' "$script"
+done
 
 echo
 if [ "$failures" -ne 0 ]; then

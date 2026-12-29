@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 	if err := stubs.certify(); err != nil {
 		panic(err)
 	}
-	h.Docker, h.Systemd, h.Dial = stubDocker{stubs}, stubSystemd{stubs}, stubs.dial
+	h.Docker, h.Systemd, h.Dial = stubDocker{stubPrograms: stubs}, stubSystemd{stubs}, stubs.dial
 	os.Exit(run(h, append([]string{"active-role"}, os.Args[1:]...)))
 }
 
@@ -94,7 +94,11 @@ func (s stubPrograms) run(stdin, name string, args ...string) (string, error) {
 	return r.Stdout, nil
 }
 
-type stubDocker struct{ stubPrograms }
+// stubDocker answers what active-role asks; a call of another command panics.
+type stubDocker struct {
+	node.Docker
+	stubPrograms
+}
 
 func (d stubDocker) IsRunning(container string) (bool, error) {
 	output, err := d.run("", "docker", "inspect", "-f", "{{.State.Running}}", container)
@@ -226,6 +230,13 @@ func TestCommandLine(t *testing.T) {
 		"version prints the version":                    {[]string{"version"}, 0, "dev\n", ""},
 		"switchover without a letter says what to pass": {[]string{"openbao", "switchover"}, 1, "", "ERROR: pass the letter of the machine to hand over to, such as b\n"},
 		"a command refuses to run without root":         {[]string{"active-role", "status"}, 1, "", "ERROR: must run as root\n"},
+		"an unknown postgres command prints the usage":  {[]string{"postgres", "demote"}, 2, "", usage},
+		"step-down takes no argument":                   {[]string{"postgres", "step-down", "now"}, 2, "", usage},
+		"rejoin without a letter says what to pass":     {[]string{"postgres", "rejoin"}, 1, "", "ERROR: pass the letter of the machine to follow, such as b\n"},
+		// "soon" is no WAL position.
+		"promote refuses what is no WAL position":        {[]string{"postgres", "promote", "--after", "soon"}, 1, "", "ERROR: 'soon' is not a WAL position, such as 0/5000028: pass the one step-down printed\n"},
+		"promote takes only --after":                     {[]string{"postgres", "promote", "now"}, 1, "", "ERROR: promote takes only --after <position>\n"},
+		"a postgres command refuses to run without root": {[]string{"postgres", "step-down"}, 1, "", "ERROR: must run as root\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, errors bytes.Buffer
@@ -233,7 +244,7 @@ func TestCommandLine(t *testing.T) {
 			h.Out, h.Err = &out, &errors
 			h.Euid = func() int { return 1000 }
 			h.Run = func(c node.Command) node.Result { t.Fatalf("ran %s", c.Name); return node.Result{} }
-			h.Docker, h.Systemd = nil, nil
+			h.Docker, h.Systemd, h.Postgres = nil, nil, nil
 			code := run(h, test.args)
 			if code != test.code || out.String() != test.out || errors.String() != test.error {
 				t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errors.String())

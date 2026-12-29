@@ -10,24 +10,31 @@ more than they run commands in order. It is a port of four scripts in `scripts/h
 | `rejoin-openbao.sh <letter>` | `appliancectl openbao rejoin <letter>` |
 | `active-role.sh status`, `resume`, `stand-down`, ... | `appliancectl active-role status`, `resume`, `stand-down`, ... |
 
+`appliancectl postgres promote`, `step-down` and `rejoin <letter>` have no script: they exist in the
+binary alone, so [moving the Postgres primary](runbook/move-postgres-primary.md) needs a machine
+that has installed it.
+
 **The scripts are still what runs.** Each machine installs `appliancectl` by itself, and nothing
 calls it yet: the runbooks, the systemd units and reconcile call the scripts. Those move to the
 binary, and the scripts are deleted, once every machine has it. Until then a change to one of the
 scripts needs the same change in `appliancectl/`.
 
-The binary still runs `join-openbao.sh` and `openbao-firewall.sh` from the checkout. The rules it
-shares with the bash scripts, such as what the OpenBao permit and the gates are, are in
+The binary still runs `join-openbao.sh`, `openbao-firewall.sh` and `seed-postgres-standby.sh` from
+the checkout. The rules it shares with the bash scripts, such as what the OpenBao permit and the
+gates are, are in
 `appliancectl/internal/node` and in `scripts/host/lib.sh` and `lib/openbao.sh`.
 
-## How the commands reach OpenBao, Docker and systemd
+## How the commands reach OpenBao, Postgres, Docker and systemd
 
-The commands use Go clients, so they need no `docker`, `bao`, `curl` or `systemctl` program for the
-calls below:
+The commands use Go clients, so they need no `docker`, `bao`, `psql`, `curl` or `systemctl` program
+for the calls below:
 
 | What | How |
 | --- | --- |
 | This machine's OpenBao | its API on the unix socket `/run/fil-one/bao/api.sock`, which only root and OpenBao's own user can open |
 | A peer's OpenBao | its API over HTTPS on port 8210. The client trusts the certificate in that machine's `openbao.crt` and nothing else, not the system's certificate authorities either |
+| This machine's Postgres | as `admin`, without a password, on the unix socket in `/run/fil-one/postgres`, which only root and Postgres's own user can open ([the socket](../README.md#postgress-socket)) |
+| Another machine's Postgres | the replication protocol over TLS on port 5432, as `replicator` with the password OpenBao holds. The client trusts the certificates in the control volume's `postgres-tls/peers.crt` and nothing else |
 | Docker | the engine's API on its socket, or at `DOCKER_HOST` when that is set. The client negotiates the API version and needs 1.40 or later |
 | systemd | D-Bus on systemd's own socket, `/run/systemd/private`, or on the system bus when that socket refuses |
 
@@ -39,9 +46,14 @@ Nothing changes the other limits: 40 seconds for the write with which `promote` 
 promoted, and 10 seconds for `rejoin` to ask whether the peer leads. The clients read no other `BAO_` setting, and use
 no proxy.
 
+Each SQL statement and replication command has a connection of its own, which may take 10 seconds to
+open. The statement may take 30 seconds, and `pg_promote`, which waits up to 60 seconds itself, 90.
+The client passes on nothing from the `PG` variables of the environment.
+
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
-`node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, and the `cp -a` that copies
-a store with its owners.
+`node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, `seed-postgres-standby.sh`,
+the `cp -a` that copies a store with its owners, and the `mv` that moves a Postgres cluster aside,
+which copies when the two directories are on different filesystems.
 
 ## How it reaches a machine
 
@@ -133,4 +145,16 @@ systemd will do. Build it, copy it there and run it:
 cd appliancectl
 CGO_ENABLED=0 GOOS=linux go test -tags systemdlive -c -o node.test ./internal/node
 ./node.test -test.run TestLive -test.v
+```
+
+`scripts/dev/test-appliancectl-postgres.sh` runs the Postgres commands against two real Postgres
+servers, a primary and a standby that streams from it, with systemd and OpenBao replaced. They go
+through a whole planned move, in which the commands stop, read and start the primary's container
+themselves. It also shows that the socket refuses every user but root and Postgres's own. The tests
+are in `internal/postgresrole/postgresrole_live_test.go`, behind the build tag `postgreslive`. The
+script needs Docker with the images `postgres:18` and `ubuntu:24.04`, runs the tests in a Linux
+container that has Docker's socket, and removes what it creates:
+
+```bash
+scripts/dev/test-appliancectl-postgres.sh
 ```
