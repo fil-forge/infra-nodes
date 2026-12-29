@@ -109,6 +109,16 @@ check "asks for no retry" test ! -e "$ROOT/mnt/fil-one/control/state/import-retr
 check "stamps the reconcile pass" stamped reconcile
 show_output_on_failure "$before"
 
+new_case "deployed, with the legacy account database link"
+deployed_at_head
+touch "$ROOT/etc/fil-one/legacy-db-link.conf" "$STUB_STATE/fail-setup-legacy-db-link.sh"
+before=$failures
+run_reconcile
+check "exits zero when its firewall fails" succeeded
+check "tried the link's firewall alone" only_deployed setup-legacy-db-link.sh
+check "warns" said "WARNING: the legacy account database link's firewall"
+show_output_on_failure "$before"
+
 new_case "deployed, the import service deployed before, its firewall fails with no table"
 deployed_at_head
 touch "$ROOT/mnt/fil-one/control/state/apps-import-service.sha256" "$STUB_STATE/fail-import-firewall.sh"

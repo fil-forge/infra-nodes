@@ -1,0 +1,26 @@
+[Unit]
+# Load the nftables table that confines the link to the legacy account database,
+# before Docker starts a container that could use it and before Tailscale brings
+# the link up. The unreachable route goes in first and needs only the settings
+# file: containers start even when the table cannot be loaded, and must not reach
+# the database outside the tunnel. Enabled by scripts/host/setup-legacy-db-link.sh, on a node that
+# has the link only.
+Description=FilOne node firewall for the legacy account database link
+ConditionPathExists=/etc/fil-one/legacy-db-link.conf
+Before=docker.service tailscaled.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The checkout lives where /etc/fil-one/node.conf says. systemd will not take a
+# variable as the program itself, hence bash in front.
+EnvironmentFile=-/etc/fil-one/node.conf
+EnvironmentFile=/etc/fil-one/legacy-db-link.conf
+ExecStartPre=/usr/sbin/ip route replace unreachable ${LEGACY_DB_ADDRESS}/32 metric 4294967295
+ExecStart=/bin/bash ${FILONE_CHECKOUT}/scripts/host/setup-legacy-db-link.sh firewall
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
+# So Tailscale stays down when the table cannot be loaded.
+RequiredBy=tailscaled.service

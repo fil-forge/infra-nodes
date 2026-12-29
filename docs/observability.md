@@ -147,6 +147,14 @@ warning for one tunnel down and a critical for both. A host whose Alloy ships on
 {node="prod/us-east-2", unit="filone-vpn-health.service"}
 ```
 
+On a node with the [legacy account database link](runbook/set-up-legacy-db-link.md), Tailscale's own
+log, which records a lost connection to the far site and a login that ended. Nothing alerts on the
+link itself: `scripts/host/setup-legacy-db-link.sh status` tests it from end to end.
+
+```logql
+{service_name="appliance-prod-us-east-2-host", unit="tailscaled.service"}
+```
+
 ### Caddy
 
 Both nodes ship Caddy's runtime log as JSON: certificate issuance and renewal, TLS cache
