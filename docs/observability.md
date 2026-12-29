@@ -829,6 +829,40 @@ cluster keeps serving meanwhile. The line goes with the guard, a week after the 
 {node="staging/eu-central-3", unit="filone-reconcile.service"} |= "Postgres moves to the PostgreSQL 18 cluster"
 ```
 
+### Pinned images
+
+Each reconcile pass writes `pinned_images.prom`, from `stamp_pinned_images` in
+`scripts/host/lib/pinned-images.sh`, with one series for each running container of a deploy unit
+(`apps`, `platform`, and any other `nodes/<node>/<unit>` run as compose project `filone-<unit>`):
+
+| Metric | Value |
+|---|---|
+| `compose_container_pin_match{project, service, container}` | 1 when the container's image carries the digest its unit pins for its service, else 0 |
+
+The pins are the ones the unit was last deployed from, read at the revision in
+`state/revisions/<unit>`, as `scripts/ci/smoke-test.sh` reads them, so a pin merged and not yet
+deployed is no mismatch. A unit with no recorded revision is compared with the checkout. The pass
+writes it before it updates the checkout, under the deploy lock, so it never reads a deploy halfway
+through. A 0 is a container left on another image: a manual pull, a deploy that recreated some
+containers and failed, or the import service's deploy, which only warns when it fails.
+
+A container whose unit pins no digest for it has no series, and the pass logs why: a tag pin, as
+staging's OpenBao is, an unset image variable, or a compose project with no directory under the
+node. When Docker fails or does not answer within 20 seconds, the pass warns and removes the file,
+so the series stop; the pass itself goes on.
+
+Every container on another image than its pin:
+
+```promql
+compose_container_pin_match == 0
+```
+
+The digests each mismatch runs and the unit pins, and the containers it could not compare:
+
+```logql
+{unit="filone-reconcile.service"} |~ "the [a-z0-9_-]+ unit pins|not compared;"
+```
+
 ### The active role
 
 `filone_active_role` is 1 on the machine that holds the node's active role and runs the apps, and 0
