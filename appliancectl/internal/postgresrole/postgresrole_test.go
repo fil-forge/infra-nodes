@@ -2,14 +2,20 @@ package postgresrole
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
@@ -38,15 +44,22 @@ type fakeHost struct {
 	replayed   string
 	timeline   string
 
-	standbys string // standbys streaming from this machine
+	pastPosition bool   // the standby has received past the position asked about
+	standbys     string // standbys streaming from this machine
 
 	clusterState    string // pg_controldata's cluster state while stopped
 	clusterSystem   string
 	clusterTimeline string
 
+	peerAnswers bool // the other machine's Postgres port answers
+
 	holdsRole bool
+	baoLeads  bool
 
 	fail map[string]bool // a call that fails: read, promote, reload, stop, start, seed
+
+	promotesLate bool // pg_promote promotes after this stopped waiting for it
+	refusal      error
 
 	calls    []string
 	lockSeen bool
@@ -195,6 +208,29 @@ func (p postgres) Query(statement string, limit time.Duration) ([]string, error)
 			return []string{"t", p.received, p.replayed, p.timeline}, nil
 		}
 		return []string{"f", "", "", p.timeline}, nil
+	case strings.Contains(statement, "pg_last_wal_receive_lsn() >"):
+		p.call("query: %s", statement)
+		return []string{map[bool]string{true: "t", false: "f"}[p.pastPosition]}, nil
+	case promotes:
+		p.call("query: %s", statement)
+		if p.refusal != nil {
+			return nil, p.refusal
+		}
+		if p.promotesLate {
+			p.inRecovery = false
+			return nil, fmt.Errorf("timeout: %w", context.DeadlineExceeded)
+		}
+		if p.fail["promote"] {
+			return []string{"f"}, nil
+		}
+		p.inRecovery = false
+		return []string{"t"}, nil
+	case strings.Contains(statement, "pg_reload_conf"):
+		p.call("query: %s", statement)
+		if p.fail["reload"] {
+			return nil, errors.New("FATAL: terminating connection due to administrator command (SQLSTATE 57P01)")
+		}
+		return []string{"t"}, nil
 	case strings.Contains(statement, "pg_stat_replication"):
 		return []string{p.standbys}, nil
 	}
@@ -205,6 +241,16 @@ func (p postgres) Query(statement string, limit time.Duration) ([]string, error)
 func (p postgres) Replicate(address, password, command string) ([]string, error) {
 	p.call("peer: %s", command)
 	return nil, nil
+}
+
+// bao is this machine's OpenBao API.
+func (f *fakeHost) bao(w http.ResponseWriter, r *http.Request) {
+	switch r.Method + " " + r.URL.Path {
+	case "GET /v1/sys/leader":
+		fmt.Fprintf(w, `{"is_self":%t}`, f.baoLeads)
+	default:
+		f.t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+	}
 }
 
 // systemd answers for the active target alone.
@@ -223,7 +269,7 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 	f := &fakeHost{
 		t: t, root: t.TempDir(), running: true, container: anyContainerID,
 		inRecovery: true, received: "0/5000060", replayed: "0/5000060", timeline: "3",
-		fail: map[string]bool{}, owners: map[string][2]int{},
+		pastPosition: true, baoLeads: true, fail: map[string]bool{}, owners: map[string][2]int{},
 	}
 	f.conf(true)
 	f.write("etc/fil-one/bao-token", "host-token\n")
@@ -240,6 +286,7 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 	h.Euid = func() int { return 0 }
 	h.Chown = func(path string, uid, gid int) error { f.owners[path] = [2]int{uid, gid}; return nil }
 	h.Sleep = func(time.Duration) {}
+	h.Now = func() time.Time { return time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC) }
 	h.Device = func(path string) (uint64, error) {
 		if path == "/" {
 			return 1, nil
@@ -247,6 +294,15 @@ func aStandby(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 		return 2, nil
 	}
 	h.Docker, h.Systemd, h.Postgres = docker{fakeHost: f}, systemd{fakeHost: f}, postgres{f}
+	bao := httptest.NewServer(http.HandlerFunc(f.bao))
+	t.Cleanup(bao.Close)
+	h.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "unix" || address != f.path("run/fil-one/bao/api.sock") {
+			return nil, fmt.Errorf("%s %s does not answer", network, address)
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", bao.Listener.Addr().String())
+	}
+	h.Answers = func(string, string) bool { return f.peerAnswers }
 	h.Run = func(c node.Command) node.Result {
 		if c.Name == "bash" {
 			return run(c) // reads the configuration
@@ -266,6 +322,18 @@ func aPrimary(t *testing.T) (*node.Host, *fakeHost, *bytes.Buffer) {
 	return h, f, out
 }
 
+func record(t *testing.T, f *fakeHost) string {
+	t.Helper()
+	content, err := os.ReadFile(f.path("control/postgres-promotions.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
 func wantCalls(t *testing.T, f *fakeHost, want ...string) {
 	t.Helper()
 	f.noteLock()
@@ -280,6 +348,204 @@ func wantRefusal(t *testing.T, err error, f *fakeHost, says string) {
 		t.Errorf("error = %v, want one that says %q", err, says)
 	}
 	wantCalls(t, f)
+}
+
+func TestPromote(t *testing.T) {
+	t.Run("promotes a standby whose primary is lost, recording where it stood first", func(t *testing.T) {
+		m, f, out := aStandby(t)
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, f,
+			"take deploy lock",
+			"query: SELECT pg_promote(true, 60)",
+			"query: ALTER SYSTEM RESET synchronous_standby_names",
+			"query: SELECT pg_reload_conf()")
+		if got, want := record(t, f), "2026-12-23T10:00:00Z machine b promoted: received 0/5000060, replayed 0/5000060, timeline 3\n"; got != want {
+			t.Errorf("record = %q, want %q", got, want)
+		}
+		for _, says := range []string{"received 0/5000060, replayed 0/5000060", "appliancectl active-role resume", "commits without its standby"} {
+			if !strings.Contains(out.String(), says) {
+				t.Errorf("output lacks %q:\n%s", says, out)
+			}
+		}
+	})
+
+	t.Run("keeps /run/fil-one to root", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		dir := f.path("run/fil-one")
+		// As Docker makes it for a container that binds a directory in it.
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Init(); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owner, set := f.owners[dir]; info.Mode().Perm() != 0o700 || !set || owner != [2]int{0, 0} {
+			t.Errorf("mode %s, owner %v, set %t", info.Mode(), owner, set)
+		}
+	})
+
+	t.Run("keeps the directory of Postgres's socket to Postgres and root", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		if err := os.MkdirAll(f.path("run/fil-one/postgres"), 0o775); err != nil {
+			t.Fatal(err)
+		}
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		dir := f.path("run/fil-one/postgres")
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o700 || f.owners[dir] != [2]int{999, 999} {
+			t.Errorf("mode %s, owner %v", info.Mode(), f.owners[dir])
+		}
+	})
+
+	t.Run("records both positions of a standby that had received more than it had replayed", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		f.received = "0/7000000"
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := record(t, f); !strings.Contains(got, "received 0/7000000, replayed 0/5000060") {
+			t.Errorf("record = %q", got)
+		}
+	})
+
+	t.Run("only clears the inherited setting on a machine that is the primary already", func(t *testing.T) {
+		m, f, out := aStandby(t)
+		f.inRecovery = false
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, f, "query: ALTER SYSTEM RESET synchronous_standby_names", "query: SELECT pg_reload_conf()")
+		if got := record(t, f); got != "" {
+			t.Errorf("record = %q, want none", got)
+		}
+		if !strings.Contains(out.String(), "is the primary already") {
+			t.Errorf("output:\n%s", out)
+		}
+	})
+
+	t.Run("fails, keeping its record, when Postgres does not finish the promotion", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		f.fail["promote"] = true
+		err := Promote(m, nil)
+		if err == nil || !strings.Contains(err.Error(), "did not finish the promotion") {
+			t.Errorf("error = %v", err)
+		}
+		wantCalls(t, f, "take deploy lock", "query: SELECT pg_promote(true, 60)")
+		if got := record(t, f); !strings.Contains(got, "received 0/5000060") {
+			t.Errorf("record = %q", got)
+		}
+	})
+
+	t.Run("does not know the outcome when Postgres does not answer in time, and a second run finds it", func(t *testing.T) {
+		m, f, out := aStandby(t)
+		f.promotesLate = true
+		err := Promote(m, nil)
+		if err == nil || !strings.Contains(err.Error(), "not known whether") || strings.Contains(err.Error(), "refused") {
+			t.Errorf("error = %v", err)
+		}
+		f.calls = nil
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, f, "query: ALTER SYSTEM RESET synchronous_standby_names", "query: SELECT pg_reload_conf()")
+		if !strings.Contains(out.String(), "is the primary already") {
+			t.Errorf("output:\n%s", out)
+		}
+	})
+
+	for _, refusal := range []error{
+		&pgconn.PgError{Severity: "ERROR", Message: "recovery is not in progress"},
+		&pgconn.ConnectError{Config: &pgconn.Config{}},
+	} {
+		t.Run(fmt.Sprintf("says that Postgres refused on a %T", refusal), func(t *testing.T) {
+			m, f, _ := aStandby(t)
+			f.refusal = refusal
+			err := Promote(m, nil)
+			if err == nil || !strings.Contains(err.Error(), "Postgres refused the promotion") {
+				t.Errorf("error = %v", err)
+			}
+		})
+	}
+
+	t.Run("fails when the reload fails, and a second run clears the setting", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		f.fail["reload"] = true
+		err := Promote(m, nil)
+		if err == nil || !strings.Contains(err.Error(), "commits on this machine may wait") {
+			t.Errorf("error = %v", err)
+		}
+		f.fail["reload"], f.calls = false, nil
+		if err := Promote(m, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, f, "query: ALTER SYSTEM RESET synchronous_standby_names", "query: SELECT pg_reload_conf()")
+	})
+
+	t.Run("with a position, promotes once the standby has received past it", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		if err := Promote(m, []string{"--after", anyPosition}); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, f,
+			"query: SELECT pg_last_wal_receive_lsn() > '0/6000028'",
+			"take deploy lock",
+			"query: SELECT pg_promote(true, 60)",
+			"query: ALTER SYSTEM RESET synchronous_standby_names",
+			"query: SELECT pg_reload_conf()")
+	})
+
+	t.Run("with a position the standby has not received, refuses", func(t *testing.T) {
+		m, f, _ := aStandby(t)
+		f.pastPosition = false
+		err := Promote(m, []string{"--after", anyPosition})
+		if err == nil || !strings.Contains(err.Error(), "has not received the WAL up to 0/6000028") {
+			t.Errorf("error = %v", err)
+		}
+		for _, c := range f.calls {
+			if !strings.Contains(c, "pg_last_wal_receive_lsn") {
+				t.Errorf("changed something: %s", c)
+			}
+		}
+		if got := record(t, f); got != "" {
+			t.Errorf("record = %q, want none", got)
+		}
+	})
+
+	for _, c := range []struct {
+		name   string
+		change func(*fakeHost)
+		args   []string
+		says   string
+	}{
+		{"a machine without the runtime role, which would start the apps by itself", func(f *fakeHost) { f.conf(false) }, nil, "FILONE_ACTIVE_ROLE is not true"},
+		{"a machine that publishes no Postgres to its peers", func(f *fakeHost) { f.machine("b", "") }, nil, "not on the Postgres peer link"},
+		{"a machine whose Postgres is stopped", func(f *fakeHost) { f.running = false }, nil, "Postgres is not running"},
+		{"a Postgres that does not answer", func(f *fakeHost) { f.fail["read"] = true }, nil, "the database system is starting up"},
+		{"a machine whose OpenBao does not lead the node", func(f *fakeHost) { f.baoLeads = false }, nil, "appliancectl openbao promote"},
+		{"a primary whose Postgres still answers", func(f *fakeHost) { f.peerAnswers = true }, nil, "machine a's Postgres still answers"},
+		// "soon" is no WAL position.
+		{"something that is no WAL position", func(*fakeHost) {}, []string{"--after", "soon"}, "'soon' is not a WAL position"},
+	} {
+		t.Run("refuses, changing nothing, on "+c.name, func(t *testing.T) {
+			m, f, _ := aStandby(t)
+			c.change(f)
+			wantRefusal(t, Promote(m, c.args), f, c.says)
+			if got := record(t, f); got != "" {
+				t.Errorf("record = %q, want none", got)
+			}
+		})
+	}
 }
 
 func TestStepDown(t *testing.T) {

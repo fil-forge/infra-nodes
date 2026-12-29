@@ -21,6 +21,10 @@ import (
 )
 
 const (
+	// promotionWait is how long pg_promote waits for Postgres to finish, in
+	// seconds, and promotionLimit how long this waits for pg_promote.
+	promotionWait  = "60"
+	promotionLimit = 90 * time.Second
 	// stopWait is how long Docker gives Postgres to stop, in seconds: a fast
 	// shutdown writes a checkpoint of up to shared_buffers.
 	stopWait = 120

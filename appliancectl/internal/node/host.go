@@ -53,6 +53,9 @@ type Host struct {
 	Chown  func(path string, uid, gid int) error
 	Sleep  func(time.Duration)
 	Now    func() time.Time
+	// Answers says whether something listens on an address and port. Refused
+	// and not answered within three seconds both count as no.
+	Answers func(address, port string) bool
 
 	// BaoToken is what calls to OpenBao run under. The host token when empty.
 	BaoToken string
@@ -83,6 +86,7 @@ func New() *Host {
 		Chown:    os.Chown,
 		Sleep:    time.Sleep,
 		Now:      time.Now,
+		Answers:  answers,
 		BaoToken: os.Getenv("BAO_TOKEN"),
 		env:      os.Environ(),
 		limits:   defaultBaoLimits,
@@ -157,6 +161,15 @@ func detail(r Result) string {
 		return ": " + text
 	}
 	return ""
+}
+
+func answers(address, port string) bool {
+	connection, err := net.DialTimeout("tcp", net.JoinHostPort(address, port), 3*time.Second)
+	if err != nil {
+		return false
+	}
+	connection.Close()
+	return true
 }
 
 func device(path string) (uint64, error) {
