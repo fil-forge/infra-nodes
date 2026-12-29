@@ -149,9 +149,14 @@ installs a systemd unit that brings the VPN back after a reboot with no operator
 changes the VPN, because a bad change stops every commit; a change is applied by re-running the
 script by hand.
 
-The tunnel to the legacy account database is host configuration too, still to be built. Its rules
-admit only `compat-pgbouncer`'s fixed address, so no other container, Piri
-and Ingot included, can reach the account database.
+The link to the legacy account database is host configuration too, provisioned by
+`scripts/host/setup-legacy-db-link.sh`: Tailscale, with a subnet router at the database's site that
+offers the database's one address, and tailnet rules that allow only port 5432 on it. The script's
+nftables table admits only `compat-pgbouncer`'s fixed address into the link, so no other container,
+Piri and Ingot included, can reach the account database. The table also drops the database's
+traffic on every other interface, since the connection has no TLS, and lets nothing in the tailnet
+open a connection to the node. Reconcile reloads the table on every pass and changes nothing else
+about the link.
 
 Secrets live in the node's OpenBao and are rendered into `/run/fil-one/secrets` on each deploy,
 like the apps project's (`scripts/host/deploy-apps.sh:40-104`):
@@ -167,8 +172,9 @@ like the apps project's (`scripts/host/deploy-apps.sh:40-104`):
 | Client-facing certificate and key | operator, by hand | both router containers |
 | Credential for the account key service | pending the server's design | `compat-server` |
 
-Database passwords minted in central have no path into a node's OpenBao yet, so they are copied by
-hand until that path exists. The certificate chains to a private CA, which ACME cannot issue, so it
+The ledger's password is minted in central, which has no path into a node's OpenBao yet, and the
+account database's role passwords come from that database's operators, so all of them are copied by
+hand. The certificate chains to a private CA, which ACME cannot issue, so it
 also arrives by hand. The server and router images are private, so the node holds a read-only pull
 credential. The daemons' unused TLS listeners use a self-signed pair the image generates at start.
 [Set up the compatibility server](../runbook/set-up-compat-server.md) lists every OpenBao field.
@@ -314,14 +320,14 @@ server and the next pass tries again. It removes the rendered compat secrets fro
 
 Clients are moved off the two addresses before the switch, or the node accepts that they fail to
 connect until they are. After the drain, `scratch/` and the shard directories hold no pending
-commits; the operator confirms that before deleting the data directory. Removing the tunnel is an
-operator step paired with removing the site in infra-central. The two extra addresses can then be
+commits; the operator confirms that before deleting the data directory. Removing the VPN tunnels is an
+operator step paired with removing the site in infra-central, and `setup-legacy-db-link.sh down`
+takes the account database's link off; it refuses while `compat-pgbouncer` runs. The two extra addresses can then be
 released, and Caddy's bind setting can stay as it is.
 
 ## Work this leaves
 
-- The tunnel from the node to the legacy account database, and `filone-compat` in the database
-  VPN's `VPN_DOCKER_NETWORKS`.
+- `filone-compat` in the database VPN's `VPN_DOCKER_NETWORKS`.
 - The two router containers, with their image pins and client-facing certificate.
 - Two public addresses and Caddy bound to the primary one, or the provider's translation.
 - The server image with s6-overlay, the `COMPAT_*` mapping, the shard-list start-up step, per-shard

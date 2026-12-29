@@ -4,8 +4,9 @@
 ; from OpenBao's compat#accounts_dsn, so the database's host never lands in the
 ; repository.
 ;
-; The database is reached over the WireGuard tunnel with no TLS: the tunnel
-; encrypts, and the database runs with ssl off. Its roles are md5, which
+; The database is reached with no TLS over the Tailscale link that
+; scripts/host/setup-legacy-db-link.sh sets up: the link encrypts, and the
+; database runs with ssl off. Its roles are md5, which
 ; PgBouncer answers from the plain passwords in its auth file.
 ;
 ; Transaction pooling: the daemons' statements hold no session state. The stats

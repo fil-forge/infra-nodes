@@ -16,9 +16,13 @@ change.
 
 ## Before switching it on
 
-- **The tunnel and the database VPN are up.** compat-pgbouncer reaches the legacy account database over the
-  WireGuard tunnel, and compat-ledger-pgbouncer reaches the pack ledger in Aurora over
-  [the database VPN](set-up-database-vpn.md).
+- **The account database's link and the database VPN are up.** compat-pgbouncer reaches the legacy
+  account database over Tailscale, as [Set up the link to the legacy account
+  database](set-up-legacy-db-link.md) describes, and compat-ledger-pgbouncer reaches the pack ledger
+  in Aurora over [the database VPN](set-up-database-vpn.md). The link admits one container address,
+  compat-pgbouncer's: the one below the last usable address of `COMPAT_SUBNET`, which
+  `deploy-compat.sh` also prints. Give it to `setup-legacy-db-link.sh` as
+  `LEGACY_DB_CLIENT_ADDRESS`, and again whenever the subnet changes.
 - **The legacy account database has the shards' topology rows**: the data center, 32 one-node clusters and nodes,
   and their `service_workers` rows.
 - **The data volume.** `/mnt/data/fil-one/compat` is a dataset on drives mirrored across two
@@ -49,7 +53,7 @@ In the node's OpenBao, path `compat`:
 
 | Field | What it is |
 |---|---|
-| `accounts_dsn` | the account database's DSN in keyword form, without a password and without TLS: `host`, `port`, `dbname`, optionally `connect_timeout` |
+| `accounts_dsn` | the account database's DSN in keyword form, without a password and without TLS: `host`, `port`, `dbname`, optionally `connect_timeout`. `host` is the address `setup-legacy-db-link.sh` has as `LEGACY_DB_ADDRESS`, `port` is 5432 and `dbname` is `pandora`, the only port and database the link allows |
 | `db_password_storage_server`, `db_password_locker` | the passwords of the account database's roles `pandora_storage_server` and `locker` |
 | `ledger_dsn` | the pack ledger's DSN in keyword form, without a password, with `sslmode=verify-full` |
 | `ledger_password` | the ledger role's password |
@@ -60,8 +64,9 @@ The site secret and the bucket list are the import service's, `import-service#si
 `import-service#buckets`, so the server opens the packs the import service recorded and writes new
 ones across the same buckets.
 
-The database passwords are minted in central's secret store, which has no path into the node's
-OpenBao yet; they are copied in by hand.
+The ledger's password is minted in central's secret store, which has no path into the node's
+OpenBao yet, and the account database's role passwords come from that database's operators. All
+are copied in by hand.
 
 ## Deploys
 
