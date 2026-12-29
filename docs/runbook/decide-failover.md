@@ -136,7 +136,8 @@ where clients arrive:
 2. Run `appliancectl standby status` once more, and save the screen. With `a`'s host left up, its Caddy
    still answers, so the paths go on advising against a promotion that you have now made safe.
 3. [Promote machine `b`'s OpenBao](promote-openbao.md).
-4. Promote machine `b`'s Postgres, on the page about moving the Postgres primary.
+4. [Promote machine `b`'s Postgres](move-postgres-primary.md#after-the-primary-is-lost). That page takes
+   the active role right after the promotion; here steps 5 and 6 come first.
 5. Read [After an unplanned failover](sync-piri-blobs.md#after-an-unplanned-failover) for the blobs.
 6. Route clients to machine `b`: move the address, or on staging
    [switch the entry point](switch-staging-entry-point.md), once machine `a`'s host is up.
@@ -144,5 +145,5 @@ where clients arrive:
 8. When machine `a` is started again, its first blob sync pass, about a minute after boot, deletes
    every blob that machine `b` lacks, unless machine `b` has held the blob sync since before step 7.
    The page in step 5 says how to copy them to machine `b` and lift the hold. Then
-   [rejoin its OpenBao](rejoin-openbao.md) and [seed its Postgres](seed-postgres-standby.md) again. It
-   then is the standby.
+   [bring it back as the standby](move-postgres-primary.md#bring-the-old-primary-back-as-the-standby):
+   first its OpenBao rejoins, then its Postgres.
