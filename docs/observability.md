@@ -653,9 +653,35 @@ warning to the reconcile journal and is retried on the next pass:
 ```
 
 A successful deploy stamps `deploy_last_success_timestamp{project="compat"}`; switching the project
-off removes the stamp. Nothing yet alerts on a shard that runs and fails its commits, or on the
-data volume filling. [Set up the compatibility server](runbook/set-up-compat-server.md) covers its
+off removes the stamp. [Set up the compatibility server](runbook/set-up-compat-server.md) covers its
 settings and deploys.
+
+s6 restarts a shard process inside the container about a second after it exits, so the
+container's cAdvisor series never show it. Alloy's process exporter reads the host's `/proc` and
+groups the server's processes by the `-X shard=so-shard-NN` tag on their command lines, one group
+per shard and process (`storagedaemon`, `fetchdaemon`, `node_monitor`, `stats_server`) plus the
+admin relay, under the server's `service_name` with `shard` and `process` labels. node_monitor's
+commit workers count in its group.
+
+| Metric | Value |
+|---|---|
+| `namedprocess_namegroup_num_procs` | processes in the group; 0 once it has stopped |
+| `namedprocess_namegroup_oldest_start_time_seconds` | start time of the group's oldest process, which moves on every restart; a large negative value while the group is empty |
+| `namedprocess_namegroup_cpu_seconds_total{mode}` | CPU by `user` and `system` |
+| `namedprocess_namegroup_memory_bytes{memtype="resident"}` | resident memory |
+
+A restart moves the start time once, and a stop and start (a drain, or a deploy's recreate) twice.
+Restarts per shard process over the last hour:
+
+```promql
+changes(namedprocess_namegroup_oldest_start_time_seconds{service_name="appliance-prod-us-east-2-compat-server"}[1h])
+```
+
+infra-central's compatibility server group alerts on a shard process that keeps restarting, on
+those series going missing while the project is deployed, and on the data volume,
+`/mnt/data/fil-one/compat`, filling within six hours at the last hour's rate. The volume's free
+space is under the 40% disk rule too. Nothing yet alerts on a shard that runs and fails its
+commits.
 
 The two routers, `compat-router-storage` and `compat-router-fetch`, run once their image and public
 addresses are set, and log one JSON line per session under `service_name="...-compat-router-storage"`

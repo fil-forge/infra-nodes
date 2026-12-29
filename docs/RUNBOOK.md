@@ -984,8 +984,10 @@ commit it in `nodes/prod/us-east-2/node.env` before step 6. The file already hol
 
 `nodes/prod/us-east-2` binds those datasets: Postgres, OpenBao, the state directory, Caddy's
 state and Alloy's write-ahead log to their `control/` datasets (Caddy's to `data/` and `config/`
-on `control/caddy`), Piri to `piri-0/` on `piri`, and Ingot's data directory to the cache dataset,
-mounted at `/mnt/data/fil-one/ingot/blobs`, with `ingot/segments` over its `segments`.
+on `control/caddy`), Piri to `piri-0/` on `piri`, Ingot's data directory to the cache dataset,
+mounted at `/mnt/data/fil-one/ingot/blobs`, with `ingot/segments` over its `segments`, and, when
+its project is on, the compatibility server's shards to `compat` (200 GiB) at
+`/mnt/data/fil-one/compat`.
 
 The cache dataset has 1 MiB records, and bootstrap stops with a report if it has another record
 size; [the storage record](decisions/2026-11-prod-us-east-2.md#ingots-cache-uses-1-mib-records)
