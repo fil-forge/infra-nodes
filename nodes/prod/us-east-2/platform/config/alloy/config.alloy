@@ -454,10 +454,18 @@ prometheus.scrape "compat_routers" {
 // infra-central's compatibility server alerts read a restart as a change in a
 // group's oldest start time. Thread and smaps statistics are off: no alert
 // reads them, and smaps costs a file read per process per scrape.
+//
+// recheck_on_scrape matches every process again on each scrape. Without it the
+// exporter names a process once, the first time it sees it, and ignores it for
+// good if it did not match then. Each shard process starts as the image's
+// wrapper (`shards.py run <process> <k>`) and only then execs into its tagged
+// command line, keeping its pid and start time, so a scrape in that moment
+// would hide the process until it next restarted.
 prometheus.exporter.process "compat_server" {
-	procfs_path   = "/host/proc"
-	track_threads = false
-	gather_smaps  = false
+	procfs_path       = "/host/proc"
+	track_threads     = false
+	gather_smaps      = false
+	recheck_on_scrape = true
 
 	matcher {
 		name    = "{{.Matches.shard}}/{{.Matches.process}}"
