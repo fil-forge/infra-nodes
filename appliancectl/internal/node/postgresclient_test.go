@@ -125,7 +125,8 @@ func postgresHost(t *testing.T, server *postgresServer, network, address string)
 		"PGHOST": "192.0.2.99", "PGPORT": "1", "PGUSER": "another", "PGDATABASE": "another", "PGPASSWORD": "another",
 		"PGOPTIONS": "-c search_path=another", "PGAPPNAME": "another", "PGTARGETSESSIONATTRS": "read-write",
 		"PGSSLMODE": "disable", "PGSSLROOTCERT": "/another", "PGSSLNEGOTIATION": "direct", "PGREQUIREAUTH": "none",
-		"PGCONNECT_TIMEOUT": "1",
+		"PGCONNECT_TIMEOUT": "soon",                                 // not a number, so parsing it fails
+		"PGSERVICE":         "another", "PGSERVICEFILE": "/another", // a service no file has
 	} {
 		t.Setenv(name, value)
 	}

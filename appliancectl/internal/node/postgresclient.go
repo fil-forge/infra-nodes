@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -67,8 +68,15 @@ func (p postgresServers) Replicate(address, password, command string) ([]string,
 
 // config is a connection's configuration. ParseConfig takes what a setting
 // leaves out from the PG variables of the environment and from root's home, so
-// every one of them that matters is given here.
+// every one of them that matters is given here. It reads PGSERVICE and
+// PGCONNECT_TIMEOUT whatever is given, and fails on a service it cannot find,
+// so this process drops its PG variables first.
 func (p postgresServers) config(settings string) (*pgconn.Config, error) {
+	for _, variable := range os.Environ() {
+		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "PG") {
+			os.Unsetenv(name)
+		}
+	}
 	config, err := pgconn.ParseConfig(settings + " port=" + PostgresPort +
 		" user=none sslcertmode=disable sslnegotiation=postgres target_session_attrs=any" +
 		" channel_binding=prefer require_auth='' passfile=''")
