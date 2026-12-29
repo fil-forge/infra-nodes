@@ -4220,6 +4220,22 @@ gh workflow run bump-deployed-image.yml -f service=piri -f digest=sha256:...
 `systemctl status filone-reconcile.timer` and the last few
 `journalctl -u filone-reconcile.service` runs; a failing pass leaves its error there.
 
+**A container runs an image other than its pin.** infra-central's alert of that name fires when a
+container of the import service (or the compatibility server, once its unit runs here) has run
+another image than its unit's `versions.env` pins for three reconcile passes in a row. A manual
+pull, a deploy that stopped partway, or an import deploy that only warned leaves this. The
+reconcile journal names both digests:
+
+```sh
+journalctl -u filone-reconcile.service -n 200 | grep 'unit pins'
+```
+
+If the pin is the image wanted, deploy the unit again from the checkout:
+`scripts/host/deploy-import.sh` for the import service. A deploy recreates any service whose
+running image differs from its pin, and takes the deploy lock itself. If the running image is the one wanted, change the pin in
+`versions.env` through a pull request instead. "Pinned images" in
+[observability.md](observability.md) says what the report covers.
+
 ### Setting up the end-to-end test's credential
 
 The end-to-end test reads Hilt's partner key from the `HILT_PARTNER_KEY` secret of a GitHub
