@@ -44,6 +44,7 @@ type machine struct {
 	timerFails   bool     // systemd refuses to enable or disable the timer
 	rsyncExit    int
 	timerEnabled bool
+	timerStopped bool // it is enabled and does not run
 	// What the other machine answers when asked what it is; "" is no answer.
 	peerState string
 	// What rsync found when it ran: whether the seeding marker was there, and
@@ -217,6 +218,9 @@ type systemd struct {
 }
 
 func (s systemd) IsActive(unit string) bool {
+	if unit == timer {
+		return s.ActiveState(unit) == "active"
+	}
 	if unit != node.ActiveTarget {
 		s.t.Errorf("asked whether %s is active", unit)
 	}
@@ -231,6 +235,12 @@ func (s systemd) IsEnabled(unit string) bool {
 }
 
 func (s systemd) ActiveState(unit string) string {
+	if unit == timer {
+		if s.timerEnabled && !s.timerStopped {
+			return "active"
+		}
+		return "inactive"
+	}
 	if unit != claimService {
 		s.t.Errorf("asked for the state of %s", unit)
 	}
@@ -957,6 +967,15 @@ func TestInstallEnablesTheTimerOnBothMachinesOfANodeThatSyncs(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.made()
+}
+
+func TestInstallStartsATimerThatIsEnabledAndDoesNotRun(t *testing.T) {
+	m := trusted(t, "b")
+	m.timerEnabled, m.timerStopped = true, true
+	if err := m.run(Install); err != nil {
+		t.Fatal(err)
+	}
+	m.made("systemctl enable --now filone-blob-sync.timer")
 }
 
 func TestInstallSaysWhenItCannotEnableOrDisableTheTimer(t *testing.T) {

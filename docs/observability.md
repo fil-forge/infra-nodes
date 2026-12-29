@@ -1033,8 +1033,8 @@ piri_blob_sync_seeding == 1
 ```
 
 A timer that stopped leaves its file in place, so the first query grows then too. A machine whose
-timer never ran has no series: reconcile enables the timer on every pass, and says in its own log
-why it did not.
+timer never ran has no series: every reconcile pass enables the timer and starts one that is stopped,
+and says in its own log why it did not.
 
 A pass that succeeds logs nothing. A failure logs to the journal of `filone-blob-sync.service`.
 Staging's machine a ships it through the journal source the [runbook](RUNBOOK.md) lists:
