@@ -20,6 +20,9 @@ var (
 	piriDirPattern     = regexp.MustCompile(`^piri(-[0-9]+)?$`)
 )
 
+// pulledStamp is rewritten by every pull that succeeds, on the control volume.
+func pulledStamp(h *node.Host) string { return filepath.Join(h.ControlDir, "blob-sync-pulled") }
+
 func promFile(h *node.Host) string {
 	return filepath.Join(h.ControlDir, "state", "metrics", "piri_blob_sync.prom")
 }
@@ -210,8 +213,12 @@ func (p *pass) run(peer node.Peer) error {
 	if err := node.WriteDurably(pulledStamp(h), stamp, 0o644, nil); err != nil {
 		return err
 	}
-	if err := os.Remove(seedingMarker(h)); err != nil && !os.IsNotExist(err) {
-		return err
+	// Last: a machine that still has its claim record asks its peer before it
+	// pulls again, so a crash before this line costs nothing.
+	for _, path := range []string{seedingMarker(h), h.ClaimRecord()} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	return nil
 }

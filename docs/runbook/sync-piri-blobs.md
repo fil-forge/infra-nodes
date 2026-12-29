@@ -28,8 +28,8 @@ last pass ended. Reconcile enables the timer once a machine has its key and trus
 - A machine that gave up the role holds the node's blobs until the other machine takes it, so it
   pulls nothing until then: before each pass it asks the other machine what it is. Once that
   machine holds the role, the next pass makes this one a copy of it. Every claim of the role is
-  recorded in `active-role-claimed` on the control volume, and a machine that claimed since its
-  last pull is the one that ran the apps last, however it gave the role up.
+  recorded in `active-role-claimed` on the control volume, and a pass that succeeds removes the
+  record, so a machine that has it ran the apps last, however it gave the role up.
 - A machine's first copy takes hours. Until its first pass succeeds the machine holds
   `blob-sync-seeding` on its control volume, and refuses to serve: a partial copy must not become
   the source that the full one is cut down to.
@@ -172,7 +172,7 @@ Decide which machine ran the apps last. On the other one, whose blobs are the ol
 ```sh
 bash -c '. /etc/fil-one/node.conf
   . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine.env"
-  touch "$FILONE_CONTROL_DIR/blob-sync-pulled"'
+  rm "$FILONE_CONTROL_DIR/active-role-claimed"'
 ```
 
 Its next pass mirrors the first machine, and deletes what that one does not have.

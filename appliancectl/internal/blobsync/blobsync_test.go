@@ -704,6 +704,26 @@ piri_blob_sync_pass_received_bytes 1234`, noon.Unix(), noon.Unix()+7)
 	}
 }
 
+func TestPullMakesAMachineACopyWhateverItsClockSaid(t *testing.T) {
+	m := gaveUpTheRole(t)
+	m.peerState = "active"
+	// The claim is newer than the pull by the clock.
+	m.at("active-role-claimed", -60)
+	if err := m.run(Pull); err != nil {
+		t.Fatal(err)
+	}
+	m.original = pulls
+	m.refuses(m.run(Serve), "did not run the apps last")
+}
+
+func TestPullThatFailsLeavesAMachineTheOneThatRanTheAppsLast(t *testing.T) {
+	m := gaveUpTheRole(t)
+	m.peerState = "active"
+	m.rsyncExit = 23
+	m.refuses(m.run(Pull), "rsync ended with status 23")
+	m.hasFile("control/active-role-claimed", true)
+}
+
 func TestPullMirrorsOnAMachineWhoseClaimFailed(t *testing.T) {
 	m := trusted(t, "b")
 	m.claim = "failed"
@@ -987,11 +1007,8 @@ func TestServeTellsItsPeerWhatThisMachineIs(t *testing.T) {
 	}{
 		"the machine that holds the role":                      {func(m *machine) { m.active = true }, "active"},
 		"a machine that claimed the role since it last pulled": {func(m *machine) { m.at("active-role-claimed", 5) }, "ran-last"},
-		"a machine that pulled since it last claimed the role": {func(m *machine) {
-			m.at("active-role-claimed", 10)
-			m.at("blob-sync-pulled", 5)
-		}, "copy"},
-		"a machine that never held the role": {func(*machine) {}, "copy"},
+		"a machine that pulled since it last claimed the role": {func(m *machine) { m.at("blob-sync-pulled", 5) }, "copy"},
+		"a machine that never held the role":                   {func(*machine) {}, "copy"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMachine(t, "a")
