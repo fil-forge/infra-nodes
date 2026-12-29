@@ -5,7 +5,8 @@
 #   scripts/host/tests/pinned-images.test.sh
 #
 # Covers containers on their pins, a drifted container, an import replica
-# whose image has no registry digest, and containers with no pin (a tag pin,
+# whose image has no registry digest, pins with a trailing comment, and
+# containers with no pin (a tag pin,
 # an unset variable, a project with no unit directory), all in one report; a
 # pin merged and not yet deployed, which is no mismatch; a machine's platform
 # override; a recorded revision the checkout does not have; a Docker daemon
@@ -120,9 +121,9 @@ setup() {
   : >"$FILONE_NODE_DIR/apps/compose.yml"
   : >"$FILONE_NODE_DIR/platform/compose.yml"
   echo "STAGE=test" >"$FILONE_NODE_DIR/node.env"
-  printf '# Pinned images.\n\nPIRI_IMAGE=ghcr.io/fil-forge/piri:main@%s\n\nINGOT_IMAGE=ghcr.io/fil-forge/ingot:main@%s\n\nIMPORT_SERVICE_IMAGE=ghcr.io/fil-one/import:v1@%s' \
+  printf '# Pinned images.\n\nPIRI_IMAGE=ghcr.io/fil-forge/piri:main@%s\n\nINGOT_IMAGE=ghcr.io/fil-forge/ingot:main@%s\n\nIMPORT_SERVICE_IMAGE=ghcr.io/fil-one/import:v1@%s # from the release notes' \
     "$D1" "$D2" "$D3" >"$FILONE_NODE_DIR/apps/versions.env"
-  printf 'OPENBAO_IMAGE=openbao/openbao:2.7.3\nCADDY_IMAGE="caddy:2.11@%s"\n' "$D4" \
+  printf 'OPENBAO_IMAGE=openbao/openbao:2.7.3\nCADDY_IMAGE="caddy:2.11@%s" # by hand\n' "$D4" \
     >"$FILONE_NODE_DIR/platform/versions.env"
   cat >"$STUB_STATE/definition-apps.json" <<'JSON'
 {"services": {
@@ -234,11 +235,11 @@ check "Piri matches the pin its unit was deployed from, not the one merged since
   match apps piri-0 filone-piri-0 1
 check "Ingot, on another image, does not" match apps ingot filone-ingot 0
 check "and the run names both digests" said "filone-ingot runs $D9; the apps unit pins $D2"
-check "an import replica on its pin matches" \
+check "an import replica on its pin matches, the pin read up to its comment" \
   match apps import-service filone-apps-import-service-1 1
 check "one whose image has no registry digest does not" \
   match apps import-service filone-apps-import-service-2 0
-check "Caddy matches under the short name Docker lists it by, with no revision recorded" \
+check "Caddy matches under the short name Docker lists it by, its quoted pin read up to the quote" \
   match platform caddy filone-platform-caddy-1 1
 check "reports nothing for the rest" samples 5
 check "says OpenBao is pinned by tag" said "filone-openbao: not compared; it is pinned by tag"

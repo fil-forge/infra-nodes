@@ -142,9 +142,13 @@ for unit, definition, envs in zip(rest[0::3], rest[1::3], rest[2::3]):
         match = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
         if not match:
             continue
+        # As compose reads a value: a quoted one up to its closing quote, an
+        # unquoted one up to a " #" that starts a comment.
         value = match.group(2).strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"\x27":
-            value = value[1:-1]
+        if value[:1] in ("\"", "\x27") and value.find(value[0], 1) > 0:
+            value = value[1:value.find(value[0], 1)]
+        else:
+            value = re.split(r"\s+#", value, 1)[0].strip()
         pins[match.group(1)] = value
     units[unit] = (json.load(open(definition)).get("services") or {}, pins)
 
