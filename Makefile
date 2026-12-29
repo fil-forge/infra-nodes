@@ -1,7 +1,8 @@
 # The checks CI runs, so the same commands are available before pushing.
 #
-# There is nothing to build here: a node deploys itself by pulling origin/main
-# and running the host scripts, so `check` is the whole surface. Each job in
+# A node deploys itself by pulling origin/main and running the host scripts, so
+# `check` is the whole surface; only appliancectl/ is built, by its publish
+# workflow. Each job in
 # .github/workflows/check.yml calls one of these targets and nothing else,
 # which is what keeps local and CI from drifting.
 
@@ -11,8 +12,8 @@
 SHELL := /bin/bash
 
 .PHONY: check
-check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-import-replicas \
-  check-import-ca
+check: check-tofu check-shell check-script-tests check-compose check-bind-mounts check-postgres-socket \
+  check-import-replicas check-import-ca check-appliancectl
 
 # -backend=false because validating a root does not need its state, and reaching
 # the state bucket would need credentials the CI job does not have.
@@ -129,6 +130,12 @@ check-compose:
 check-bind-mounts:
 	scripts/ci/render-compose.sh scripts/ci/check-bind-mounts.sh
 
+# Only Postgres's own service may bind its unix socket, which it has to create
+# for its own user alone; scripts/ci/check-postgres-socket.sh says why.
+.PHONY: check-postgres-socket
+check-postgres-socket:
+	scripts/ci/render-compose.sh scripts/ci/check-postgres-socket.sh
+
 # The import service's load balancer and PgBouncer configs, which
 # check-compose validates neither of: the pinned HAProxy checks its config,
 # and the pinned PgBouncer starts on an ini rendered from a sample DSN, the
@@ -143,3 +150,13 @@ check-import-replicas:
 .PHONY: check-import-ca
 check-import-ca:
 	scripts/ci/check-import-ca.sh
+
+# The Go commands in appliancectl/, and their build for both platforms.
+# main_test.go also runs scripts/host/tests/active-role.test.sh against them.
+# GOWORK=off: a go.work above the checkout must not choose the dependencies.
+.PHONY: check-appliancectl
+check-appliancectl: export GOWORK := off
+check-appliancectl:
+	@unformatted="$$(gofmt -l appliancectl)"; [ -z "$$unformatted" ] || { echo "run gofmt on: $$unformatted" >&2; exit 1; }
+	cd appliancectl && go mod tidy -diff && go vet ./... && go test ./...
+	scripts/ci/build-appliancectl.sh check

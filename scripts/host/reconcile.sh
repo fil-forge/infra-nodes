@@ -102,6 +102,13 @@ if [ "${FILONE_HOST_CADDY:-false}" = true ] && [ "$before" != "$after" ] &&
   "$FILONE_CHECKOUT/scripts/host/reload-staging-host-caddy.sh"
 fi
 
+# The latest appliancectl from main, before anything that could call it. A
+# failure is a warning and never fails the pass: the installed one stays, and the
+# next pass tries again.
+if ! "$FILONE_CHECKOUT/scripts/host/install-appliancectl.sh"; then
+  echo "WARNING: appliancectl was not updated; the next pass tries again. See above." >&2
+fi
+
 # On a machine on the OpenBao peer link, load the firewall table in front of its
 # peer ports and install the peers' pins, both from the checkout just updated,
 # so a peer added in git is admitted on this pass. Read from the checkout and not
@@ -130,6 +137,15 @@ if [ -n "$FILONE_MACHINE_DIR" ] &&
     echo "WARNING: Postgres's copy of the peer link's key, certificate and pins could not be refreshed. See above." >&2
     peer_link_failed=1
   fi
+fi
+
+# On a node with the link to the legacy account database, load the firewall table
+# that confines it, so a table flushed by hand is loaded again. That database's
+# connections have no TLS, and the table keeps them inside the tunnel. A failure
+# is a warning: Piri, Ingot and the import service are not involved.
+if [ -e /etc/fil-one/legacy-db-link.conf ] &&
+  ! "$FILONE_CHECKOUT/scripts/host/setup-legacy-db-link.sh" firewall; then
+  echo "WARNING: the legacy account database link's firewall table could not be loaded; setup-legacy-db-link.sh status says what is wrong. See above." >&2
 fi
 
 # The timer that keeps a synchronous Postgres from waiting for ever on a

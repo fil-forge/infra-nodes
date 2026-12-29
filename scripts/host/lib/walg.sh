@@ -449,7 +449,8 @@ request_postgres_backup() {
 #
 #   --volumes-from <postgres>:ro  every mount of the Postgres container, at the
 #                                 same paths and read-only: the data
-#                                 directory, WAL-G and its config
+#                                 directory, WAL-G, its config and
+#                                 Postgres's socket
 #   --network container:<postgres>  Postgres's network namespace, so WAL-G
 #                                 reaches it on 127.0.0.1, which the image's
 #                                 pg_hba.conf trusts; no password is involved
