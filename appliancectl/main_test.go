@@ -230,6 +230,8 @@ func TestCommandLine(t *testing.T) {
 		"version prints the version":                    {[]string{"version"}, 0, "dev\n", ""},
 		"switchover without a letter says what to pass": {[]string{"openbao", "switchover"}, 1, "", "ERROR: pass the letter of the machine to hand over to, such as b\n"},
 		"a command refuses to run without root":         {[]string{"active-role", "status"}, 1, "", "ERROR: must run as root\n"},
+		"an unknown postgres command prints the usage":  {[]string{"postgres", "demote"}, 2, "", usage},
+		"step-down takes no argument":                   {[]string{"postgres", "step-down", "now"}, 2, "", usage},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, errors bytes.Buffer
