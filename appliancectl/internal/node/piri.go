@@ -15,15 +15,18 @@ var (
 	variablePattern    = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
 )
 
-// PiriDataDirs are the host directories the node's Piris mount at /data/piri
-// on this machine, in the order of their services. piri_data_dir in
-// scripts/host/lib.sh reads the same mount.
-//
-// Read without interpolation, which needs no secrets, so the two variables a
-// source may name are expanded here.
-func (h *Host) PiriDataDirs() ([]string, error) {
-	project := filepath.Join(h.NodeDir, "apps")
-	file := fmt.Sprintf("nodes/%s/apps/compose.yml", h.Node)
+// piriService is one of the node's Piris, and the source it mounts at
+// /data/piri as docker compose prints it.
+type piriService struct{ name, source string }
+
+func (h *Host) appsProject() (dir, file string) {
+	return filepath.Join(h.NodeDir, "apps"), fmt.Sprintf("nodes/%s/apps/compose.yml", h.Node)
+}
+
+// readPiriServices reads the node's Piris in order, at least one. Without
+// interpolation, which needs no secrets.
+func (h *Host) readPiriServices() ([]piriService, error) {
+	project, file := h.appsProject()
 	r := h.exec("docker", "compose", "--project-directory", project, "-p", "filone-apps",
 		"config", "--no-interpolate", "--format", "json")
 	if !r.OK() {
@@ -37,31 +40,59 @@ func (h *Host) PiriDataDirs() ([]string, error) {
 	if err := json.Unmarshal([]byte(r.Stdout), &definition); err != nil {
 		return nil, fmt.Errorf("could not read %s: %w", file, err)
 	}
-	var services []string
-	for service := range definition.Services {
-		if piriServicePattern.MatchString(service) {
-			services = append(services, service)
+	var services []piriService
+	for name, service := range definition.Services {
+		if !piriServicePattern.MatchString(name) {
+			continue
 		}
+		piri := piriService{name: name}
+		for _, volume := range service.Volumes {
+			if volume.Target == "/data/piri" {
+				piri.source = volume.Source
+			}
+		}
+		services = append(services, piri)
 	}
 	if len(services) == 0 {
 		return nil, fmt.Errorf("%s defines no Piri service", file)
 	}
 	// piri-2 before piri-10.
-	slices.SortFunc(services, func(a, b string) int {
-		return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b))
+	slices.SortFunc(services, func(a, b piriService) int {
+		return cmp.Or(cmp.Compare(len(a.name), len(b.name)), cmp.Compare(a.name, b.name))
 	})
+	return services, nil
+}
 
+// FindPiriHostname finds the public hostname of the node's first Piri. Every
+// Piri's hostname serves the status document of the machine that answers.
+func (h *Host) FindPiriHostname() (string, error) {
+	services, err := h.readPiriServices()
+	if err != nil {
+		return "", err
+	}
+	suffix := h.Var("PIRI_HOSTNAME_SUFFIX")
+	if suffix == "" {
+		return "", fmt.Errorf("nodes/%s/node.env has no PIRI_HOSTNAME_SUFFIX", h.Node)
+	}
+	return services[0].name + "." + suffix, nil
+}
+
+// PiriDataDirs are the host directories the node's Piris mount at /data/piri
+// on this machine, in the order of their services. piri_data_dir in
+// scripts/host/lib.sh reads the same mount. The two variables a source may name
+// are expanded here.
+func (h *Host) PiriDataDirs() ([]string, error) {
+	services, err := h.readPiriServices()
+	if err != nil {
+		return nil, err
+	}
+	project, file := h.appsProject()
 	known := map[string]string{"FILONE_CONTROL_DIR": h.ControlDir, "FILONE_DATA_DIR": h.DataDir()}
 	var dirs []string
 	for _, service := range services {
-		var source string
-		for _, volume := range definition.Services[service].Volumes {
-			if volume.Target == "/data/piri" {
-				source = volume.Source
-			}
-		}
+		source := service.source
 		if source == "" {
-			return nil, fmt.Errorf("%s in %s mounts nothing at /data/piri", service, file)
+			return nil, fmt.Errorf("%s in %s mounts nothing at /data/piri", service.name, file)
 		}
 		// Compose takes a source that starts with an unexpanded variable for a
 		// relative path and puts the project directory in front of it.
@@ -79,7 +110,7 @@ func (h *Host) PiriDataDirs() ([]string, error) {
 		})
 		if unknown != "" {
 			return nil, fmt.Errorf("%s in %s mounts %s, which names %s; only FILONE_CONTROL_DIR and FILONE_DATA_DIR may be named",
-				service, file, source, unknown)
+				service.name, file, source, unknown)
 		}
 		dirs = append(dirs, dir)
 	}

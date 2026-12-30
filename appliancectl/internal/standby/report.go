@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
@@ -15,6 +16,9 @@ const (
 	checkHeader = `# HELP filone_standby_check_ok Whether one check of a standby's readiness passes.
 # TYPE filone_standby_check_ok gauge
 `
+	confirmedHeader = `# HELP filone_standby_synchronous_confirmed_timestamp_seconds Unix time of the primary's last answer that named this machine as its synchronous standby.
+# TYPE filone_standby_synchronous_confirmed_timestamp_seconds gauge
+`
 )
 
 func metricsFile(h *node.Host, name string) string {
@@ -24,8 +28,9 @@ func metricsFile(h *node.Host, name string) string {
 func reportFile(h *node.Host) string { return metricsFile(h, "standby_readiness.prom") }
 
 // writeReport writes the results for Alloy's textfile collector. Alloy adds the
-// node and machine labels.
-func writeReport(h *node.Host, results []result) error {
+// node and machine labels. confirmed is when the primary last named this machine
+// its synchronous standby, or zero when it never has.
+func writeReport(h *node.Host, results []result, confirmed time.Time) error {
 	ready := 1
 	var lines strings.Builder
 	for _, r := range results {
@@ -36,5 +41,8 @@ func writeReport(h *node.Host, results []result) error {
 		fmt.Fprintf(&lines, "filone_standby_check_ok{check=%q} %d\n", r.name, value)
 	}
 	content := fmt.Sprintf("%sfilone_standby_ready %d\n%s%s", readyHeader, ready, checkHeader, lines.String())
+	if !confirmed.IsZero() {
+		content += fmt.Sprintf("%sfilone_standby_synchronous_confirmed_timestamp_seconds %d\n", confirmedHeader, confirmed.Unix())
+	}
 	return node.WriteDurably(reportFile(h), content, 0o644, nil)
 }
