@@ -52,7 +52,7 @@ func Status(h *node.Host) error {
 	wal, public, postgres, openBao := asked[0], asked[1], asked[2], asked[3]
 	results := runChecks(h, answers)
 
-	printPaths(h, peer, public, postgres, openBao)
+	printPaths(h, peer, public, postgres, openBao, countFailed(results) > 0)
 	ready := printChecks(h, results)
 	h.Printf("\nWhat a promotion keeps")
 	if wal.err != nil {
@@ -75,7 +75,7 @@ var errNotConfigured = errors.New("not configured")
 // a host that is up refuses a connection.
 var errRefused = errors.New("the host is up and refuses the connection")
 
-func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) {
+func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer, failing bool) {
 	h.Printf("\nPaths to machine %s", peer.Letter)
 	printPath := func(name, state, detail string) { h.Printf("  %-17s  %-7s  %s", name, state, detail) }
 
@@ -116,7 +116,7 @@ func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) 
 	printPath("private link", private, fmt.Sprintf("Postgres %s: %s. OpenBao %s: %s",
 		node.PostgresPort, describe(postgres), node.OpenBaoAPIPort, describe(openBao)))
 	h.Printf("  %-17s  test it yourself: ssh to machine %s through the jump host\n", "management path", peer.Letter)
-	for _, line := range readPaths(peer.Letter, state, private) {
+	for _, line := range readPaths(peer.Letter, h.Machine, failing, state, private) {
 		h.Printf("  %s", line)
 	}
 }
@@ -134,9 +134,10 @@ const (
 )
 
 // readPaths says what the paths to the other machine mean. This machine cannot
-// test the management path, so where that decides, both cases are given.
+// test the management path, so where that decides, both cases are given. Advice
+// to fail over to a machine with a failing check says so.
 // docs/runbook/decide-failover.md has the same table.
-func readPaths(peer, public, private string) []string {
+func readPaths(peer, own string, failing bool, public, private string) []string {
 	switch {
 	case private == pathPart:
 		return []string{"Machine " + peer + " is alive: its host answers on the private link, and not every service does. Do not promote.",
@@ -169,20 +170,31 @@ func readPaths(peer, public, private string) []string {
 			"Management path up: the entry point failed.",
 			"  Repair it in place."}
 	}
-	return []string{
+	advice := []string{
 		"Management path down too: machine " + peer + " is dead, hung, powered off or cut off.",
-		"  Fail over, after making sure machine " + peer + " is stopped and stays stopped.",
-		"Management path up: machine " + peer + " is alive. Do not promote."}
+		"  Fail over, after making sure machine " + peer + " is stopped and stays stopped."}
+	// Some checks fail whenever the other machine is down, so this cannot say
+	// which of them stand in the way.
+	if failing {
+		advice = append(advice, "  Machine "+own+" does not pass its checks: fix every FAIL below that machine "+peer+
+			" being down does not cause, or do not promote it.")
+	}
+	return append(advice, "Management path up: machine "+peer+" is alive. Do not promote.")
 }
 
-// printChecks prints every check and reports whether all pass.
-func printChecks(h *node.Host, results []result) bool {
+func countFailed(results []result) int {
 	failed := 0
 	for _, r := range results {
 		if !r.ok {
 			failed++
 		}
 	}
+	return failed
+}
+
+// printChecks prints every check and reports whether all pass.
+func printChecks(h *node.Host, results []result) bool {
+	failed := countFailed(results)
 	verdict := fmt.Sprintf("YES, all %d checks pass", len(results))
 	if failed > 0 {
 		verdict = fmt.Sprintf("NO, %d of %d checks fail", failed, len(results))

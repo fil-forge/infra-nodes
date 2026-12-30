@@ -107,6 +107,7 @@ Paths to machine a
 
   Management path down too: machine a is dead, hung, powered off or cut off.
     Fail over, after making sure machine a is stopped and stays stopped.
+    Machine b does not pass its checks: fix every FAIL below that machine a being down does not cause, or do not promote it.
   Management path up: machine a is alive. Do not promote.
 
 Can machine b take over?  NO, 3 of 11 checks fail
@@ -211,7 +212,7 @@ func TestReadPathsSaysToFailOverOnlyWhenNothingAnswers(t *testing.T) {
 		{pathDown, pathDown, "Management path down too: machine a is dead, hung, powered off or cut off.\n" +
 			"  Fail over, after making sure machine a is stopped and stays stopped.\nManagement path up: machine a is alive. Do not promote."},
 	} {
-		got := strings.Join(readPaths("a", test.public, test.private), "\n")
+		got := strings.Join(readPaths("a", "b", false, test.public, test.private), "\n")
 		if got != test.want {
 			t.Errorf("public %s, private %s:\n%s\nnot\n%s", test.public, test.private, got, test.want)
 		}
@@ -394,6 +395,41 @@ func TestStatusDoesNotCallAPublicNameDownThatItCouldNotAsk(t *testing.T) {
 				t.Errorf("said to fail over:\n%s", out)
 			}
 		})
+	}
+}
+
+func TestReadPathsQualifiesAFailoverToAMachineWhoseChecksFail(t *testing.T) {
+	const qualification = "  Machine b does not pass its checks: fix every FAIL below that machine a being down does not cause, or do not promote it."
+	for _, public := range []string{pathUp, pathHere, pathOther, pathUnknown, pathDown} {
+		for _, private := range []string{pathUp, pathPart, pathUnknown, pathDown} {
+			passing := readPaths("a", "b", false, public, private)
+			failing := readPaths("a", "b", true, public, private)
+			want := passing
+			if public == pathDown && private == pathDown {
+				// Right under the line that says to fail over.
+				want = []string{passing[0], passing[1], qualification, passing[2]}
+			}
+			if !slices.Equal(failing, want) {
+				t.Errorf("public %s, private %s, with a failing check:\n%s\nnot\n%s", public, private,
+					strings.Join(failing, "\n"), strings.Join(want, "\n"))
+			}
+			if slices.Contains(passing, qualification) {
+				t.Errorf("public %s, private %s: qualified with every check passing", public, private)
+			}
+		}
+	}
+}
+
+func TestStatusSaysToFailOverWithoutAQualificationWhenEveryCheckPasses(t *testing.T) {
+	m := newMachine(t)
+	m.unreachable = []string{"192.0.2.10:5432", "192.0.2.10:8210", piriHost + ":443"}
+	_ = m.status()
+	out := m.out.String()
+	for _, want := range []string{"    Fail over, after making sure machine a is stopped and stays stopped.\n  Management path up:",
+		"Can machine b take over?  YES, all 11 checks pass"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("showed\n%s\nwithout %q", out, want)
+		}
 	}
 }
 

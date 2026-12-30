@@ -34,6 +34,7 @@ Paths to machine a
 
   Management path down too: machine a is dead, hung, powered off or cut off.
     Fail over, after making sure machine a is stopped and stays stopped.
+    Machine b does not pass its checks: fix every FAIL below that machine a being down does not cause, or do not promote it.
   Management path up: machine a is alive. Do not promote.
 
 Can machine b take over?  NO, 1 of 11 checks fail
@@ -49,6 +50,15 @@ What a promotion keeps
 
 That is a lost active machine: there is nothing to stream from. Ten minutes after machine `a`'s last
 answer `postgres_synchronous` and `commit` fail too, and say what the answer was.
+
+The line under "Fail over" is there whenever a check fails, and on a lost active machine one always
+does: the screen cannot tell which failures stand in the way. Those three fail because machine `a` is
+down, and so does `blob_copy` once its last pass is fifteen minutes old. Read each of them all the
+same, since `postgres_streaming` also fails on a Postgres that "is a primary" and `blob_copy` on a
+copy that is seeding. Any other `FAIL` has to be fixed before machine `b` is promoted
+([Read the checks](#read-the-checks)). A machine that was replaced and came back cut off shows the
+same paths and advice about the machine that took over: its failing checks are what says not to
+promote it.
 
 ## Read the paths
 
