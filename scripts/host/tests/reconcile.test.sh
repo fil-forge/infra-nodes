@@ -51,6 +51,7 @@ before=$failures
 run_reconcile
 check "exits zero" succeeded
 check "tried before any deploy" test "$(cat "$STUB_STATE/appliancectl")" = 0
+check "installs no blob sync keys on a node without machines" test -z "$(grep '^appliancectl' "$STUB_STATE/calls")"
 check "warns" said "WARNING: appliancectl was not updated"
 check "deploys the platform" deployed deploy-platform.sh
 check "deploys the apps" deployed deploy-apps.sh
@@ -63,6 +64,21 @@ before=$failures
 run_reconcile
 check "exits zero" succeeded
 check "deploys nothing" no_deploys
+show_output_on_failure "$before"
+
+new_case "a node that lost its machines directory after its blob sync was set up"
+deployed_at_head
+mkdir -p "$ROOT/root/.ssh"
+grep -oE '# Written by appliancectl blob-sync install[^\\"]*' \
+  "$SCRIPTS/../../appliancectl/internal/blobsync/keys.go" >"$ROOT/root/.ssh/authorized_keys2"
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "lets the blob sync remove what it installed" grep -qxF "appliancectl blob-sync install" "$STUB_STATE/calls"
+echo "ssh-ed25519 AAAAOPERATOR operator" >"$ROOT/root/.ssh/authorized_keys2"
+: >"$STUB_STATE/calls"
+run_reconcile
+check "leaves an authorized_keys2 of an operator's alone" test -z "$(grep '^appliancectl' "$STUB_STATE/calls")"
 show_output_on_failure "$before"
 
 new_case "deployed, an import service deploy to retry"

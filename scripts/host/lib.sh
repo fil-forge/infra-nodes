@@ -277,6 +277,15 @@ ensure_apps_gate() {
   fi
 }
 
+# Record a claim of the active role, before the apps gate opens: appliancectl
+# blob-sync takes the Piri blobs of a machine that has the record for the
+# node's, and removes it once a pull has made them a copy.
+record_claim() {
+  local record="$FILONE_CONTROL_DIR/active-role-claimed"
+  date -u +%Y-%m-%dT%H:%M:%SZ >"$record" || die "could not write $record"
+  sync "$record" "$FILONE_CONTROL_DIR"
+}
+
 # Take the apps down on a machine without the active role. The gate first, so
 # nothing can start an app again while they are stopped; then every container
 # of the apps project, Ingot first, since it writes through to the Piris.

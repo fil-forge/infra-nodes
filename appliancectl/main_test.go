@@ -234,9 +234,12 @@ func TestCommandLine(t *testing.T) {
 		"step-down takes no argument":                   {[]string{"postgres", "step-down", "now"}, 2, "", usage},
 		"rejoin without a letter says what to pass":     {[]string{"postgres", "rejoin"}, 1, "", "ERROR: pass the letter of the machine to follow, such as b\n"},
 		// "soon" is no WAL position.
-		"promote refuses what is no WAL position":        {[]string{"postgres", "promote", "--after", "soon"}, 1, "", "ERROR: 'soon' is not a WAL position, such as 0/5000028: pass the one step-down printed\n"},
-		"promote takes only --after":                     {[]string{"postgres", "promote", "now"}, 1, "", "ERROR: promote takes only --after <position>\n"},
-		"a postgres command refuses to run without root": {[]string{"postgres", "step-down"}, 1, "", "ERROR: must run as root\n"},
+		"promote refuses what is no WAL position":         {[]string{"postgres", "promote", "--after", "soon"}, 1, "", "ERROR: 'soon' is not a WAL position, such as 0/5000028: pass the one step-down printed\n"},
+		"promote takes only --after":                      {[]string{"postgres", "promote", "now"}, 1, "", "ERROR: promote takes only --after <position>\n"},
+		"a postgres command refuses to run without root":  {[]string{"postgres", "step-down"}, 1, "", "ERROR: must run as root\n"},
+		"an unknown blob-sync command prints the usage":   {[]string{"blob-sync", "push"}, 2, "", usage},
+		"a blob-sync command takes no argument":           {[]string{"blob-sync", "install", "now"}, 2, "", usage},
+		"a blob-sync command refuses to run without root": {[]string{"blob-sync", "install"}, 1, "", "ERROR: must run as root\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, errors bytes.Buffer

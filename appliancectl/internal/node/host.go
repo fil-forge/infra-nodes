@@ -42,7 +42,7 @@ type Host struct {
 	Err  io.Writer
 
 	// Run runs what has no Go client: docker compose, bash for the
-	// configuration, the host scripts, cp and mv.
+	// configuration, the host scripts, cp, mv, sshd and rrsync.
 	Run      func(Command) Result
 	Docker   Docker
 	Systemd  Systemd
@@ -161,6 +161,10 @@ func (h *Host) exec(name string, args ...string) Result {
 func (h *Host) Printf(format string, args ...any) { fmt.Fprintf(h.Out, format+"\n", args...) }
 
 func (h *Host) path(absolute string) string { return h.Root + absolute }
+
+// Path is where an absolute path of the machine is: the path itself outside
+// tests.
+func (h *Host) Path(absolute string) string { return h.path(absolute) }
 
 // Pause waits some seconds.
 func (h *Host) Pause(n int) { h.Sleep(time.Duration(n) * time.Second) }

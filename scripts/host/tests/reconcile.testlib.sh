@@ -7,7 +7,7 @@
 #
 # reconcile.sh and lib.sh run as root against /etc/fil-one, /run/fil-one and
 # /mnt/fil-one. Each case copies them into a temporary directory with those
-# paths, and /etc/systemd, moved under the case's own root, and runs the copy.
+# paths, /etc/systemd and /root/.ssh, moved under the case's own root, and runs the copy.
 # Stub docker, id, stat, install, mktemp, mv, flock and systemctl commands come
 # first on PATH; the docker stub answers `bao` and `psql` calls from files and
 # appends every call to a log. The checkout is a real git clone of a local origin, and its deploy
@@ -150,6 +150,12 @@ esac
 STUB
 
   printf '#!/usr/bin/env bash\necho 0\n' >"$bin/id"
+
+  cat >"$bin/appliancectl" <<'STUB'
+#!/usr/bin/env bash
+echo "appliancectl $*" >>"$STUB_STATE/calls"
+[ ! -e "$STUB_STATE/fail-appliancectl" ]
+STUB
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/flock"
 
   # is_mounted compares a directory's device with the root's.
@@ -321,6 +327,7 @@ CONF
   for file in "$SRC/reconcile.sh" "$SRC/lib.sh" "$SRC"/lib/*.sh; do
     sed -e "s#/etc/fil-one#$ROOT/etc/fil-one#g" \
       -e "s#/etc/systemd#$ROOT/etc/systemd#g" \
+      -e "s#/root/\.ssh#$ROOT/root/.ssh#g" \
       -e "s#/run/fil-one#$ROOT/run/fil-one#g" \
       -e "s#/mnt/fil-one#$ROOT/mnt/fil-one#g" "$file" >"$file.new"
     mv "$file.new" "$file"
