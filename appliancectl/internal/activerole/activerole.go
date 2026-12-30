@@ -126,6 +126,10 @@ func initEnforced(h *node.Host) error {
 	return err
 }
 
+func warnUnstamped(h *node.Host, err error) {
+	fmt.Fprintf(h.Err, "WARNING: could not write the role gauge: %v\n", err)
+}
+
 // Claim is filone-claim.service's ExecStart.
 func Claim(h *node.Host) error {
 	if err := h.Init(); err != nil {
@@ -152,6 +156,10 @@ func Claim(h *node.Host) error {
 		return err
 	}
 	h.Printf("opened the apps gate; reconcile starts the apps")
+	// The value is named: the target is still activating.
+	if err := h.StampActiveRole(true); err != nil {
+		warnUnstamped(h, err)
+	}
 	// Without waiting: reconcile asks whether this machine is active, which is true
 	// only once this unit has finished starting.
 	return h.Systemd.StartWithoutWaiting("filone-reconcile.service")
@@ -190,7 +198,17 @@ func Release(h *node.Host) error {
 	if err := h.ReleaseApps(); err != nil {
 		return err
 	}
-	if h.Init() == nil && h.HasPermit() {
+	// The value is named: the target is still deactivating. A shutdown may leave no
+	// configuration to read, which must not fail the release.
+	initErr := h.Init()
+	stampErr := initErr
+	if initErr == nil {
+		stampErr = h.StampActiveRole(false)
+	}
+	if stampErr != nil {
+		warnUnstamped(h, stampErr)
+	}
+	if initErr == nil && h.HasPermit() {
 		h.Printf("OpenBao is a non-voter and goes on running")
 		return nil
 	}
