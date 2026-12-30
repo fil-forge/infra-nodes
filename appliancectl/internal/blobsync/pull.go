@@ -1,6 +1,7 @@
 package blobsync
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -124,12 +125,22 @@ type pass struct {
 }
 
 // peerState asks the other machine what it is, through its serve command.
-func peerState(h *node.Host, peer node.Peer, ssh []string) (string, error) {
-	r := h.Exec(node.Command{Name: "ssh", Args: append(slices.Clone(ssh), "root@"+peer.Address, "state")})
-	state := strings.TrimSpace(r.Stdout)
-	if !r.OK() || !slices.Contains([]string{stateActive, stateRanLast, stateCopy}, state) {
-		return "", fmt.Errorf("could not ask machine %s whether it holds the active role: %s",
-			peer.Letter, strings.TrimSpace(r.Stdout+r.Stderr))
+func peerState(h *node.Host, peer node.Peer) (string, error) {
+	fail := func(detail any) (string, error) {
+		return "", fmt.Errorf("could not ask machine %s whether it holds the active role: %v", peer.Letter, detail)
+	}
+	client, err := connect(context.Background(), h, peer)
+	if err != nil {
+		return fail(err)
+	}
+	defer client.Close()
+	answer, err := ask(client, "state")
+	if err != nil {
+		return fail(err)
+	}
+	state := strings.TrimSpace(answer)
+	if !slices.Contains([]string{stateActive, stateRanLast, stateCopy}, state) {
+		return fail(state)
 	}
 	return state, nil
 }
@@ -168,7 +179,7 @@ func (p *pass) run(peer node.Peer) error {
 		return err
 	}
 	if ran {
-		switch state, err := peerState(h, peer, ssh); {
+		switch state, err := peerState(h, peer); {
 		case err != nil:
 			return err
 		case state == stateCopy:

@@ -42,14 +42,14 @@ type Host struct {
 	Err  io.Writer
 
 	// Run runs what has no Go client: docker compose, bash for the
-	// configuration, the host scripts, cp, mv, ssh, sshd, rsync and
-	// rrsync.
+	// configuration, the host scripts, cp, mv, sshd, rsync and rrsync.
 	Run      func(Command) Result
 	Docker   Docker
 	Systemd  Systemd
 	Postgres Postgres
-	// Dial opens every connection to OpenBao and Postgres: ("unix", <socket>)
-	// for this machine's, ("tcp", "<address>:<port>") for a peer's.
+	// Dial opens every connection to OpenBao, Postgres and a peer's sshd:
+	// ("unix", <socket>) for this machine's, ("tcp", "<address>:<port>") for a
+	// peer's.
 	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 	Euid   func() int
 	Device func(path string) (uint64, error)

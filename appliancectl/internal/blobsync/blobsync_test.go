@@ -2,8 +2,11 @@ package blobsync
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +50,8 @@ type machine struct {
 	timerStopped bool // it is enabled and does not run
 	// What the other machine answers when asked what it is; "" is no answer.
 	peerState string
+	// The other machine's forced command, in place of that answer.
+	peerServe forcedCommand
 	// What rsync found when it ran: whether the seeding marker was there, and
 	// the report's series.
 	seedingAtRsync bool
@@ -162,15 +167,6 @@ func (m *machine) answer(command node.Command) node.Result {
 	switch {
 	case strings.HasPrefix(line, "docker compose ") && strings.HasSuffix(line, " config --no-interpolate --format json"):
 		return ok(m.compose)
-	case strings.HasPrefix(line, "ssh "):
-		want := "ssh -F /dev/null -i " + m.path("etc/fil-one/blob-sync-key") + sshOptions(m) + " root@192.0.2.10 state"
-		if line != want {
-			m.t.Errorf("asked the peer with\n%s\nnot\n%s", line, want)
-		}
-		if m.peerState == "" {
-			return fails(255, "ssh: connect to host 192.0.2.10 port 22: Connection timed out")
-		}
-		return ok(m.peerState + "\n")
 	case strings.HasPrefix(line, "rsync "):
 		m.calls = append(m.calls, line)
 		// The lock, so that it lasts as long as rsync does.
@@ -653,12 +649,41 @@ const (
 	seeding = "control/blob-sync-seeding"
 )
 
-// trusted is a machine that has its key and its peer's host key.
+// trusted is a machine that has its key and its peer's host key, with the
+// peer's sshd behind the peer's address.
 func trusted(t *testing.T, own string) *machine {
 	m := newMachine(t, own)
-	m.write("etc/fil-one/blob-sync-key", "PRIVATE\n")
-	m.write(knownHosts, "192.0.2.10 ssh-ed25519 AAAAAHOST\n")
+	key, signer := newKey(t)
+	_, hostKey := newKey(t)
+	peer := addresses[m.peer()]
+	m.write("etc/fil-one/blob-sync-key", string(key))
+	m.write(knownHosts, peer+" "+string(ssh.MarshalAuthorizedKey(hostKey.PublicKey())))
+	sshd := startSSHD(t, hostKey, signer.PublicKey(), func(original string, in io.Reader, out, errs io.Writer) int {
+		if m.peerServe != nil {
+			return m.peerServe(original, in, out, errs)
+		}
+		return m.answerAsPeer(original, in, out, errs)
+	})
+	m.host.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != peer+":22" {
+			return nil, fmt.Errorf("unexpected connection to %s %s", network, address)
+		}
+		if m.peerState == "" && m.peerServe == nil {
+			return nil, errors.New("connect: connection timed out")
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", sshd)
+	}
 	return m
+}
+
+// answerAsPeer is the other machine's forced command.
+func (m *machine) answerAsPeer(original string, _ io.Reader, stdout, stderr io.Writer) int {
+	if original != "state" {
+		fmt.Fprintln(stderr, "ERROR: this key only answers a blob-sync pull")
+		return 1
+	}
+	fmt.Fprintln(stdout, m.peerState)
+	return 0
 }
 
 // rsync is the pass machine b runs against machine a, with these options

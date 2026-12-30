@@ -2,6 +2,7 @@ package blobsync
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,12 +89,19 @@ func TestPassWithRsync(t *testing.T) {
 		return []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "BLOBSYNC_TEST_BINARY=" + binary,
 			"BLOBSYNC_SERVE_ROOT=" + a.root, "BLOBSYNC_SERVE_ACTIVE=" + active}
 	}
+	// Machine a's sshd runs the same serve for what machine b asks over SSH.
+	b.peerServe = func(original string, _ io.Reader, stdout, stderr io.Writer) int {
+		serve := exec.Command(binary)
+		serve.Env = append(append(os.Environ(), environment()...), "SSH_ORIGINAL_COMMAND="+original)
+		serve.Stdout, serve.Stderr = stdout, stderr
+		if err := serve.Run(); err != nil {
+			return 1
+		}
+		return 0
+	}
 	answer, run := b.host.Run, node.New().Run
 	b.host.Run = func(command node.Command) node.Result {
-		if command.Name == "ssh" {
-			command.Name = filepath.Join(bin, "ssh")
-		}
-		if command.Name == "rsync" || filepath.Dir(command.Name) == bin {
+		if command.Name == "rsync" {
 			command.Env = append(command.Env, environment()...)
 			return run(command)
 		}
