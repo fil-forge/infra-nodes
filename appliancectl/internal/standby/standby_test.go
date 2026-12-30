@@ -12,10 +12,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,8 +65,23 @@ type machine struct {
 	peerCommit  string
 	chainStatus int
 	unreachable []string // addresses nothing answers at
-	peerLeads   string   // what machine a's OpenBao says to whether it leads
-	peerVotes   bool
+	refuses     []string // addresses whose host is up and refuses connections
+	noRoute     []string // addresses this machine has no route to
+	routerDrops []string // addresses a router on the way says it has no route to
+	// The public name has two addresses: no route to the first, no answer at the second.
+	halfRouted   bool
+	composeFails bool
+	noAddress    bool   // DNS gives the public name no address
+	lateAddress  bool   // DNS gives it just before the question ends
+	resolver     string // the DNS server that is asked for it, when set
+	entryTLS     string // "stalls" or "closes" once it has taken the connection
+	entryText    string // in place of a document
+	entryStatus  int    // the HTTP status it answers with in place of a document
+	entryPoint   string // the machine a client reaches
+	peerLeads    string // what machine a's OpenBao says to whether it leads
+	peerVotes    bool
+	leaderAsked  atomic.Int32
+	wal          []string
 
 	hangs   string // which question never gets an answer
 	release chan struct{}
@@ -103,7 +121,8 @@ func newMachine(t *testing.T) *machine {
 		row: []string{"t", "streaming"}, lookup: `{"data":{"ttl":259200}}`, free: 100,
 		images: map[string]bool{"any/piri:main@sha256:1": true, "any/ingot:main@sha256:1": true},
 		pool:   node.Result{Stdout: "ONLINE\n"},
-		names:  "machine_b", documentBy: "a", peerLeads: `{"is_self":true}`, peerCommit: commit, chainStatus: http.StatusSwitchingProtocols,
+		names:  "machine_b", documentBy: "a", entryPoint: "a", peerLeads: `{"is_self":true}`,
+		wal: []string{"3/7A0001C8", "3/7A0001C0", "2026-12-25 13:58:01 UTC"}, peerCommit: commit, chainStatus: http.StatusSwitchingProtocols,
 		release: make(chan struct{}),
 	}
 	m.write("checkout/nodes/staging/test/node.env", nodeEnv)
@@ -145,6 +164,23 @@ func newMachine(t *testing.T) *machine {
 	}
 	addRoot := func(pem string) { roots.AppendCertsFromPEM([]byte(pem)) }
 	public := serve(m.public, addRoot, piriHost, chainHost, registrarHost)
+	entryPoint := serve(func(w http.ResponseWriter, _ *http.Request) {
+		m.wait("entry point")
+		if m.entryStatus != 0 {
+			http.Error(w, "any text", m.entryStatus)
+			return
+		}
+		if m.hangs == "document" {
+			w.WriteHeader(http.StatusOK)
+			_ = http.NewResponseController(w).Flush()
+			m.wait("document")
+		}
+		if m.entryText != "" {
+			fmt.Fprint(w, m.entryText)
+			return
+		}
+		fmt.Fprintf(w, `{"machine":%q}`, m.entryPoint)
+	}, addRoot, piriHost)
 	peerBao := serve(m.peerBao, func(pem string) { m.write("checkout/nodes/staging/test/machines/a/openbao.crt", pem) }, "192.0.2.10")
 	t.Cleanup(func() { close(m.release) })
 	h := node.New()
@@ -172,11 +208,58 @@ func newMachine(t *testing.T) *machine {
 		server := api
 		switch {
 		case slices.Contains(m.unreachable, address):
-			return nil, errors.New("connection refused")
+			tryAddress(ctx, address)
+			return nil, errors.New("no route to host")
+		case slices.Contains(m.noRoute, address):
+			return nil, failToSend(ctx, address)
+		case slices.Contains(m.routerDrops, address) && network == "udp":
+			// This machine has a route, which is all that connecting a UDP socket asks.
+			return (&net.Dialer{}).DialContext(ctx, "udp", "127.0.0.1:9")
+		case slices.Contains(m.routerDrops, address):
+			return nil, failToSend(ctx, address)
+		case m.halfRouted && address == piriHost+":443":
+			// As net.Dialer does: it tries each address and returns the first error.
+			err := failToSend(ctx, address)
+			tryAddress(ctx, address)
+			<-ctx.Done()
+			endTry(ctx, address, ctx.Err())
+			return nil, err
+		case slices.Contains(m.refuses, address):
+			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", "127.0.0.1:1") // nothing listens there
+			if m.hangs == "the next address" {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return conn, err
 		case network == "unix" && address == m.path("run/fil-one/bao/api.sock") && !m.baoDown:
 		case network == "tcp" && (address == peerAddress || address == chainHost+":443" || address == registrarHost+":443"):
 			server = public
-		case network == "tcp" && address == "192.0.2.10:8210":
+		case network == "tcp" && address == piriHost+":443":
+			if m.noAddress {
+				return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "no such host", Name: piriHost, IsNotFound: true}}
+			}
+			if m.resolver != "" {
+				return (&net.Dialer{Resolver: &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "udp", m.resolver)
+				}}}).DialContext(ctx, network, address)
+			}
+			if m.lateAddress {
+				time.Sleep(limit * 7 / 10) // the question ends at 8/10
+			}
+			if m.lateAddress || m.hangs == "connection to the entry point" {
+				tryAddress(ctx, address)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			if m.entryTLS != "" {
+				ours, theirs := net.Pipe()
+				if m.entryTLS == "closes" {
+					theirs.Close()
+				}
+				return ours, nil
+			}
+			server = entryPoint
+		case network == "tcp" && (address == "192.0.2.10:8210" || address == "192.0.2.10:5432"):
 			server = peerBao
 		default:
 			return nil, fmt.Errorf("%s %s does not answer", network, address)
@@ -189,6 +272,10 @@ func newMachine(t *testing.T) *machine {
 		}
 		line := strings.Join(append([]string{command.Name}, command.Args...), " ")
 		if strings.HasPrefix(line, "docker compose ") && strings.HasSuffix(line, " config --no-interpolate --format json") {
+			m.wait("compose")
+			if m.composeFails {
+				return node.Result{Code: 1, Stderr: "any failure"}
+			}
 			return node.Result{Stdout: `{"services": {"ingot": {}, "piri-10": {}, "piri-0": {}, "piri-2": {}}}`}
 		}
 		if line != "zpool list -H -o health tank" {
@@ -199,6 +286,29 @@ func newMachine(t *testing.T) *machine {
 	}
 	m.host = h
 	return m
+}
+
+// tryAddress tells the trace of a request that a connection is tried, as
+// net.Dialer does once it has an address.
+func tryAddress(ctx context.Context, address string) {
+	if trace := httptrace.ContextClientTrace(ctx); trace != nil && trace.ConnectStart != nil {
+		trace.ConnectStart("tcp", address)
+	}
+}
+
+func endTry(ctx context.Context, address string, err error) {
+	if trace := httptrace.ContextClientTrace(ctx); trace != nil && trace.ConnectDone != nil {
+		trace.ConnectDone("tcp", address, err)
+	}
+}
+
+// failToSend is a connection that ends with "network is unreachable": from the
+// kernel for want of a route, or from a router that has none.
+func failToSend(ctx context.Context, address string) error {
+	err := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)}
+	tryAddress(ctx, address)
+	endTry(ctx, address, err)
+	return err
 }
 
 func (m *machine) path(name string) string { return filepath.Join(m.root, name) }
@@ -319,6 +429,10 @@ func (m *machine) dropPostgresAddress(letter string) {
 func (m *machine) peerBao(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/v1/sys/leader":
+		m.wait("leadership")
+		if m.leaderAsked.Add(1) > 1 {
+			m.wait("leadership asked again")
+		}
 		fmt.Fprint(w, m.peerLeads)
 	case "/v1/sys/storage/raft/configuration":
 		fmt.Fprintf(w, `{"data":{"config":{"servers":[{"node_id":"any-a","voter":%t}]}}}`, m.peerVotes)
@@ -382,6 +496,9 @@ func (p postgres) Query(statement string, _ time.Duration) ([]string, error) {
 		p.write("run/fil-one/gate/apps", "")
 	}
 	p.wait("postgres")
+	if statement == walPositions {
+		return p.wal, p.postgresErr
+	}
 	if statement != "SELECT pg_is_in_recovery(), (SELECT status FROM pg_stat_wal_receiver)" {
 		return nil, fmt.Errorf("unexpected statement: %s", statement)
 	}
@@ -441,12 +558,15 @@ func (s systemd) ActiveState(unit string) string {
 	return s.claim
 }
 
-func (m *machine) check() error {
+func (m *machine) check() error  { return m.run(Check) }
+func (m *machine) status() error { return m.run(Status) }
+
+func (m *machine) run(command func(*node.Host) error) error {
 	m.t.Helper()
 	m.write("etc/fil-one/node.conf", fmt.Sprintf(
 		"FILONE_NODE=staging/test\nFILONE_CHECKOUT=%s\nFILONE_MACHINE=b\nFILONE_ACTIVE_ROLE=%t\nFILONE_POSTGRES=%t\n",
 		m.path("checkout"), m.roleEnforced, m.runsPostgres))
-	return Check(m.host)
+	return command(m.host)
 }
 
 func (m *machine) readReport() string {
@@ -512,7 +632,7 @@ func TestEachCheckSaysWhatItFound(t *testing.T) {
 	if err := m.check(); err != nil {
 		t.Fatal(err)
 	}
-	when := func(moment time.Time) string { return moment.UTC().Format(time.RFC3339) }
+	when := formatTime
 	want := []result{
 		{"postgres_streaming", true, "streaming from the primary"},
 		{"openbao_unsealed", true, "unsealed"},
@@ -526,11 +646,7 @@ func TestEachCheckSaysWhatItFound(t *testing.T) {
 		{"chain_rpc", true, chainHost + " accepts the node's token"},
 		{"registrar", true, registrarHost + " answers"},
 	}
-	answers, err := askPeer(m.host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := runChecks(m.host, answers)
+	got := runChecks(m.host, askPeer(m.host, node.Peer{Letter: "a", Address: "192.0.2.10"}))
 	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 		t.Errorf("found\n%+v\nnot\n%+v", got, want)
 	}
@@ -723,7 +839,7 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"another commit": {"commit", func(m *machine) { m.peerCommit = anotherCommit },
 			"machine a is at commit 99999999 and this machine at 11111111"},
 		"a peer that never answered": {"commit", func(m *machine) { m.unreachable = []string{peerAddress} },
-			"machine a's commit has never been read: connection refused"},
+			"machine a's commit has never been read: no route to host"},
 		"a peer whose certificate is not trusted": {"commit", func(m *machine) {
 			m.write("checkout/nodes/staging/test/node.env", strings.Replace(nodeEnv, "SUFFIX=node", "SUFFIX=another", 1))
 		}, "machine a's commit has never been read: tls: "},

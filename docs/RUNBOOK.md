@@ -1296,7 +1296,9 @@ failover.
 [Seed a machine's Postgres as a standby](runbook/seed-postgres-standby.md) copies the active
 machine's Postgres cluster to the standby and starts it streaming.
 
-When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
+When the active machine does not answer, [Decide whether to fail over](runbook/decide-failover.md)
+says how to tell a dead machine from one that is cut off, and lists the steps of a failover.
+When it is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
 the standby's OpenBao the leader.
 [Move the Postgres primary](runbook/move-postgres-primary.md) then promotes its Postgres, and covers
 a planned move and bringing the old primary back.

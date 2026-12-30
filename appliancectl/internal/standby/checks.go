@@ -46,7 +46,7 @@ func failWith(problems []string) error {
 	return errors.New(strings.Join(problems, "; "))
 }
 
-func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+func formatTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC") }
 
 // readSeries reads a report for the textfile collector: each series, with its
 // labels as written, and its value.
