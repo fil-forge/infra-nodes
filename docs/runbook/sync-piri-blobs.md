@@ -119,7 +119,8 @@ The blobs move with these steps; Postgres, OpenBao and the entry point have thei
    pass that was already running, so the second is the one that started after the apps stopped.
    When both succeed, this machine holds every blob.
 
-3. Promote Postgres and move the rest, then `scripts/host/active-role.sh resume` on this machine.
+3. [Promote Postgres](move-postgres-primary.md#a-planned-move) and move the rest, then
+   `scripts/host/active-role.sh resume` on this machine.
 
 The machine that gave up the role pulls nothing until this one holds it, and is a copy of it from
 its next pass on.

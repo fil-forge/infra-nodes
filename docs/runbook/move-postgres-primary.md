@@ -59,7 +59,18 @@ steps below move it from machine `a` to machine `b`.
    `step-down` refuses while the machine still holds the role or no standby streams from it. It
    ends by printing the position of the shutdown checkpoint and the command for `b`.
 
-3. On `b`, promote with the position `a` printed, then take the role:
+3. On `b`, pull the blobs `a` wrote last, twice:
+
+   ```sh
+   systemctl start filone-blob-sync.service && systemctl start filone-blob-sync.service
+   ```
+
+   Go on only when both succeed: `b` then holds every blob
+   ([A planned switchover](sync-piri-blobs.md#a-planned-switchover) says why it takes two). Nothing
+   in the steps below checks how old `b`'s copy is, and once `b` holds the role, the next pass of
+   `a` deletes every blob `b` does not have.
+
+4. On `b`, promote with the position `a` printed, then take the role:
 
    ```sh
    appliancectl postgres promote --after <position>
@@ -68,7 +79,7 @@ steps below move it from machine `a` to machine `b`.
 
    The promotion refuses until `b` has received the WAL past that position.
 
-4. On `a`, make its Postgres the standby of `b`'s:
+5. On `a`, make its Postgres the standby of `b`'s:
 
    ```sh
    appliancectl postgres rejoin b
@@ -78,13 +89,16 @@ steps below move it from machine `a` to machine `b`.
    A cluster that stepped down cleanly follows the new primary in place, within seconds. The
    watcher on `b` makes it synchronous again within a minute.
 
-The node is without a standby from step 2 until step 4.
+The node is without a standby from step 2 until step 5.
 
 ### When it fails
 
 - **"did not shut down cleanly"** on `a`: Docker killed Postgres before it finished, or it had
   stopped some other way. Start it again with `docker start filone-platform-postgres-1` and run
   `step-down` once more; nothing has been promoted yet.
+- **A blob pass fails** on `b`: `a` still holds every blob, and nothing has been promoted yet.
+  [When the copy is behind](sync-piri-blobs.md#when-the-copy-is-behind) reads the failure. Do not
+  promote until two passes in a row succeed, or go back as below.
 - **"has not received the WAL up to"** on `b`: the standby lost its connection before the old
   primary stopped. Start the old primary's Postgres again, let the standby catch up, and step down
   once more.
@@ -119,7 +133,13 @@ The node is without a standby from step 2 until step 4.
    the control volume, promotes, and clears the `synchronous_standby_names` the cluster inherited
    from the old primary. It takes a few seconds.
 
-5. Take the active role, which starts the apps:
+5. Decide about the blobs before this machine takes the role. Its copy is as old as its last pass
+   that succeeded, and when the lost machine comes back, its first pass deletes every blob this one
+   does not have. To keep them, [hold the blob sync](sync-piri-blobs.md#hold-the-sync) on this
+   machine now. [After an unplanned failover](sync-piri-blobs.md#after-an-unplanned-failover) says
+   how old the copy is and how to copy those blobs over later.
+
+6. Take the active role, which starts the apps:
 
    ```sh
    scripts/host/active-role.sh resume
