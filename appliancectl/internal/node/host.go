@@ -42,13 +42,14 @@ type Host struct {
 	Err  io.Writer
 
 	// Run runs what has no Go client: docker compose, bash for the
-	// configuration, the host scripts, cp, mv, sshd and rrsync.
+	// configuration, the host scripts, cp, mv, sshd, rsync and rrsync.
 	Run      func(Command) Result
 	Docker   Docker
 	Systemd  Systemd
 	Postgres Postgres
-	// Dial opens every connection to OpenBao and Postgres: ("unix", <socket>)
-	// for this machine's, ("tcp", "<address>:<port>") for a peer's.
+	// Dial opens every connection to OpenBao, Postgres and a peer's sshd:
+	// ("unix", <socket>) for this machine's, ("tcp", "<address>:<port>") for a
+	// peer's.
 	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 	Euid   func() int
 	Device func(path string) (uint64, error)
@@ -109,6 +110,8 @@ type Command struct {
 	Env    []string // added to this process's own environment
 	Stdin  io.Reader
 	Stream bool
+	// ExtraFiles stay open in the program, from descriptor 3 on.
+	ExtraFiles []*os.File
 
 	stdout, stderr io.Writer
 	base           []string
@@ -128,6 +131,7 @@ func runCommand(c Command) Result {
 	cmd := exec.Command(c.Name, c.Args...)
 	cmd.Env = append(append([]string{}, c.base...), c.Env...)
 	cmd.Stdin = c.Stdin
+	cmd.ExtraFiles = c.ExtraFiles
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if c.Stream {
 		cmd.Stdout, cmd.Stderr = c.stdout, c.stderr

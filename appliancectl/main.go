@@ -37,7 +37,7 @@ const usage = `Usage:
   appliancectl postgres rejoin <letter of the machine to follow>
   appliancectl active-role status | stand-down | resume
   appliancectl active-role boot | reclaim | claim | release
-  appliancectl blob-sync keygen
+  appliancectl blob-sync keygen | pull
   appliancectl blob-sync install | serve
   appliancectl version
   appliancectl --help

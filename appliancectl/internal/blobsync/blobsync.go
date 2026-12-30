@@ -17,14 +17,28 @@ var Commands = map[string]func(*node.Host) error{
 	"keygen":  Keygen,
 	"install": Install,
 	"serve":   Serve,
+	"pull":    Pull,
 }
 
 const runbook = "docs/runbook/sync-piri-blobs.md"
 
-// seedingMarker exists from this machine's first pull until its first one that
-// succeeds: its copy is partial until then. It is on the control volume, so that
-// it outlasts a reboot.
+// seedingMarker exists from the first pull of a machine that never ran the apps
+// until its first one that succeeds: its copy is partial until then. It is on
+// the control volume, so that it outlasts a reboot.
 func seedingMarker(h *node.Host) string { return filepath.Join(h.ControlDir, "blob-sync-seeding") }
+
+// holdMarker is an operator's: while it exists this machine neither pulls nor
+// serves blobs. It is on the control volume too, and nothing here removes it.
+func holdMarker(h *node.Host) string { return filepath.Join(h.ControlDir, "blob-sync-hold") }
+
+// describeHold says that the sync is held on this machine and how to resume it,
+// or "" when it is not. A marker that cannot be read counts: a pass deletes.
+func describeHold(h *node.Host) string {
+	if _, err := os.Lstat(holdMarker(h)); os.IsNotExist(err) {
+		return ""
+	}
+	return fmt.Sprintf("the blob sync is held on machine %s; 'rm %s' on that machine resumes it", h.Machine, holdMarker(h))
+}
 
 func exists(path string) bool {
 	_, err := os.Stat(path)

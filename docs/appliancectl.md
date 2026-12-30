@@ -53,11 +53,17 @@ Each SQL statement and replication command has a connection of its own, which ma
 open. The statement may take 30 seconds, and `pg_promote`, which waits up to 60 seconds itself, 90.
 The client passes on nothing from the `PG` variables of the environment.
 
+The blob sync asks the other machine which of them holds the role over an SSH connection of its own,
+without the `ssh` program. It offers the machine's blob-sync key alone and takes only the host key
+that `blob-sync install` wrote, of the ed25519 kind. Connecting may take 10 seconds, and a connection
+that gives no sign of life for 45 seconds is closed. It reads no SSH configuration.
+
 These stay programs, because no Go client fits them: `docker compose`, the `bash` that reads
 `node.conf` and the env files, `openbao-firewall.sh`, `join-openbao.sh`, `seed-postgres-standby.sh`,
 the `cp -a` that copies a store with its owners, the `mv` that moves a Postgres cluster aside, which
-copies when the two directories are on different filesystems, and for the blob sync `sshd -T` and
-`rrsync`. `blob-sync keygen` makes its SSH key itself, without `ssh-keygen`.
+copies when the two directories are on different filesystems, and for the blob sync `rsync`, `rrsync`
+and `sshd -T`. `rsync` runs `ssh` for its transfer. `blob-sync keygen` makes its SSH key itself,
+without `ssh-keygen`.
 
 ## How it reaches a machine
 

@@ -140,13 +140,31 @@ while [ "\$#" -gt 0 ]; do
 done
 exec "$REAL_INSTALL" "\${args[@]}"
 STUB
+# Stopping the blob sync records whether the apps gate was open by then.
 cat >"$BIN/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "systemctl $*" >>"$STUB_STATE/calls"
-case "$1" in
-  is-active) [ -e "$STUB_STATE/target-running" ] ;;
+case "$*" in
+  is-active*) [ -e "$STUB_STATE/target-running" ] ;;
+  "stop filone-blob-sync.service")
+    if [ -e "$GATE" ]; then echo "gate open at stop of the blob sync" >>"$STUB_STATE/calls"; fi ;;
   *) exit 0 ;;
 esac
+STUB
+# flock <-w seconds> <descriptor>, as util-linux's, which macOS lacks. The lock
+# is on the caller's open file, so it lasts as long as the caller.
+cat >"$BIN/flock" <<'STUB'
+#!/usr/bin/env python3
+import fcntl, sys, time
+deadline = time.monotonic() + float(sys.argv[2])
+while True:
+    try:
+        fcntl.flock(int(sys.argv[3]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.05)
 STUB
 printf '#!/usr/bin/env bash\n' >"$BIN/sync"
 # Root writes to a file whose mode is 0400; a test run is not root.
@@ -260,6 +278,26 @@ check "opens both gates" eval 'gate_open && bao_gate_open'
 check "leaves a running OpenBao alone" not_called "up -d openbao"
 check "starts reconcile without waiting for it" called "systemctl start --no-block filone-reconcile.service"
 check "records the claim" test -s "$ROOT/mnt/fil-one/control/active-role-claimed"
+check "stops a blob sync pass" called "systemctl stop filone-blob-sync.service"
+check "before it opens the apps gate" not_called "gate open at stop of the blob sync"
+show_output_on_failure "$before"
+
+before=$failures
+new_case "claim while a blob sync pass holds its lock"
+mkdir -p "$ROOT/run/fil-one"
+python3 -c 'import fcntl, sys, time
+lock = open(sys.argv[1], "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(60)' "$ROOT/run/fil-one/blob-sync.lock" "$STUB_STATE/lock-held" &
+holder=$!
+until [ -e "$STUB_STATE/lock-held" ]; do sleep 0.05; done
+FILONE_BLOB_SYNC_LOCK_WAIT=0.2 run_role claim
+kill "$holder"
+check "fails" failed
+check "says what holds it" said "blob sync"
+check "leaves the apps gate closed" gate_closed
+check "records no claim" test ! -e "$ROOT/mnt/fil-one/control/active-role-claimed"
 show_output_on_failure "$before"
 
 # description | FILONE_ACTIVE_ROLE, or - for unset | what the case changes | what the refusal says
