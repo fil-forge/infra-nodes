@@ -147,6 +147,14 @@ warning for one tunnel down and a critical for both. A host whose Alloy ships on
 {node="prod/us-east-2", unit="filone-vpn-health.service"}
 ```
 
+On a node with the [legacy account database link](runbook/set-up-legacy-db-link.md), Tailscale's own
+log, which records a lost connection to the far site and a login that ended. Nothing alerts on the
+link itself: `scripts/host/setup-legacy-db-link.sh status` tests it from end to end.
+
+```logql
+{service_name="appliance-prod-us-east-2-host", unit="tailscaled.service"}
+```
+
 ### Caddy
 
 Both nodes ship Caddy's runtime log as JSON: certificate issuance and renewal, TLS cache
@@ -216,6 +224,7 @@ and prod,
 Caddy's `caddy_http_*` family, `caddy_site_tls_*` ([Caddy's certificates](#caddys-certificates)),
 `deploy_last_success_timestamp`, `filone_active_role` on a machine with the active role switched on
 ([The active role](#the-active-role)),
+`filone_appliancectl_*` ([appliancectl](#appliancectl)),
 `openbao_snapshot_last_success_timestamp`, `openbao_seal_token_renew_*` ([The OpenBao seal
 token](#the-openbao-seal-token)), `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
@@ -828,6 +837,42 @@ cluster keeps serving meanwhile. The line goes with the guard, a week after the 
 {node="staging/eu-central-3", unit="filone-reconcile.service"} |= "Postgres moves to the PostgreSQL 18 cluster"
 ```
 
+### Pinned images
+
+Each reconcile pass writes `pinned_images.prom`, from `stamp_pinned_images` in
+`scripts/host/lib/pinned-images.sh`, with one series for each running container of the
+compatibility server (every service of the `compat` unit) and of the import service (`import-service`,
+`import-lb` and `import-pgbouncer` in the `apps` unit). `FILONE_PINNED_IMAGES_SCOPE` names them; a
+node that runs none of them, as staging, writes the file with no series.
+
+| Metric | Value |
+|---|---|
+| `compose_container_pin_match{project, service, container}` | 1 when the container's image carries the digest its unit pins for its service, else 0 |
+
+The pins are the ones the unit was last deployed from, read at the revision in
+`state/revisions/<unit>`, as `scripts/ci/smoke-test.sh` reads them, so a pin merged and not yet
+deployed is no mismatch. A unit with no recorded revision is compared with the checkout. The pass
+writes it before it updates the checkout, under the deploy lock, so it never reads a deploy halfway
+through. A 0 is a container left on another image: a manual pull, a deploy that recreated some
+containers and failed, or the import service's deploy, which only warns when it fails.
+
+A container in scope whose unit pins no digest for it has no series, and the pass logs why: a tag
+pin, an unset image variable, or a compose project with no directory under the node. When Docker
+fails or does not answer within 20 seconds, the pass warns and removes the file, so the series
+stop; the pass itself goes on.
+
+Every container in scope on another image than its pin:
+
+```promql
+compose_container_pin_match == 0
+```
+
+The digests each mismatch runs and the unit pins, and the containers it could not compare:
+
+```logql
+{unit="filone-reconcile.service"} |~ "the [a-z0-9_-]+ unit pins|not compared;"
+```
+
 ### The active role
 
 `filone_active_role` is 1 on the machine that holds the node's active role and runs the apps, and 0
@@ -850,6 +895,47 @@ filone_active_role == 1
 A machine at 0 has its apps stopped on purpose, so "Appliance container is not running" has to
 leave out the apps containers of a machine at 0. That rule change, and an alert on the query above,
 are in fil-forge/infra-central.
+
+### appliancectl
+
+Every reconcile pass installs the latest [appliancectl](appliancectl.md) built from `main` and writes
+three gauges. `filone_appliancectl_info` is always 1 and names the commit the installed one was built
+from in its `commit` label, `none` before the first install.
+`filone_appliancectl_last_check_timestamp` is the Unix time this machine last had the latest build, and
+0 before the first time. It moves on every pass that finds nothing newer or installs what it finds, so
+an old one means the machine may run an old binary:
+
+```promql
+time() - filone_appliancectl_last_check_timestamp > 3600
+```
+
+`filone_appliancectl_refused` says why. It is 1 when the image under the `main` tag could not be
+verified as built from `main`, and 0 when the last image the machine looked at was fine, which leaves
+the registry not answering. A pass that cannot reach the registry keeps the last value.
+
+```promql
+min_over_time(filone_appliancectl_refused[30m]) == 1
+```
+
+One machine at 1 usually cannot reach Sigstore. All of them at 1 means that something other than the
+publish workflow moved the tag, or that Sigstore is down. The log below has cosign's reason: `no
+signatures found` or `no matching CertificateIdentity` is the first, a connection error the second.
+[What a machine trusts](appliancectl.md#what-a-machine-trusts) has what is checked.
+
+Which build each node runs. More than one commit is normal for the few minutes after a merge:
+
+```promql
+count by (commit, node) (filone_appliancectl_info)
+```
+
+The pass logs why a check failed:
+
+```logql
+{unit="filone-reconcile.service"} |~ "appliancectl|signatures|CertificateIdentity|sigstore"
+```
+
+None of these shows a publish workflow that failed, since the machines then agree on the build before.
+GitHub reports that one. Alerts on the first two queries belong in fil-forge/infra-central.
 
 ### The OpenBao snapshot stamp
 
@@ -1136,6 +1222,19 @@ Each switch is one line in the unit's journal, and a run that changes nothing pr
 
 infra-central alerts on a primary that commits alone, a stale report, a slot past 80% of its cap,
 and a standby that is far behind its primary.
+
+### A Postgres promotion's record
+
+`appliancectl postgres promote` records where the standby stood before it promotes: the WAL position
+it had received, the position it had replayed, and its timeline. After a failover the positions say
+what the lost primary may have committed alone. The record is one line in `postgres-promotions.log`
+on the promoted machine's control volume, and the same line in that machine's journal:
+
+```logql
+{job="journal"} |= "postgres promote: machine"
+```
+
+A promotion whose line did not reach the journal says so on the terminal and still writes the file.
 
 ### The Postgres WAL archive
 

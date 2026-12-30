@@ -31,17 +31,15 @@ The steps below seed staging's machine `b` from machine `a`.
   reconcile pass finish before the seed. A later run of the bootstrap writes the old line back.
 - **The standby's Postgres directory exists and is empty.** It is the directory the platform's
   `compose.yml` binds at `/var/lib/postgresql`. Staging's is `/var/lib/fil-one/postgresql`, and
-  machine `b` keeps its data on `/mnt/dbstorage`, so the directory there is a link:
+  machine `b` keeps its data on `/mnt/dbstorage`, so the directory there is a link. A machine that
+  never ran Postgres has no `/var/lib/fil-one` either:
 
   ```sh
-  install -d -m 0755 /mnt/dbstorage/fil-one/postgresql
+  install -d -m 0755 /mnt/dbstorage/fil-one/postgresql /var/lib/fil-one
   ln -s /mnt/dbstorage/fil-one/postgresql /var/lib/fil-one/postgresql
   ```
 
   Docker follows the link, and refuses to start Postgres when the disk is not mounted.
-- **WAL-G is installed on the standby.** `scripts/host/install-tools.sh` installs the version
-  `node.env` pins. A standby archives nothing, but without WAL-G every reconcile pass warns and the
-  daily base backup unit fails, and the machine needs it the moment it is promoted.
 
 ## Seed it
 
@@ -68,6 +66,20 @@ reboot or by hand, leaves a partial copy that the next run refuses: empty the di
 script keeps a `seed-in-progress` file beside the cluster while the copy runs, because Postgres
 marks a copy as a standby's before it has flushed it to disk. Neither this script nor a deploy
 starts Postgres on a cluster that still has that file.
+
+## Install WAL-G
+
+On the standby, once it is seeded:
+
+```sh
+scripts/host/install-tools.sh
+```
+
+It installs the version `node.env` pins. Before the seed it installs no WAL-G: under the runtime
+role it skips WAL-G on a machine that does not hold the role and whose cluster is not a standby's,
+so the seed's deploy warns that WAL-G is missing. A standby archives nothing, but without WAL-G
+every reconcile pass warns and the daily base backup unit fails, and the machine needs it the
+moment it is promoted.
 
 ## Check it
 

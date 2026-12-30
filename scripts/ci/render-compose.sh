@@ -9,8 +9,9 @@
 #                                                  pipe each rendering, as
 #                                                  JSON, into the command
 #
-# `make check-compose` runs the first form and `make check-bind-mounts` the
-# second, with scripts/ci/check-bind-mounts.sh as the command.
+# `make check-compose` runs the first form. `make check-bind-mounts` and
+# `make check-postgres-socket` run the second, each with the script of its name
+# in scripts/ci as the command.
 #
 # A node is a directory with a node.env, at nodes/<stage> or one level deeper.
 # A node with a machines/ directory is rendered once per machine, with the env

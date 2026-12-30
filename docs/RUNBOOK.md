@@ -1017,6 +1017,13 @@ The node reaches its database in central's VPC over a site-to-site VPN, which
 `scripts/host/setup-vpn.sh` sets up. [Set up the database VPN](runbook/set-up-database-vpn.md)
 gives its inputs, how to run it, check it and take it off the node.
 
+##### The legacy account database link
+
+The IST-1 compatibility server reaches the legacy account database over Tailscale, which
+`scripts/host/setup-legacy-db-link.sh` sets up.
+[Set up the link to the legacy account database](runbook/set-up-legacy-db-link.md) says what the far
+site needs, how to run it, check it and take it off the node.
+
 ##### The import service
 
 The node runs the import service, which `scripts/host/deploy-import.sh` deploys.
@@ -1281,6 +1288,8 @@ machine's Postgres cluster to the standby and starts it streaming.
 
 When the active machine is lost, [Promote a standby's OpenBao](runbook/promote-openbao.md) makes
 the standby's OpenBao the leader.
+[Move the Postgres primary](runbook/move-postgres-primary.md) then promotes its Postgres, and covers
+a planned move and bringing the old primary back.
 [Rejoin the machine that led before](runbook/rejoin-openbao.md) then brings that machine back as a
 non-voter.
 
@@ -4210,6 +4219,22 @@ gh workflow run bump-deployed-image.yml -f service=piri -f digest=sha256:...
 **The deadman alert fired.** The node stopped reconciling. Check
 `systemctl status filone-reconcile.timer` and the last few
 `journalctl -u filone-reconcile.service` runs; a failing pass leaves its error there.
+
+**A container runs an image other than its pin.** infra-central's alert of that name fires when a
+container of the import service (or the compatibility server, once its unit runs here) has run
+another image than its unit's `versions.env` pins for three reconcile passes in a row. A manual
+pull, a deploy that stopped partway, or an import deploy that only warned leaves this. The
+reconcile journal names both digests:
+
+```sh
+journalctl -u filone-reconcile.service -n 200 | grep 'unit pins'
+```
+
+If the pin is the image wanted, deploy the unit again from the checkout:
+`scripts/host/deploy-import.sh` for the import service. A deploy recreates any service whose
+running image differs from its pin, and takes the deploy lock itself. If the running image is the one wanted, change the pin in
+`versions.env` through a pull request instead. "Pinned images" in
+[observability.md](observability.md) says what the report covers.
 
 ### Setting up the end-to-end test's credential
 
