@@ -226,6 +226,8 @@ Caddy's `caddy_http_*` family, `caddy_site_tls_*` ([Caddy's certificates](#caddy
 ([The active role](#the-active-role)),
 `filone_appliancectl_*` ([appliancectl](#appliancectl)),
 `piri_blob_sync_*` on a standby ([The blob sync](#the-blob-sync)),
+`filone_standby_ready` and `filone_standby_check_ok` on a standby
+([Standby readiness](#standby-readiness)),
 `openbao_snapshot_last_success_timestamp`, `openbao_seal_token_renew_*` ([The OpenBao seal
 token](#the-openbao-seal-token)), `postgres_wal_position_bytes`,
 `postgres_databases_size_bytes`, the WAL archive's series on a node that archives ([The Postgres
@@ -1053,6 +1055,65 @@ Staging's machine a ships it through the journal source the [runbook](RUNBOOK.md
 {service_name="appliance-staging-eu-central-3-host", unit="filone-blob-sync.service"}
 ```
 
+### Standby readiness
+
+On a node of two machines with the active role switched on, the machine that does not hold the role
+checks every five minutes whether it could take it, from `filone-standby-check.timer`. Each run of
+`appliancectl standby check` writes `standby_readiness.prom` to the textfile collector:
+
+| Metric | Value |
+|---|---|
+| `filone_standby_ready` | 1 when every check below passes, else 0 |
+| `filone_standby_check_ok{check}` | 1 when that check passes, else 0. One that gives no answer in ten seconds counts as 0 |
+
+| `check` | What passes |
+|---|---|
+| `postgres_streaming` | the machine's Postgres is in recovery and its WAL receiver is streaming. The check asks over [Postgres's socket on the host](../README.md#postgress-socket). It fails with "Postgres does not answer" when Postgres is down, and on a machine whose Postgres container is older than that socket, until a platform deploy recreates it |
+| `openbao_unsealed` | the machine's OpenBao answers and is unsealed |
+| `tokens` | the host token has more than 24 hours left or does not expire, and `seal_token_renew.prom` says the last run of the seal token's timer renewed it, less than 48 hours ago. That token lives 72 hours |
+| `images` | every image pinned in the node's `apps/versions.env` is on the machine. A pin that is empty or `PLACEHOLDER` is left out |
+| `certificates` | `caddy_certs.prom` is less than an hour old, and Caddy serves a certificate that has not expired for every host in it. The machine's own OpenBao peer certificate has not expired either |
+| `storage` | the data directory is mounted and has the 50 GiB free that the blob sync keeps in reserve. Where it is on ZFS, its pool is `ONLINE` |
+| `blob_copy` | the machine's copy of the Piri blobs is not seeding, and is complete up to less than 15 minutes ago. When an operator [holds the sync](runbook/sync-piri-blobs.md#hold-the-sync) on the machine, the reason says so. Missing on a node whose Piris keep their blobs in object storage |
+
+Two limits:
+
+- `openbao_unsealed` and `tokens` do not show whether the machine's OpenBao still follows its leader.
+  A non-voter cut off from its leader stays unsealed and answers from its own copy. The host token
+  shows it only once it has under 24 hours left, about two days later. The signals for it are the
+  alerts on [the OpenBao peer link](#the-openbao-peer-link) and a reconcile stamp that goes stale
+  ([The deploy stamp](#the-deploy-stamp)).
+- Nothing pulls the apps' images on a machine that runs no apps, so `images` fails on a standby after
+  every change of a pin. Until the pull is automated, run `docker pull` there for each pin the
+  journal lists; the import service's image is private and needs a registry login first.
+
+A standby that is not ready, which check says why, and how old each report is:
+
+```promql
+filone_standby_ready == 0
+filone_standby_check_ok == 0
+time() - node_textfile_mtime_seconds{file=~".*/standby_readiness[.]prom"}
+```
+
+The machine that holds the role, takes it or gives it up removes its file at its next run, and so does one whose `node.conf`
+does not set `FILONE_ACTIVE_ROLE=true` or whose node does not have exactly two machines. Reconcile
+enables the timer on every machine of a node with another one, once the installed `appliancectl` has
+the command. On a machine without another one it disables the timer and removes the file. A timer that
+stopped leaves the file in place, so only its age shows that. So does a run that gets no answer from
+systemd about the claim of the role: it checks nothing and fails, and the unit's journal says so.
+
+A run prints one line for each check that fails, with the reason, to the journal of
+`filone-standby-check.service`, and nothing when all pass. Staging's machine a ships it through the
+journal source the [runbook](RUNBOOK.md) lists:
+
+```logql
+{service_name="appliance-staging-eu-central-3-host", unit="filone-standby-check.service"}
+```
+
+The alerts are the "Forge standby readiness" group in fil-forge/infra-central: a standby whose
+Postgres has not streamed for ten minutes, a check that has failed for an hour, and a report that is
+missing or stale.
+
 ### The OpenBao seal token
 
 Each machine's OpenBao unseals through the transit key at central, with a seal token of its own.
@@ -1143,9 +1204,8 @@ on a healthy pair the difference is the WAL written in that time, and it keeps g
 standby is not replaying. A standby whose Postgres is down reports nothing, and the difference then
 reads 0. No alert reads this difference, which is too coarse for one. The primary's own report says
 whether its standby keeps up, and the alerts on it cover a standby that stops:
-[Postgres's replication mode](#postgress-replication-mode) below. What the standby can say about
-itself, and whether it could take over, comes with
-[sc-1547](https://app.shortcut.com/filone/story/1547).
+[Postgres's replication mode](#postgress-replication-mode) below. What the standby says about
+itself, and whether it could take over, is under [Standby readiness](#standby-readiness).
 
 The position only moves forward. Unlike `pg_stat_wal`, no statistics reset touches it, and it keeps
 its value across a restart. A new cluster starts near zero, as one a dump is restored into does,

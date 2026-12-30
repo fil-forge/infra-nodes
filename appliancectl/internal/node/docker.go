@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -42,6 +43,8 @@ type Docker interface {
 	// wrote to its standard output. When it fails, the error is what it wrote to
 	// its standard error.
 	RunOneOff(OneOff) (string, error)
+	// HasImage reports whether an image is on this machine.
+	HasImage(image string) (bool, error)
 }
 
 // OneOff is a container that runs one program, of an image that is on this
@@ -126,6 +129,18 @@ func (d dockerEngine) ListProject(project string) ([]string, error) {
 		All:     true,
 		Filters: client.Filters{}.Add("label", "com.docker.compose.project="+project),
 	})
+}
+
+func (d dockerEngine) HasImage(image string) (bool, error) {
+	engine, err := d.client()
+	if err != nil {
+		return false, err
+	}
+	_, err = engine.ImageInspect(context.Background(), image)
+	if errdefs.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (d dockerEngine) list(options client.ContainerListOptions) ([]string, error) {
