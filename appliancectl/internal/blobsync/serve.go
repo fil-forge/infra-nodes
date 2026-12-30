@@ -152,7 +152,16 @@ func Serve(h *node.Host) error {
 	r := h.Exec(node.Command{Name: "rrsync", Args: []string{"-ro", data},
 		Env: []string{"SSH_ORIGINAL_COMMAND=" + command}, Stdin: h.In, Stream: true})
 	if !r.OK() {
-		return fmt.Errorf("rrsync ended with status %d", r.Code)
+		return RsyncStatus(r.Code)
 	}
 	return nil
 }
+
+// RsyncStatus is the exit status rrsync ended with, when that was not 0. The
+// process has to end with it too: the rsync that pulls takes the status of the
+// command it ran here for the sender's. With any other, a pass that met files
+// gone before they were sent, which Piri's staged blobs always are on a store
+// that takes writes, reads as a pass that failed.
+type RsyncStatus int
+
+func (s RsyncStatus) Error() string { return fmt.Sprintf("rrsync ended with status %d", int(s)) }

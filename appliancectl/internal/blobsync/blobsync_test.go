@@ -46,6 +46,7 @@ type machine struct {
 	dockerDown   bool     // Docker does not answer
 	timerFails   bool     // systemd refuses to enable or disable the timer
 	rsyncExit    int
+	rrsyncExit   int
 	timerEnabled bool
 	timerStopped bool // it is enabled and does not run
 	// What the other machine answers when asked what it is; "" is no answer.
@@ -215,7 +216,7 @@ func (m *machine) answer(command node.Command) node.Result {
 		if !slices.Contains(command.Env, "SSH_ORIGINAL_COMMAND="+m.original) {
 			m.t.Errorf("rrsync did not get the peer's command: %q", command.Env)
 		}
-		return ok("")
+		return node.Result{Code: m.rrsyncExit}
 	}
 	m.t.Errorf("unexpected command: %s", line)
 	return fails(127, "")
@@ -633,6 +634,28 @@ func TestServeHandsThePeerTheStoresOfTheMachineThatRanTheAppsLast(t *testing.T) 
 			// The rsync protocol runs on stdout.
 			if m.out.Len() != 0 {
 				t.Errorf("wrote to stdout: %q", m.out.String())
+			}
+		})
+	}
+}
+
+// The rsync that pulls takes the status of the command it ran here for the
+// sender's, so serve has to end as rrsync did: with any other status a pass
+// that met vanished files reads as one that failed.
+func TestServeEndsWithTheStatusRrsyncEndedWith(t *testing.T) {
+	for name, status := range map[string]int{
+		"files that were gone before they were sent": 24,
+		"a transfer that failed in part":             23,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMachine(t, "a")
+			m.original = pulls
+			m.active = true
+			m.rrsyncExit = status
+			err := m.run(Serve)
+			var got RsyncStatus
+			if !errors.As(err, &got) || int(got) != status {
+				t.Errorf("serve ended with %v, not with rrsync's status %d", err, status)
 			}
 		})
 	}
