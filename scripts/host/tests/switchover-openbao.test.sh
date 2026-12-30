@@ -4,7 +4,8 @@
 #
 #   scripts/host/tests/switchover-openbao.test.sh
 #
-# Covers the arguments and states it refuses, the order of a switchover
+# Covers the arguments and states it refuses, a member recorded at another
+# address than its machine's among them, the order of a switchover
 # (promote, step down, demote), a run that picks up where an earlier one
 # stopped, a leadership this machine takes back, and a step-down after which no
 # machine is active.
@@ -59,7 +60,10 @@ cp "$SCRIPTS/switchover-openbao.sh" "$HOST/"
 #   step-downs    who is active after each step-down, one line per call; a call
 #                 past the last line hands over to the target, and "refused"
 #                 is a step-down OpenBao refuses
-#   third-voter   exists when a third member votes
+#   address-a/-b  where the configuration records each machine, when that is not
+#                 its own address
+#   third-voter   exists when machine c is a third member, which votes
+#   stray-member  exists when the configuration lists an id no machine has
 #
 # A promote or demote applies at once, unless promote-never-applies or
 # demote-never-applies exists. While promote-pending exists, a promote is
@@ -70,19 +74,25 @@ die() { echo "DIE: $*" >&2; exit 1; }
 filone_init() {
   FILONE_NODE=staging/test FILONE_NODE_DIR="$STUB_STATE/node" FILONE_MACHINE=a
   FILONE_MACHINE_DIR="$STUB_STATE/node/machines/a" FILONE_BAO_CONTAINER=filone-openbao
-  FILONE_OPENBAO_API_PORT=8210
+  FILONE_OPENBAO_API_PORT=8210 FILONE_OPENBAO_CLUSTER_PORT=8201
   OPENBAO_NODE_ID=filone-staging-test-a
   OPENBAO_ADDRESS=192.0.2.10
   [ ! -e "$STUB_STATE/a-off-link" ] || OPENBAO_ADDRESS=""
 }
 openbao_peer_link() { [ -n "$FILONE_MACHINE_DIR" ] && [ -n "$OPENBAO_ADDRESS" ]; }
 machine_setting() {
-  [ "$2" = b ] && [ ! -e "$STUB_STATE/b-off-link" ] || return 0
-  case "$3" in
-    OPENBAO_NODE_ID) echo filone-staging-test-b ;;
-    OPENBAO_ADDRESS) echo 192.0.2.20 ;;
+  [ "$2" != b ] || [ ! -e "$STUB_STATE/b-off-link" ] || return 0
+  case "$2 $3" in
+    *" OPENBAO_NODE_ID") echo "filone-staging-test-$2" ;;
+    "b OPENBAO_ADDRESS") echo 192.0.2.20 ;;
+    "c OPENBAO_ADDRESS") echo 192.0.2.30 ;;
   esac
 }
+openbao_peers() {
+  echo "b 192.0.2.20"
+  [ ! -e "$STUB_STATE/third-voter" ] || echo "c 192.0.2.30"
+}
+recorded_at() { cat "$STUB_STATE/address-$1" 2>/dev/null || echo "$2"; }
 take_deploy_lock() { echo "take deploy lock" >>"$STUB_STATE/calls"; }
 sync_openbao_permit() { echo "sync permit, machine a votes: $(cat "$STUB_STATE/votes-a")" >>"$STUB_STATE/calls"; }
 bao_is_active() { [ "$(cat "$STUB_STATE/active")" = self ]; }
@@ -95,11 +105,14 @@ bao_leader_address() {
 raft_configuration() {
   [ "${BAO_TOKEN:-}" = root-token ] || { echo "Code: 403. Errors: * permission denied" >&2; return 2; }
   local b="" c=""
-  [ ! -e "$STUB_STATE/third-voter" ] || c=', {"node_id": "filone-staging-test-c", "voter": true}'
+  [ ! -e "$STUB_STATE/third-voter" ] ||
+    c=', {"node_id": "filone-staging-test-c", "address": "192.0.2.30:8201", "voter": true}'
+  [ ! -e "$STUB_STATE/stray-member" ] ||
+    c=', {"node_id": "filone-staging-test", "address": "192.0.2.10:8201", "voter": false}'
   [ ! -e "$STUB_STATE/votes-b" ] ||
-    b=", {\"node_id\": \"filone-staging-test-b\", \"voter\": $(cat "$STUB_STATE/votes-b")}"
+    b=", {\"node_id\": \"filone-staging-test-b\", \"address\": \"$(recorded_at b 192.0.2.20:8201)\", \"voter\": $(cat "$STUB_STATE/votes-b")}"
   echo "{\"data\": {\"config\": {\"servers\": [
-    {\"node_id\": \"filone-staging-test-a\", \"voter\": $(cat "$STUB_STATE/votes-a")}$b$c]}}}"
+    {\"node_id\": \"filone-staging-test-a\", \"address\": \"$(recorded_at a 192.0.2.10:8201)\", \"voter\": $(cat "$STUB_STATE/votes-a")}$b$c]}}}"
 }
 raft_voters() {
   jq -r '[.data.config.servers[] | select(.voter) | .node_id] | join(" ")' <<<"$1"
@@ -240,6 +253,61 @@ run_switchover b
 check "exits non-zero" failed
 check "points at the join" said "join-openbao.sh on machine b"
 check "changes nothing" changed ""
+show_output_on_failure "$before"
+
+new_case "this machine recorded at a loopback address"
+echo 127.0.0.1:8201 >"$STUB_STATE/address-a"
+before=$failures
+run_switchover b
+check "exits non-zero" failed
+check "names the member and both addresses" said "filone-staging-test-a at 127.0.0.1:8201, and
+       machines/a/machine.env puts it at 192.0.2.10:8201"
+check "says to promote machine b and rejoin this one" said "promote machine b with promote-openbao.sh unless it leads already, and run
+       'rejoin-openbao.sh b' here"
+check "changes nothing" changed ""
+show_output_on_failure "$before"
+
+new_case "machine b recorded at another address"
+echo 192.0.2.99:8201 >"$STUB_STATE/address-b"
+before=$failures
+run_switchover b
+check "exits non-zero" failed
+check "names the member and both addresses" said "filone-staging-test-b at 192.0.2.99:8201, and
+       machines/b/machine.env puts it at 192.0.2.20:8201"
+check "says to rejoin machine b to this one" said "'rejoin-openbao.sh a' there"
+check "changes nothing" changed ""
+show_output_on_failure "$before"
+
+new_case "both machines recorded at other addresses"
+echo 127.0.0.1:8201 >"$STUB_STATE/address-a"
+echo 192.0.2.99:8201 >"$STUB_STATE/address-b"
+before=$failures
+run_switchover b
+check "exits non-zero" failed
+# A promotion of machine b needs its own entry right.
+check "names machine b, whose rejoin comes first" said "filone-staging-test-b at 192.0.2.99:8201"
+check "leaves the promotion for the next run" eval '! said "promote machine b"'
+show_output_on_failure "$before"
+
+new_case "a member no machine has the id of"
+touch "$STUB_STATE/stray-member"
+before=$failures
+run_switchover b
+check "exits non-zero" failed
+check "names the member" said "filone-staging-test at 192.0.2.10:8201, and no
+       machine.env"
+check "changes nothing" changed ""
+show_output_on_failure "$before"
+
+# A run after the switchover that left two voters and no leader.
+new_case "two voters, neither active, and this machine at a loopback address"
+echo nobody >"$STUB_STATE/active"
+echo true >"$STUB_STATE/votes-b"
+echo 127.0.0.1:8201 >"$STUB_STATE/address-a"
+before=$failures
+run_switchover b
+check "exits non-zero" failed
+check "says to promote machine b, not to restart" said "promote machine b with promote-openbao.sh"
 show_output_on_failure "$before"
 
 new_case "neither machine active"

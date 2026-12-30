@@ -63,6 +63,9 @@ func Switchover(h *node.Host, args []string, readToken func() (string, error)) e
 		return fmt.Errorf(`the Raft configuration does not list %s. join-openbao.sh on machine %s
        joins it.`, s.targetID, target)
 	}
+	if err := s.checkAddresses(configuration); err != nil {
+		return err
+	}
 
 	// A reconcile pass may recreate the container; it waits on this lock.
 	if err := h.TakeDeployLock(); err != nil {
@@ -97,6 +100,38 @@ func Switchover(h *node.Host, args []string, readToken func() (string, error)) e
 type switchover struct {
 	*node.Host
 	target, targetID, targetURL string
+}
+
+// checkAddresses refuses when a member is not recorded at its machine's address.
+// Once the other machine votes, it sends this one's votes and log entries to the
+// recorded address, and when they do not arrive the node has two voters and no
+// leader.
+func (s switchover) checkAddresses(configuration node.RaftConfiguration) error {
+	wrong, err := s.FindMisrecorded(configuration)
+	if err != nil || len(wrong) == 0 {
+		return err
+	}
+	const stop = "stop filone-reconcile.timer, then\n       OpenBao with 'docker stop " + node.BaoContainer + "'"
+	first := wrong[0]
+	var fix string
+	switch first.Machine.Letter {
+	case "":
+		fix = fmt.Sprintf(`If a machine still runs under that id, it has to rejoin under its
+       own. Otherwise 'bao operator raft remove-peer %s' under the root token removes it.`, first.NodeID)
+	case s.Machine:
+		fix = fmt.Sprintf(`Only a rejoin on an empty store corrects that, and it needs machine %[1]s to
+       lead. Here, %[2]s.
+       Then promote machine %[1]s with 'appliancectl openbao promote' unless it leads
+       already, and run
+       'appliancectl openbao rejoin %[1]s' here.`, s.target, stop)
+	default:
+		fix = fmt.Sprintf(`Only a rejoin on an empty store corrects that.
+       On machine %s, %s, and run
+       'appliancectl openbao rejoin %s' there.`, first.Machine.Letter, stop, s.Machine)
+	}
+	return fmt.Errorf(`%s, so a switchover could leave
+       the node with two voters and no leader. Nothing was changed.
+       %s`, first, fix)
 }
 
 func (s switchover) targetLeads() bool { return s.BaoLeaderAddress() == s.targetURL }

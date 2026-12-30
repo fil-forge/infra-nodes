@@ -9,10 +9,11 @@
 # What it does, in order:
 #   1. Asks for the node's root token, which changing who votes and stepping
 #      down both need.
-#   2. Stops unless autopilot reports the other machine as a healthy
-#      non-voter, then makes it a voter and waits until the Raft configuration
-#      says so. With one voter, a leader that steps down gets its leadership
-#      back.
+#   2. Stops when the Raft configuration lists a member at another address than
+#      its machine's, or when autopilot does not report the other machine as a
+#      healthy non-voter. Then makes it a voter and waits until the Raft
+#      configuration says so. With one voter, a leader that steps down gets its
+#      leadership back.
 #   3. Steps down and waits until the other machine is active. Should this
 #      machine take the leadership back, it steps down again, three times at
 #      most, and then makes the other machine a non-voter again and stops.
@@ -74,6 +75,60 @@ target_address="$(machine_setting "$FILONE_NODE_DIR" "$target" OPENBAO_ADDRESS)"
 # What sys/leader names once machine $target is active: its BAO_API_ADDR.
 target_api="https://$target_address:$FILONE_OPENBAO_API_PORT"
 
+# Stop when a member of a Raft configuration is not recorded at its machine's
+# address. Once the other machine votes, it sends this one's votes and log
+# entries to the recorded address, and when they do not arrive the node has two
+# voters and no leader. This machine's own entry comes last, because the
+# promotion that corrects it needs the other machine's to be right.
+require_recorded_addresses() { # require_recorded_addresses <configuration JSON>
+  local members id address letter machine_address found own="" fix
+  local stop="stop filone-reconcile.timer, then
+       OpenBao with 'docker stop $FILONE_BAO_CONTAINER'"
+  local -A letters=() addresses=()
+  while read -r letter machine_address; do
+    [ -n "$letter" ] || continue
+    id="$(machine_setting "$FILONE_NODE_DIR" "$letter" OPENBAO_NODE_ID)"
+    [ -n "$id" ] || continue
+    letters[$id]="$letter" addresses[$id]="$machine_address:$FILONE_OPENBAO_CLUSTER_PORT"
+  done <<<"$(openbao_peers "$FILONE_NODE_DIR" "$FILONE_MACHINE")"
+  letters[$OPENBAO_NODE_ID]="$FILONE_MACHINE"
+  addresses[$OPENBAO_NODE_ID]="$OPENBAO_ADDRESS:$FILONE_OPENBAO_CLUSTER_PORT"
+
+  members="$(jq -r '.data.config.servers[] | "\(.node_id) \(.address)"' <<<"$1")" ||
+    die "cannot read the Raft configuration OpenBao returned"
+  while read -r id address; do
+    [ "$address" != "${addresses[$id]:-}" ] || continue
+    letter="${letters[$id]:-}"
+    found="the Raft configuration lists $id at $address, and"
+    if [ -z "$letter" ]; then
+      found+=" no
+       machine.env gives that id"
+      fix="If a machine still runs under that id, it has to rejoin under its
+       own. Otherwise 'bao operator raft remove-peer $id' under the root token removes it."
+    else
+      found+="
+       machines/$letter/machine.env puts it at ${addresses[$id]}"
+      fix="Only a rejoin on an empty store corrects that. On
+       machine $letter, $stop, and
+       run 'rejoin-openbao.sh $FILONE_MACHINE' there."
+    fi
+    if [ "$letter" = "$FILONE_MACHINE" ]; then
+      own="$found"
+      continue
+    fi
+    die "$found, so a switchover could leave
+       the node with two voters and no leader. Nothing was changed.
+       $fix"
+  done <<<"$members"
+  [ -z "$own" ] ||
+    die "$own, so a switchover could leave
+       the node with two voters and no leader. Nothing was changed.
+       Only a rejoin on an empty store corrects that, and it needs machine $target to
+       lead. Here, $stop.
+       Then promote machine $target with promote-openbao.sh unless it leads already, and run
+       'rejoin-openbao.sh $target' here."
+}
+
 # Whether a member votes, in the Raft configuration as it is now: true, false,
 # or nothing for a member the configuration does not list.
 votes() { # votes <node id>
@@ -120,6 +175,7 @@ configuration="$(raft_configuration)" ||
 [ -n "$(votes "$target_id")" ] ||
   die "the Raft configuration does not list $target_id. join-openbao.sh on machine $target
        joins it."
+require_recorded_addresses "$configuration"
 
 # A reconcile pass may recreate the container; it waits on this lock.
 take_deploy_lock
