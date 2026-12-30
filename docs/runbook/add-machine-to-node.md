@@ -28,6 +28,9 @@ request, without merging it yet:
   node whose `compose.yml` publishes Postgres to its machines, as staging's does, also
   `POSTGRES_ADDRESS`, `POSTGRES_SHARED_BUFFERS`, `POSTGRES_MEM_LIMIT` and `POSTGRES_CPUS`: the
   platform does not render without them, on a machine that runs no Postgres yet too.
+  A machine with fewer cores than a limit in the apps' `compose.yml` also sets that limit, as
+  staging's machine `b` sets `INGOT_CPUS`: Docker refuses to create a container whose CPU limit is
+  above the host's core count.
 - `platform-versions.env`, empty apart from a comment.
 - a bootstrap script for the host, such as `scripts/host/bootstrap-staging-eu-central-3-b.sh`.
 

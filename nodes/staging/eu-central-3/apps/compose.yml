@@ -342,9 +342,10 @@ services:
       retries: 5
       start_period: 60s
     # Same reason as the Piris' limits above. Ingot sat at 4 cores and 2 GiB
-    # in the sc-104 load test.
+    # in the sc-104 load test. A machine with fewer cores than the limit sets
+    # INGOT_CPUS in its machine.env: Docker refuses a limit above the host's.
     mem_limit: 8g
-    cpus: 16
+    cpus: ${INGOT_CPUS:-16}
     restart: unless-stopped
     networks: [filone]
 
