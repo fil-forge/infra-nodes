@@ -249,8 +249,10 @@ func (p *pass) run(peer node.Peer) error {
 		p.exit = r.Code
 		return r
 	}
-	// 24: files that were listed had gone when rsync came to send them, as when
-	// Piri deletes blobs during a pass.
+	// 24: files that were listed had gone when rsync came to send them. Piri
+	// writes a blob under a staged name and renames it once it is whole, and
+	// deletes blobs, so a store that takes writes gives this on most passes. A
+	// blob renamed into place during a pass arrives with the next one.
 	failed := func(r node.Result) error {
 		if r.Code == 0 || r.Code == 24 {
 			return nil

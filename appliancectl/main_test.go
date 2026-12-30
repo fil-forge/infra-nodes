@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/blobsync"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
+	"github.com/fil-forge/infra-nodes/appliancectl/internal/standby"
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/testcert"
 )
 
@@ -300,5 +303,29 @@ func TestStandbyStatusExitsOneWithoutAnErrorLine(t *testing.T) {
 	code := run(h, []string{"standby", "status"})
 	if code != 1 || !strings.Contains(out.String(), "is not a standby") || errors.Len() != 0 {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errors.String())
+	}
+}
+
+func TestExitCodeIsRrsyncsStatusWhenServeRanIt(t *testing.T) {
+	for name, test := range map[string]struct {
+		err    error
+		code   int
+		stderr string
+	}{
+		"no error": {nil, 0, ""},
+		// The rsync that pulls reads this status as the sender's own.
+		"rrsync ended with files gone before they were sent": {blobsync.RsyncStatus(24), 24, ""},
+		"rrsync ended with a transfer that failed in part":   {fmt.Errorf("serve: %w", blobsync.RsyncStatus(23)), 23, ""},
+		"a standby that is not ready":                        {standby.ErrNotReady, 1, ""},
+		"any other failure":                                  {errors.New("refusing to serve blobs"), 1, "ERROR: refusing to serve blobs\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			h := node.New()
+			h.Err = &stderr
+			if code := exitCode(h, test.err); code != test.code || stderr.String() != test.stderr {
+				t.Errorf("exit %d, stderr %q", code, stderr.String())
+			}
+		})
 	}
 }

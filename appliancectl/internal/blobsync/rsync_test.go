@@ -1,6 +1,7 @@
 package blobsync
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fil-forge/infra-nodes/appliancectl/internal/node"
 )
@@ -31,7 +33,13 @@ func TestMain(m *testing.M) {
 		return 2, nil
 	}
 	h.Systemd = servingSystemd{}
-	if err := Serve(h); err != nil {
+	// As main does: serve ends with rrsync's status.
+	err := Serve(h)
+	var status RsyncStatus
+	if errors.As(err, &status) {
+		os.Exit(int(status))
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 		os.Exit(1)
 	}
@@ -222,6 +230,44 @@ func TestPassWithRsync(t *testing.T) {
 		}
 		mirrored["piri-0/pdp/datastore/IJ/blob-4.data"] = "fourth blob"
 		holds(mirrored)
+	})
+	t.Run("a pass succeeds when a file the peer listed is gone before it is sent", func(t *testing.T) {
+		// Piri writes a blob under a staged name and renames it once it is whole,
+		// so a store that takes writes always lists files that are gone a moment
+		// later. rsync sends in the order of its list: the staged file is removed
+		// while the large file before it is still on its way.
+		large, staged := "data/piri-0/pdp/datastore/KL/a-large.data", "data/piri-0/pdp/datastore/MN/staged-1.data"
+		a.write(large, "")
+		if err := os.Truncate(a.path(large), 256<<20); err != nil {
+			t.Fatal(err)
+		}
+		a.write(staged, "half a blob")
+		defer os.Remove(a.path(large))
+		defer os.Remove(b.path(large))
+		removed := make(chan bool)
+		go func() {
+			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				if arriving, _ := filepath.Glob(b.path("data/piri-0/pdp/datastore/KL/.a-large.data.*")); len(arriving) > 0 {
+					removed <- os.Remove(a.path(staged)) == nil
+					return
+				}
+			}
+			removed <- false
+		}()
+		err := b.run(Pull)
+		if !<-removed {
+			t.Fatal("the staged file was not removed while the large file was on its way")
+		}
+		if err != nil {
+			t.Fatalf("%v\n%s", err, b.errs.String())
+		}
+		// 24 is rsync's own word for it: without it this pass met no vanished file.
+		if !strings.Contains(b.samples()+"\n", "piri_blob_sync_last_pass_exit_code 24\n") {
+			t.Errorf("the pass did not end with rsync's status for vanished files:\n%s", b.samples())
+		}
+		if size, err := os.Stat(b.path(large)); err != nil || size.Size() != 256<<20 {
+			t.Errorf("the large file did not arrive whole: %v", err)
+		}
 	})
 	t.Run("the key reads nothing but the stores", func(t *testing.T) {
 		pull := []string{"-rtR", "--whole-file", "--delete-before", "--timeout=120"}

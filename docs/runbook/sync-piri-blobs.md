@@ -29,6 +29,10 @@ last pass ended. Reconcile enables the timer once a machine has its key and trus
   what is new and deletes what that machine no longer has.
 - A blob written during a pass arrives with the next one. `piri_blob_sync_complete_until_timestamp_seconds`
   is the start of the last pass that succeeded: the copy holds everything older.
+- Piri writes a blob under a `staged-` name and renames it once it is whole, so on a store that
+  takes writes a pass often lists a file that is gone when rsync comes to send it. That is not a
+  failure: rsync ends with status 24, which `piri_blob_sync_last_pass_exit_code` then shows, and
+  the pass counts as complete.
 - The claim of the active role stops a pass in flight and holds the pass's lock before it opens the
   apps gate, so no pass deletes under a Piri that has just started.
 - A machine that gave up the role holds the node's blobs until the other machine takes it, so it

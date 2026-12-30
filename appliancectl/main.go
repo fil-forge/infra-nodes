@@ -49,7 +49,7 @@ const usage = `Usage:
 func main() { os.Exit(run(node.New(), os.Args[1:])) }
 
 // run returns the exit code: 0, 1 for a refusal or a failure, 2 for a command
-// line it does not know.
+// line it does not know, and rrsync's own status when blob-sync serve ran it.
 func run(h *node.Host, args []string) int {
 	for _, arg := range args {
 		if arg == "-h" || arg == "--help" {
@@ -62,13 +62,21 @@ func run(h *node.Host, args []string) int {
 		fmt.Fprint(h.Err, usage)
 		return 2
 	}
-	if err := command(); errors.Is(err, standby.ErrNotReady) {
+	return exitCode(h, command())
+}
+
+func exitCode(h *node.Host, err error) int {
+	var rsync blobsync.RsyncStatus
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, standby.ErrNotReady):
 		return 1 // its screen says why
-	} else if err != nil {
-		fmt.Fprintf(h.Err, "ERROR: %v\n", err)
-		return 1
+	case errors.As(err, &rsync):
+		return int(rsync) // rsync has said why, on the machine that pulls
 	}
-	return 0
+	fmt.Fprintf(h.Err, "ERROR: %v\n", err)
+	return 1
 }
 
 func parse(h *node.Host, args []string) func() error {
