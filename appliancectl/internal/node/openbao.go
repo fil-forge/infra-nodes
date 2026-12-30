@@ -364,6 +364,9 @@ func (h *Host) PeerState(peer Peer) PeerState {
 
 const raftConfigurationPath = "sys/storage/raft/configuration"
 
+// RaftPromotePath makes a non-voter a voter, which a promotion ends with.
+const RaftPromotePath = "sys/storage/raft/promote"
+
 // RaftConfiguration is who takes part in the node's OpenBao and who votes.
 type RaftConfiguration struct {
 	Data struct {

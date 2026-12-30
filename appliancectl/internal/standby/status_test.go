@@ -38,9 +38,10 @@ func (m *machine) showStatus(want string, ready bool) {
 }
 
 const readyChecks = `
-Can machine b take over?  YES, all 11 checks pass
+Can machine b take over?  YES, all 12 checks pass
   ok    postgres_streaming    streaming from the primary
   ok    openbao_unsealed      unsealed
+  ok    openbao_addresses     all 2 Raft members are recorded at their machine's address
   ok    tokens                the host token has 72h0m0s left, and the seal token was renewed at {1h}
   ok    images                all 2 pinned images are here
   ok    certificates          2 hostnames, the first certificate expires at {caddy}
@@ -110,9 +111,10 @@ Paths to machine a
     Machine b does not pass its checks: fix every FAIL below that machine a being down does not cause, or do not promote it.
   Management path up: machine a is alive. Do not promote.
 
-Can machine b take over?  NO, 3 of 11 checks fail
+Can machine b take over?  NO, 3 of 12 checks fail
   FAIL  postgres_streaming    Postgres's WAL receiver is not running
   ok    openbao_unsealed      unsealed
+  ok    openbao_addresses     all 2 Raft members are recorded at their machine's address
   ok    tokens                the host token has 72h0m0s left, and the seal token was renewed at {1h}
   ok    images                all 2 pinned images are here
   ok    certificates          2 hostnames, the first certificate expires at {caddy}
@@ -426,7 +428,7 @@ func TestStatusSaysToFailOverWithoutAQualificationWhenEveryCheckPasses(t *testin
 	_ = m.status()
 	out := m.out.String()
 	for _, want := range []string{"    Fail over, after making sure machine a is stopped and stays stopped.\n  Management path up:",
-		"Can machine b take over?  YES, all 11 checks pass"} {
+		"Can machine b take over?  YES, all 12 checks pass"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("showed\n%s\nwithout %q", out, want)
 		}

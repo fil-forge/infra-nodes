@@ -52,6 +52,8 @@ type machine struct {
 	withoutSecret string
 	emptySecret   bool
 	lookup        string // what OpenBao says about the host token; "" refuses it
+	capabilities  string // what the host token may do with raft promote; "" refuses to say
+	members       string // the Raft configuration OpenBao holds; "" refuses it
 	images        map[string]bool
 	dockerDown    bool
 	free          uint64 // GiB
@@ -119,6 +121,7 @@ func newMachine(t *testing.T) *machine {
 	}
 	m := &machine{t: t, root: root, now: time.Now(), claim: "inactive", roleEnforced: true, runsPostgres: true,
 		row: []string{"t", "streaming"}, lookup: `{"data":{"ttl":259200}}`, free: 100,
+		capabilities: `"update"`, members: listMembers("any-a", "192.0.2.10:8201", "any-b", "192.0.2.20:8201"),
 		images: map[string]bool{"any/piri:main@sha256:1": true, "any/ingot:main@sha256:1": true},
 		pool:   node.Result{Stdout: "ONLINE\n"},
 		names:  "machine_b", documentBy: "a", entryPoint: "a", peerLeads: `{"is_self":true}`,
@@ -407,6 +410,19 @@ func (m *machine) bao(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fmt.Fprint(w, m.lookup)
+	case "/v1/sys/capabilities-self":
+		body, _ := io.ReadAll(r.Body)
+		if m.capabilities == "" || r.Header.Get("X-Vault-Token") != hostToken || !strings.Contains(string(body), `"sys/storage/raft/promote"`) {
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+			return
+		}
+		fmt.Fprintf(w, `{"data":{"capabilities":[%[1]s],"sys/storage/raft/promote":[%[1]s]}}`, m.capabilities)
+	case "/v1/sys/storage/raft/configuration":
+		if m.members == "" || r.Header.Get("X-Vault-Token") != hostToken {
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, m.members)
 	case "/v1/filone/data/postgres":
 		m.secret(w, r, "replication_password", replicationPassword)
 	case "/v1/filone/data/external":
@@ -414,6 +430,15 @@ func (m *machine) bao(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// listMembers is a Raft configuration of these members, each an id and an address.
+func listMembers(members ...string) string {
+	var servers []string
+	for i := 0; i < len(members); i += 2 {
+		servers = append(servers, fmt.Sprintf(`{"node_id":%q,"address":%q,"voter":%t}`, members[i], members[i+1], i == 0))
+	}
+	return `{"data":{"config":{"servers":[` + strings.Join(servers, ",") + `]}}}`
 }
 
 // dropPostgresAddress takes a machine off the Postgres peer link.
@@ -578,7 +603,7 @@ func (m *machine) readReport() string {
 	return string(content)
 }
 
-var allChecks = []string{"postgres_streaming", "openbao_unsealed", "tokens", "images", "certificates", "storage", "blob_copy",
+var allChecks = []string{"postgres_streaming", "openbao_unsealed", "openbao_addresses", "tokens", "images", "certificates", "storage", "blob_copy",
 	"postgres_synchronous", "commit", "chain_rpc", "registrar"}
 
 // makeReport is the report of a standby on which the named checks fail, named by
@@ -636,6 +661,7 @@ func TestEachCheckSaysWhatItFound(t *testing.T) {
 	want := []result{
 		{"postgres_streaming", true, "streaming from the primary"},
 		{"openbao_unsealed", true, "unsealed"},
+		{"openbao_addresses", true, "all 2 Raft members are recorded at their machine's address"},
 		{"tokens", true, "the host token has 72h0m0s left, and the seal token was renewed at " + when(m.now.Add(-time.Hour))},
 		{"images", true, "all 2 pinned images are here"},
 		{"certificates", true, "2 hostnames, the first certificate expires at " + when(m.now.Add(30*24*time.Hour))},
@@ -655,6 +681,7 @@ func TestEachCheckSaysWhatItFound(t *testing.T) {
 func TestCheckPassesWith(t *testing.T) {
 	for name, change := range map[string]func(*machine){
 		"a host token that never expires":          func(m *machine) { m.lookup = `{"data":{"creation_ttl":0,"expire_time":null,"ttl":0}}` },
+		"a host token that may do anything":        func(m *machine) { m.capabilities = `"root"` },
 		"a host token with just over a day left":   func(m *machine) { m.lookup = `{"data":{"ttl":86401}}` },
 		"a seal token renewed just under 48 h ago": func(m *machine) { m.renewSealToken(48*time.Hour - time.Minute) },
 		"a Caddy report just under an hour old":    func(m *machine) { m.age(caddyReport, 59*time.Minute) },
@@ -718,6 +745,28 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 
 		"OpenBao is sealed": {"openbao_unsealed", func(m *machine) { m.sealed = true }, "OpenBao is sealed or does not answer"},
 
+		"machine a recorded at a loopback address": {"openbao_addresses", func(m *machine) {
+			m.members = listMembers("any-a", "127.0.0.1:8201", "any-b", "192.0.2.20:8201")
+		}, "the Raft configuration lists any-a at 127.0.0.1:8201, and machines/a/machine.env puts it at 192.0.2.10:8201"},
+		"this machine recorded at another address": {"openbao_addresses", func(m *machine) {
+			m.members = listMembers("any-a", "192.0.2.10:8201", "any-b", "192.0.2.99:8201")
+		}, "the Raft configuration lists any-b at 192.0.2.99:8201, and machines/b/machine.env puts it at 192.0.2.20:8201"},
+		"both machines recorded at other addresses": {"openbao_addresses", func(m *machine) {
+			m.members = listMembers("any-a", "127.0.0.1:8201", "any-b", "192.0.2.99:8201")
+		}, "puts it at 192.0.2.10:8201; the Raft configuration lists any-b at 192.0.2.99:8201"},
+		"a Raft member no machine has the id of": {"openbao_addresses", func(m *machine) {
+			m.members = listMembers("any-old", "192.0.2.10:8201", "any-b", "192.0.2.20:8201")
+		}, "the Raft configuration lists any-old at 192.0.2.10:8201, and no machine.env gives that id"},
+		"this machine not in the Raft configuration": {"openbao_addresses", func(m *machine) {
+			m.members = listMembers("any-a", "192.0.2.10:8201")
+		}, "the Raft configuration does not list any-b, so this machine cannot be promoted"},
+		"OpenBao does not show the Raft configuration": {"openbao_addresses", func(m *machine) { m.members = "" },
+			"OpenBao refused to show its Raft configuration: Error making API request."},
+
+		"a host policy that predates promotions": {"tokens", func(m *machine) { m.capabilities = `"deny"` },
+			"the host token may not make this machine a voter in autopilot's record, which a promotion ends with; run provision-host-token.sh while a leader is up"},
+		"OpenBao does not say what the host token may do": {"tokens", func(m *machine) { m.capabilities = "" },
+			"could not ask what the host token may do: Error making API request."},
 		"OpenBao refuses the host token": {"tokens", func(m *machine) { m.lookup = "" }, "could not look up the host token: Error making API request."},
 		"OpenBao gives no TTL":           {"tokens", func(m *machine) { m.lookup = `{"data":{}}` }, "could not look up the host token: OpenBao gave no TTL"},
 		"the host token has a day left":  {"tokens", func(m *machine) { m.lookup = `{"data":{"ttl":86400}}` }, "the host token has 24h0m0s left"},
@@ -915,9 +964,9 @@ func TestCheckReportsEveryCheckThatFails(t *testing.T) {
 		failing []string
 	}{
 		"OpenBao down and a full disk": {func(m *machine) { m.baoDown, m.free = true, 1 },
-			[]string{"openbao_unsealed", "tokens", "storage", "postgres_synchronous", "chain_rpc"}},
+			[]string{"openbao_unsealed", "openbao_addresses", "tokens", "storage", "postgres_synchronous", "chain_rpc"}},
 		"no host token": {func(m *machine) { m.remove("etc/fil-one/bao-token") },
-			[]string{"tokens", "postgres_synchronous", "chain_rpc"}},
+			[]string{"openbao_addresses", "tokens", "postgres_synchronous", "chain_rpc"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMachine(t)
@@ -941,7 +990,7 @@ func TestCheckGoesOnPastACheckThatHangs(t *testing.T) {
 	// Room for the checks that do answer, on a busy machine.
 	limit = 1500 * time.Millisecond
 	for who, failing := range map[string][]string{
-		"postgres": {"postgres_streaming"}, "bao": {"openbao_unsealed", "tokens", "postgres_synchronous", "chain_rpc"},
+		"postgres": {"postgres_streaming"}, "bao": {"openbao_unsealed", "openbao_addresses", "tokens", "postgres_synchronous", "chain_rpc"},
 		"primary": {"postgres_synchronous"}, "status": {"commit"}, "chain": {"chain_rpc"}, "registrar": {"registrar"}, "docker": {"images"}, "zpool": {"storage"},
 	} {
 		t.Run(who, func(t *testing.T) {

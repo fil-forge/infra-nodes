@@ -21,6 +21,9 @@ can add it, through a leader. Once per node, on either machine, while the leader
 scripts/host/provision-host-token.sh
 ```
 
+The standby's [readiness checks](decide-failover.md#read-the-checks) report a policy that lacks the
+line as `tokens`, and a Raft entry this promotion would refuse as `openbao_addresses`.
+
 ## Promote
 
 1. Make sure the lost machine is stopped and stays stopped. The script cannot see a leader that is
