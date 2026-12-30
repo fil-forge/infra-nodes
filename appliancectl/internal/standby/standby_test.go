@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -57,14 +58,18 @@ type machine struct {
 	freeErr       error
 	pool          node.Result // what zpool answers
 
-	names        string // the primary's synchronous_standby_names
-	primaryErr   error
-	documentBy   string // the machine that wrote the status document machine a serves
-	document     string // in place of the status document, when set
-	peerCommit   string
-	chainStatus  int
-	unreachable  []string // addresses nothing answers at
-	refuses      []string // addresses whose host is up and refuses connections
+	names       string // the primary's synchronous_standby_names
+	primaryErr  error
+	documentBy  string // the machine that wrote the status document machine a serves
+	document    string // in place of the status document, when set
+	peerCommit  string
+	chainStatus int
+	unreachable []string // addresses nothing answers at
+	refuses     []string // addresses whose host is up and refuses connections
+	noRoute     []string // addresses this machine has no route to
+	routerDrops []string // addresses a router on the way says it has no route to
+	// The public name has two addresses: no route to the first, no answer at the second.
+	halfRouted   bool
 	composeFails bool
 	noAddress    bool   // DNS gives the public name no address
 	lateAddress  bool   // DNS gives it just before the question ends
@@ -205,6 +210,20 @@ func newMachine(t *testing.T) *machine {
 		case slices.Contains(m.unreachable, address):
 			tryAddress(ctx, address)
 			return nil, errors.New("no route to host")
+		case slices.Contains(m.noRoute, address):
+			return nil, failToSend(ctx, address)
+		case slices.Contains(m.routerDrops, address) && network == "udp":
+			// This machine has a route, which is all that connecting a UDP socket asks.
+			return (&net.Dialer{}).DialContext(ctx, "udp", "127.0.0.1:9")
+		case slices.Contains(m.routerDrops, address):
+			return nil, failToSend(ctx, address)
+		case m.halfRouted && address == piriHost+":443":
+			// As net.Dialer does: it tries each address and returns the first error.
+			err := failToSend(ctx, address)
+			tryAddress(ctx, address)
+			<-ctx.Done()
+			endTry(ctx, address, ctx.Err())
+			return nil, err
 		case slices.Contains(m.refuses, address):
 			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", "127.0.0.1:1") // nothing listens there
 			if m.hangs == "the next address" {
@@ -275,6 +294,21 @@ func tryAddress(ctx context.Context, address string) {
 	if trace := httptrace.ContextClientTrace(ctx); trace != nil && trace.ConnectStart != nil {
 		trace.ConnectStart("tcp", address)
 	}
+}
+
+func endTry(ctx context.Context, address string, err error) {
+	if trace := httptrace.ContextClientTrace(ctx); trace != nil && trace.ConnectDone != nil {
+		trace.ConnectDone("tcp", address, err)
+	}
+}
+
+// failToSend is a connection that ends with "network is unreachable": from the
+// kernel for want of a route, or from a router that has none.
+func failToSend(ctx context.Context, address string) error {
+	err := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)}
+	tryAddress(ctx, address)
+	endTry(ctx, address, err)
+	return err
 }
 
 func (m *machine) path(name string) string { return filepath.Join(m.root, name) }

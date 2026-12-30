@@ -201,6 +201,13 @@ func TestReadPathsSaysToFailOverOnlyWhenNothingAnswers(t *testing.T) {
 		{pathDown, pathUp, "Management path down too: machine a is alive and lost its uplink.\n  Do not promote; reach it through this machine.\n" +
 			"Management path up: the entry point failed.\n  Repair it in place."},
 		{pathDown, pathPart, part},
+		{pathUp, pathUnknown, "The private link failed and replication fell back.\n  Change no role; repair the link."},
+		{pathHere, pathUnknown, answered},
+		{pathOther, pathUnknown, answered},
+		{pathUnknown, pathUnknown, "The public name could not be checked from here, so machine a may be alive.\n" +
+			"  Test it from elsewhere before you read the table in the runbook. Do not promote before that."},
+		{pathDown, pathUnknown, "This machine could not send on the private link, so it has not asked machine a there.\n" +
+			"  Do not promote until that link is repaired here, or machine a is known to be stopped."},
 		{pathDown, pathDown, "Management path down too: machine a is dead, hung, powered off or cut off.\n" +
 			"  Fail over, after making sure machine a is stopped and stays stopped.\nManagement path up: machine a is alive. Do not promote."},
 	} {
@@ -240,6 +247,17 @@ func TestStatusShowsAPathAs(t *testing.T) {
 		"PART when OpenBao alone refuses and Postgres does not answer": {func(m *machine) {
 			m.refuses, m.unreachable = []string{"192.0.2.10:8210"}, []string{"192.0.2.10:5432"}
 		}, []string{"private link       PART     Postgres 5432: no answer. OpenBao 8210: the host is up and refuses the connection"}},
+		"UNKNOWN when this machine has no route to machine a": {func(m *machine) { m.noRoute = []string{"192.0.2.10:5432", "192.0.2.10:8210"} },
+			[]string{"private link       UNKNOWN  Postgres 5432: this machine could not send: network is unreachable. OpenBao 8210: this machine could not send: network is unreachable"}},
+		"UNKNOWN when this machine has no route to one port and the other does not answer": {func(m *machine) {
+			m.noRoute, m.unreachable = []string{"192.0.2.10:5432"}, []string{"192.0.2.10:8210"}
+		}, []string{"private link       UNKNOWN  Postgres 5432: this machine could not send: network is unreachable. OpenBao 8210: no answer"}},
+		"DOWN when one address of the public name does not answer and this machine has no route to the other": {func(m *machine) { m.halfRouted = true },
+			[]string{"public endpoint    DOWN     "}},
+		"DOWN when a router on the way has no route to the public name's address": {func(m *machine) { m.routerDrops = []string{piriHost + ":443"} },
+			[]string{"public endpoint    DOWN     ", "network is unreachable"}},
+		"DOWN when a router on the way has no route to machine a": {func(m *machine) { m.routerDrops = []string{"192.0.2.10:5432", "192.0.2.10:8210"} },
+			[]string{"private link       DOWN     Postgres 5432: no answer. OpenBao 8210: no answer"}},
 		"UP without a Postgres link": {func(m *machine) { m.dropPostgresAddress("b") },
 			[]string{"private link       UP       Postgres 5432: not configured. OpenBao 8210: leads"}},
 		"DOWN without a Postgres link and an OpenBao that answers": {func(m *machine) {
@@ -356,6 +374,8 @@ func TestStatusDoesNotCallAPublicNameDownThatItCouldNotAsk(t *testing.T) {
 		"DNS never answers":    {func(m *machine) { m.resolver = listenSilently(m.t) }, "DNS gave no address for " + piriHost + " in time to try it"},
 		"DNS answers too late to wait for a connection": {func(m *machine) { m.lateAddress = true },
 			"DNS gave no address for " + piriHost + " in time to try it"},
+		"this machine has no route to its address": {func(m *machine) { m.noRoute = []string{piriHost + ":443"} },
+			"this machine could not send to " + piriHost + ": network is unreachable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -374,6 +394,23 @@ func TestStatusDoesNotCallAPublicNameDownThatItCouldNotAsk(t *testing.T) {
 				t.Errorf("said to fail over:\n%s", out)
 			}
 		})
+	}
+}
+
+// The standby has lost its own network, and still has the public name's address.
+func TestStatusDoesNotSayToFailOverFromAMachineWithNoRouteOut(t *testing.T) {
+	m := newMachine(t)
+	m.noRoute = []string{"192.0.2.10:5432", "192.0.2.10:8210", piriHost + ":443"}
+	_ = m.status()
+	out := m.out.String()
+	for _, want := range []string{"  public endpoint    UNKNOWN  ", "  private link       UNKNOWN  ",
+		"  The public name could not be checked from here, so machine a may be alive.\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("showed\n%s\nwithout %q", out, want)
+		}
+	}
+	if strings.Contains(out, "Fail over") {
+		t.Errorf("said to fail over:\n%s", out)
 	}
 }
 

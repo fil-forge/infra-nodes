@@ -100,8 +100,11 @@ func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) 
 	alive := postgres.err == nil || openBao.err == nil || postgres.err == errRefused || openBao.err == errRefused
 	if openBao.err != nil || postgres.err != nil && postgres.err != errNotConfigured {
 		private = pathDown
-		if alive {
+		switch {
+		case alive:
 			private = pathPart
+		case errors.As(postgres.err, &unasked) || errors.As(openBao.err, &unasked):
+			private = pathUnknown
 		}
 	}
 	describe := func(a answer) string {
@@ -119,6 +122,8 @@ func printPaths(h *node.Host, peer node.Peer, public, postgres, openBao answer) 
 }
 
 // What a path to the other machine shows. HERE and OTHER are the public name's.
+// On the private link UNKNOWN is for a port this machine could not send to,
+// with none that answers.
 const (
 	pathHere    = "HERE"    // this machine answers there
 	pathUnknown = "UNKNOWN" // this machine could not ask
@@ -154,6 +159,9 @@ func readPaths(peer, public, private string) []string {
 	case public != pathDown:
 		return []string{"Something answers at the public name, so machine " + peer + " may be alive.",
 			"  Do not promote until it is known to be stopped."}
+	case private == pathUnknown:
+		return []string{"This machine could not send on the private link, so it has not asked machine " + peer + " there.",
+			"  Do not promote until that link is repaired here, or machine " + peer + " is known to be stopped."}
 	case private == pathUp:
 		return []string{
 			"Management path down too: machine " + peer + " is alive and lost its uplink.",
@@ -234,9 +242,35 @@ func askWALPositions(h *node.Host) (string, error) {
 	return fmt.Sprintf("WAL received %s, replayed %s, last transaction %s", row[0], row[1], row[2]), nil
 }
 
-// notAsked is why this machine could not ask the public name, which says nothing
-// about what answers there.
+// notAsked is why this machine could not ask, which says nothing about what
+// answers there.
 type notAsked struct{ error }
+
+// findSendFailure finds, in the error of a connection to an address, why nothing
+// left this machine: it has no route, no address to send from, or its interface
+// is down. A neighbour that gives no answer is EHOSTUNREACH, which a machine
+// that is off gives too, so that counts as silence.
+func findSendFailure(h *node.Host, address string, err error) (syscall.Errno, bool) {
+	for _, local := range []syscall.Errno{syscall.ENETDOWN, syscall.EADDRNOTAVAIL} {
+		if errors.Is(err, local) {
+			return local, true
+		}
+	}
+	if !errors.Is(err, syscall.ENETUNREACH) {
+		return 0, false
+	}
+	// A router without a route answers with the same error, after the question
+	// has left. Connecting a UDP socket looks this machine's route up and sends
+	// nothing.
+	ctx, cancel := context.WithTimeout(context.Background(), portLimit)
+	defer cancel()
+	conn, err := h.Dial(ctx, "udp", address)
+	if err != nil {
+		return syscall.ENETUNREACH, true
+	}
+	conn.Close()
+	return 0, false
+}
 
 // findPublicName finds the node's public hostname, which docker compose is asked
 // for, within a limit.
@@ -277,15 +311,25 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 		return conn, err
 	}
 	var tried atomic.Pointer[time.Time] // when the first connection to an address was
+	// How many connections were tried and how many of them never left this
+	// machine, with why: the name can have an address this machine has no route
+	// to beside one it has, and that one may still be waiting for its answer.
+	var tries, unsentTries atomic.Int32
+	var unsent atomic.Pointer[syscall.Errno]
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		ConnectStart: func(string, string) {
 			now := time.Now()
 			tried.CompareAndSwap(nil, &now)
+			tries.Add(1)
 		},
 		// The request's own error may be about another of the name's addresses.
-		ConnectDone: func(_, _ string, err error) {
+		ConnectDone: func(_, address string, err error) {
 			if errors.Is(err, syscall.ECONNREFUSED) {
 				refused.Store(true)
+			}
+			if local, found := findSendFailure(h, address, err); found {
+				unsent.CompareAndSwap(nil, &local)
+				unsentTries.Add(1)
 			}
 		},
 		// GotConn comes after the TLS handshake.
@@ -310,6 +354,8 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 		return "", otherAnswer{fmt.Errorf("%s accepts connections and did not finish the TLS handshake: %w", host, err)}
 	case err != nil && refused.Load():
 		return "", otherAnswer{fmt.Errorf("the host at %s is up and refuses connections", host)}
+	case err != nil && unsent.Load() != nil && unsentTries.Load() == tries.Load():
+		return "", notAsked{fmt.Errorf("this machine could not send to %s: %w", host, *unsent.Load())}
 	case errors.As(err, &unresolved):
 		return "", notAsked{fmt.Errorf("could not find the public name's address: %w", unresolved)}
 	// A lost SYN is sent again after a second, so silence counts after two.
@@ -332,9 +378,13 @@ func askPublicEndpoint(h *node.Host, by time.Time) (string, error) {
 func dialPeer(h *node.Host, address, port string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), portLimit)
 	defer cancel()
-	conn, err := h.Dial(ctx, "tcp", net.JoinHostPort(address, port))
+	address = net.JoinHostPort(address, port)
+	conn, err := h.Dial(ctx, "tcp", address)
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return errRefused
+	}
+	if local, found := findSendFailure(h, address, err); found {
+		return notAsked{fmt.Errorf("this machine could not send: %w", local)}
 	}
 	if err != nil {
 		return errors.New("no answer")

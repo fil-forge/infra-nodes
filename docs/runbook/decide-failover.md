@@ -20,7 +20,9 @@ On the standby, as root:
 appliancectl standby status
 ```
 
-It changes nothing, takes up to half a minute, and exits 0 only when every check passes:
+It changes nothing, takes up to half a minute, and exits 0 only when every check passes. When systemd
+gives no answer about `filone-claim.service` it shows no screen and fails with that: the machine
+cannot tell whether it is the standby.
 
 ```
 Machine b of staging/example-1, 2026-12-25 14:05:12 UTC
@@ -58,9 +60,10 @@ Test the management path yourself, then find the row:
 | down | down | up | is alive and lost its uplink | do not promote; reach it through machine `b` |
 | down | up | up | is alive, and the entry point failed | repair in place |
 | down | up | down | is alive | do not promote |
-| up | any | down | is alive; the private link failed and replication fell back | change no role; repair the link |
+| up | any | down or `UNKNOWN` | is alive; the private link failed and replication fell back | change no role; repair the link |
 | up | any | up | is alive | nothing to decide |
-| `HERE` or `OTHER` | any | down | may be alive | do not promote until it is known to be stopped |
+| `HERE` or `OTHER` | any | down or `UNKNOWN` | may be alive | do not promote until it is known to be stopped |
+| down | any | `UNKNOWN` | may be alive | do not promote until machine `b`'s private link is repaired, or machine `a` is known to be stopped |
 | `HERE` | any | up | is alive | do not promote; route clients back to it |
 | `OTHER` | any | up | is alive, and the entry point fails | do not promote; repair in place |
 
@@ -68,15 +71,22 @@ Test the management path yourself, then find the row:
   connection: a proxy with a 404 or a 502, a certificate that has expired or is not trusted, or a
   server that says nothing. It also means that a host refuses the connection: the host is up, and
   nothing listens there. `DOWN` means that DNS gave an address and nothing at it answered.
-  `UNKNOWN` means that this machine could not ask, for example because DNS gave no address in time, so
-  test the public name from elsewhere before you read the table. On staging `HERE` and `OTHER` both
+  `UNKNOWN` means that this machine could not ask, for example because DNS gave no address in time or
+  this machine has no route to the address, so test the public name from elsewhere before you read
+  the table. On staging `HERE` and `OTHER` both
   mean that machine `a`'s host is up.
   [Switch staging's entry point](switch-staging-entry-point.md) routes clients back from `HERE`.
 - `PART` for the private link means that machine `a`'s host answers and not every service does: do not
   promote. Either Postgres or OpenBao answers and the other does not, or a port "refuses the
   connection", because the host is up and that service is down. A port that accepts connections counts
   as an answer, also when OpenBao "did not say whether it leads". `DOWN` means that neither port
-  accepts or refuses a connection.
+  accepts or refuses a connection. `UNKNOWN` means that this machine "could not send": it has no
+  route to machine `a`'s address, no address to send from, or its interface is down, so nothing was
+  asked of machine `a`.
+- A machine that is off and a network that drops the question look the same from here: both are
+  `DOWN`. So is "no route to host", which a neighbour that does not answer gives, whether that is
+  machine `a` or this machine's own gateway, and so is "network is unreachable" from a router on the
+  way. The management path tells them apart.
 
 ## Read the checks
 
@@ -136,8 +146,9 @@ where clients arrive:
 2. Run `appliancectl standby status` once more, and save the screen. With `a`'s host left up, its Caddy
    still answers, so the paths go on advising against a promotion that you have now made safe.
 3. [Promote machine `b`'s OpenBao](promote-openbao.md).
-4. [Promote machine `b`'s Postgres](move-postgres-primary.md#after-the-primary-is-lost). That page takes
-   the active role right after the promotion; here steps 5 and 6 come first.
+4. [Promote machine `b`'s Postgres](move-postgres-primary.md#after-the-primary-is-lost). Stop after its
+   promotion: that page goes on to the blob sync's hold and the active role, which are steps 5 and 7
+   here.
 5. Read [After an unplanned failover](sync-piri-blobs.md#after-an-unplanned-failover) for the blobs.
 6. Route clients to machine `b`: move the address, or on staging
    [switch the entry point](switch-staging-entry-point.md), once machine `a`'s host is up.
