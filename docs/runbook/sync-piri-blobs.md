@@ -8,6 +8,12 @@ node whose Piris keep their blobs in object storage, as `prod/us-east-2`'s does,
 The pulls go to the other machine's `OPENBAO_ADDRESS`, which is public, so they cross the internet,
 and each machine has to reach the other's port 22.
 
+The commands below that name a file on the control volume or in the data directory load the
+machine's configuration with `filone_init`, as the host scripts do. So the directories are the ones
+`appliancectl` uses, wherever the node sets them: in `machine.env`, in `node.env`, or nowhere, which
+leaves the defaults. A command stops with an error, and changes nothing, when the configuration
+cannot be read or the control volume is not mounted.
+
 **Nothing here starts Piri, and nothing may.** A Piri that starts on a machine whose Postgres has
 not been promoted finds no proof set in its database, and would create a second one on chain and
 pay for it. The blobs being there is no sign that Piri may start: the failover's own steps decide
@@ -130,9 +136,8 @@ its next pass on.
 The promoted machine's copy is as old as its last pass that succeeded. On that machine:
 
 ```sh
-bash -c '. /etc/fil-one/node.conf
-  . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine.env"
-  cat "$FILONE_CONTROL_DIR/blob-sync-pulled"; ls "$FILONE_CONTROL_DIR/blob-sync-seeding"'
+bash -euc '. /etc/fil-one/node.conf; . "$FILONE_CHECKOUT/scripts/host/lib.sh"; filone_init
+  cat "$FILONE_CONTROL_DIR/blob-sync-pulled" || true; ls "$FILONE_CONTROL_DIR/blob-sync-seeding"'
 ```
 
 The first file holds the start of that pass, in UTC. The second is there only if the machine's first
@@ -152,9 +157,8 @@ not have is gone. To keep those blobs, with `a` the lost machine and `b` the pro
 2. Once `a` is back, list the blobs only it has, from a computer that reaches both machines as root:
 
    ```sh
-   data='. /etc/fil-one/node.conf
-     . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine.env"
-     cd "$FILONE_DATA_DIR" || exit 1'
+   data='set -euo pipefail; . /etc/fil-one/node.conf; . "$FILONE_CHECKOUT/scripts/host/lib.sh"; filone_init
+     cd "$FILONE_DATA_DIR"'
    list='find piri-*/pdp/datastore piri-*/ipni -type f ! -path "*/.temp/*" | LC_ALL=C sort'
    ssh root@<a> "bash -c '$data; $list'" >blobs-a &&
      ssh root@<b> "bash -c '$data; $list'" >blobs-b &&
@@ -169,7 +173,7 @@ not have is gone. To keep those blobs, with `a` the lost machine and `b` the pro
 
    ```sh
    ssh root@<a> "bash -c '$data; tar -cf - -T -'" <blobs-only-a |
-     ssh root@<b> "bash -c 'set -eo pipefail; $data
+     ssh root@<b> "bash -c '$data
        mkdir blobs-from-a; tar -xf - -C blobs-from-a
        cp -rl --update=none blobs-from-a/. .; rm -r blobs-from-a'"
    ```
@@ -187,12 +191,11 @@ deletes before it copies. What it deleted is gone.
 On either machine:
 
 ```sh
-bash -c '. /etc/fil-one/node.conf
-  . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine.env"
-  touch "$FILONE_CONTROL_DIR/blob-sync-hold"'
+bash -euc '. /etc/fil-one/node.conf; . "$FILONE_CHECKOUT/scripts/host/lib.sh"; filone_init
+  touch "$FILONE_CONTROL_DIR/blob-sync-hold"; ls "$FILONE_CONTROL_DIR/blob-sync-hold"'
 ```
 
-The same with `rm` in place of `touch` lifts it. It outlasts a reboot, and reconcile leaves it
+It prints the file it made. The same with `rm` in place of `touch`, and without the `ls`, lifts it. It outlasts a reboot, and reconcile leaves it
 alone. Stopping the timer does not hold the sync: the next reconcile pass starts it again.
 
 - On the machine that pulls, every pass copies and deletes nothing, and fails with exit code -2. A
@@ -238,8 +241,7 @@ each holds blobs the other may lack, and both refuse to pull.
 Decide which machine ran the apps last. On the other one, whose blobs are the older copy:
 
 ```sh
-bash -c '. /etc/fil-one/node.conf
-  . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine.env"
+bash -euc '. /etc/fil-one/node.conf; . "$FILONE_CHECKOUT/scripts/host/lib.sh"; filone_init
   rm "$FILONE_CONTROL_DIR/active-role-claimed"'
 ```
 
@@ -254,8 +256,7 @@ a [hold](#hold-the-sync) on either machine first, or the emptied stores stay emp
 systemctl stop filone-reconcile.timer                  # a pass would enable the timer again
 systemctl disable --now filone-blob-sync.timer
 systemctl stop filone-blob-sync.service
-bash -c '. /etc/fil-one/node.conf
-  . "$FILONE_CHECKOUT/nodes/$FILONE_NODE/machines/$FILONE_MACHINE/machine.env"
+bash -euc '. /etc/fil-one/node.conf; . "$FILONE_CHECKOUT/scripts/host/lib.sh"; filone_init
   touch "$FILONE_CONTROL_DIR/blob-sync-seeding"
   find "$FILONE_DATA_DIR"/piri-*/pdp/datastore "$FILONE_DATA_DIR"/piri-*/ipni -mindepth 1 -delete'
 systemctl start filone-reconcile.timer
