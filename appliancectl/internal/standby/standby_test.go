@@ -613,6 +613,20 @@ func TestCheckRemovesTheReportAndChecksNothingOn(t *testing.T) {
 	}
 }
 
+func TestCheckFailsAndKeepsItsReportWhenSystemdDoesNotAnswer(t *testing.T) {
+	m := newMachine(t)
+	m.claim = ""
+	const last = "filone_standby_ready 1\n"
+	m.write(report, last)
+	err := m.check()
+	if err == nil || !strings.Contains(err.Error(), "systemd gave no answer about filone-claim.service") {
+		t.Errorf("error %v", err)
+	}
+	if got := m.readReport(); got != last || m.asked || m.out.Len() != 0 {
+		t.Errorf("report %q, ran a check: %t, printed %q", got, m.asked, m.out.String())
+	}
+}
+
 func TestCheckFailsWhenItCannotWriteTheReport(t *testing.T) {
 	m := newMachine(t)
 	// A directory in the report's place.

@@ -1099,7 +1099,8 @@ The machine that holds the role, takes it or gives it up removes its file at its
 does not set `FILONE_ACTIVE_ROLE=true` or whose node does not have exactly two machines. Reconcile
 enables the timer on every machine of a node with another one, once the installed `appliancectl` has
 the command. On a machine without another one it disables the timer and removes the file. A timer that
-stopped leaves the file in place, so only its age shows that.
+stopped leaves the file in place, so only its age shows that. So does a run that gets no answer from
+systemd about the claim of the role: it checks nothing and fails, and the unit's journal says so.
 
 A run prints one line for each check that fails, with the reason, to the journal of
 `filone-standby-check.service`, and nothing when all pass. Staging's machine a ships it through the

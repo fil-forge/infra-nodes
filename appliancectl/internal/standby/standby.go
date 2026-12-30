@@ -48,7 +48,8 @@ type result struct {
 
 // Check runs the checks on a standby and writes its report. The timer runs it on
 // both machines, and on one that is no standby it removes the report. A standby
-// that is not ready is not an error.
+// that is not ready is not an error. A machine that cannot tell whether it is
+// one is, and keeps its report.
 func Check(h *node.Host) error {
 	if err := h.Init(); err != nil {
 		return err
@@ -79,6 +80,10 @@ func Check(h *node.Host) error {
 	return writeReport(h, results)
 }
 
+// errNoAnswer leaves the report as it was: without systemd's word on the claim,
+// this machine may be a standby or may be taking the role.
+var errNoAnswer = errors.New("systemd gave no answer about filone-claim.service, so this machine may be taking the active role or giving it up, and nothing was checked. 'systemctl status filone-claim.service' says whether it answers now")
+
 // isStandby reports whether this machine is the one of two that does not hold
 // the active role, and is not taking it or giving it up either.
 func isStandby(h *node.Host) (bool, error) {
@@ -90,7 +95,10 @@ func isStandby(h *node.Host) (bool, error) {
 	if err != nil || len(peers) != 1 {
 		return false, err
 	}
-	runs, _, err := blobsync.RunsApps(h)
+	runs, known, err := blobsync.RunsApps(h)
+	if err == nil && !known {
+		err = errNoAnswer
+	}
 	return !runs, err
 }
 
