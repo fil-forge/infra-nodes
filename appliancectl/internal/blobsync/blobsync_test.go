@@ -734,6 +734,23 @@ func TestPullThatFailsLeavesAMachineTheOneThatRanTheAppsLast(t *testing.T) {
 	m.hasFile("control/active-role-claimed", true)
 }
 
+// A machine that ran the apps holds whole stores until a transfer changes them,
+// so a pass its peer refuses leaves it able to serve once it has the role back.
+func TestPullThatItsPeerRefusesLeavesAMachineThatRanTheAppsAbleToServe(t *testing.T) {
+	m := gaveUpTheRole(t)
+	m.peerState = "active"
+	// 12: the peer's serve refused, as it does while the sync is held on it.
+	m.rsyncExit = 12
+	m.refuses(m.run(Pull), "rsync ended with status 12")
+	m.hasFile(seeding, false)
+
+	m.active, m.original, m.calls = true, pulls, nil
+	if err := m.run(Serve); err != nil {
+		t.Fatal(err)
+	}
+	m.made("rrsync -ro " + m.path("data"))
+}
+
 func TestPullMirrorsOnAMachineWhoseClaimFailed(t *testing.T) {
 	m := trusted(t, "b")
 	m.claim = "failed"

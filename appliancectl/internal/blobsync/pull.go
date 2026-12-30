@@ -197,7 +197,9 @@ func (p *pass) run(peer node.Peer) error {
 		from = ""
 	}
 
-	if !exists(pulledStamp(h)) {
+	// Not on a machine that ran the apps: its stores have been whole, and it
+	// serves them again if it takes the role back before a pass succeeds.
+	if !ran && !exists(pulledStamp(h)) {
 		if err := node.WriteDurably(seedingMarker(h), "", 0o644, nil); err != nil {
 			return err
 		}

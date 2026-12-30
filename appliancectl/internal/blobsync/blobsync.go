@@ -22,9 +22,9 @@ var Commands = map[string]func(*node.Host) error{
 
 const runbook = "docs/runbook/sync-piri-blobs.md"
 
-// seedingMarker exists from this machine's first pull until its first one that
-// succeeds: its copy is partial until then. It is on the control volume, so that
-// it outlasts a reboot.
+// seedingMarker exists from the first pull of a machine that never ran the apps
+// until its first one that succeeds: its copy is partial until then. It is on
+// the control volume, so that it outlasts a reboot.
 func seedingMarker(h *node.Host) string { return filepath.Join(h.ControlDir, "blob-sync-seeding") }
 
 // holdMarker is an operator's: while it exists this machine neither pulls nor

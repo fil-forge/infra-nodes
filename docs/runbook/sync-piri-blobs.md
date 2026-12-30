@@ -30,9 +30,10 @@ last pass ended. Reconcile enables the timer once a machine has its key and trus
   machine holds the role, the next pass makes this one a copy of it. Every claim of the role is
   recorded in `active-role-claimed` on the control volume, and a pass that succeeds removes the
   record, so a machine that has it ran the apps last, however it gave the role up.
-- A machine's first copy takes hours. Until its first pass succeeds the machine holds
-  `blob-sync-seeding` on its control volume, and refuses to serve: a partial copy must not become
-  the source that the full one is cut down to.
+- A machine's first copy takes hours. A machine that never ran the apps holds `blob-sync-seeding`
+  on its control volume from its first pass until one succeeds, and refuses to serve: a partial
+  copy must not become the source that the full one is cut down to. A machine that ran the apps
+  gets no marker from its first pass, so it serves its blobs again if it takes the role back.
 - `blob-sync-hold` on a machine's control volume [stops the sync](#hold-the-sync) until an operator
   removes it.
 
