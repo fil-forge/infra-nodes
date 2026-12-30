@@ -7,8 +7,9 @@
 # Covers a Piri that never comes up healthy: the other Piris and Ingot are
 # still started, the deploy fails naming it, and nothing records it as
 # deployed. Also a Piri whose proving gate never opens, and a rollout halted by
-# a Piri recreated for a change. And a machine without Postgres, where the
-# deploy refuses to run.
+# a Piri recreated for a change. The pass after a failed one, which recreates
+# only the Piris that still have a change to apply. And a machine without
+# Postgres, where the deploy refuses to run.
 #
 # deploy-apps.sh runs from a copy in a temporary directory, next to a stub
 # lib.sh that answers for OpenBao, compose and Docker, and stub pdp-gate.sh and
@@ -53,12 +54,18 @@ mkdir -p "$HOST"
 cp "$SCRIPTS/deploy-apps.sh" "$HOST/"
 
 # STUB_RUNNING, STUB_CHANGED, STUB_BROKEN and STUB_GATE_FAILS each list Piri
-# service names, or ingot for STUB_BROKEN.
+# service names, or ingot for STUB_BROKEN. STUB_CHANGED is a Piri whose image
+# differs, or that has no container. Optional: STUB_REDEFINED lists services
+# whose definition changed, STUB_RENDERED the files a render changes,
+# STUB_UP_FAILS a service compose cannot start, STUB_UNMOUNTED the Piris whose
+# volume is missing, and STUB_PULL_FAILS=1 fails the
+# pull. The hash helpers are lib.sh's own, on $STUB_STATE.
 cat >"$HOST/lib.sh" <<'STUB'
 die() { echo "DIE: $*" >&2; exit 1; }
 listed() { [[ " $1 " == *" $2 "* ]]; }
 filone_init() {
   PAYER_ADDRESS=0x1 FILONE_NODE=test FILONE_NODE_DIR="$STUB_STATE" FILONE_SECRETS_DIR="$STUB_STATE"
+  FILONE_STATE_DIR="$STUB_STATE"
   FILONE_APPS_DEPLOYED_MARKER="$STUB_STATE/apps-deployed"
 }
 require_postgres_machine() {
@@ -75,8 +82,8 @@ require_apps_secrets() { :; }
 piri_services() { printf '%s\n' piri-0 piri-1 piri-2; }
 apps_core_services() { printf '%s\n' ingot piri-0 piri-1 piri-2; }
 piri_containers() { printf '%s\n' filone-piri-0 filone-piri-1 filone-piri-2; }
-is_mounted() { :; }
-piri_data_dir() { echo /data; }
+is_mounted() { ! listed "${STUB_UNMOUNTED:-}" "$(basename "$1")"; }
+piri_data_dir() { echo "/data/$1"; }
 create_volume_dirs() { :; }
 bao_get() { echo value; }
 bao_has() { :; }
@@ -88,18 +95,30 @@ mark() {
   shift
   if "$@"; then flag=1; fi
 }
-write_secret_file() { return 1; }
-render_template() { return 1; }
+write_secret_file() { listed "${STUB_RENDERED:-}" "$(basename "$1")"; }
+render_template() { listed "${STUB_RENDERED:-}" "$(basename "$2")"; }
 compose_apps() {
   case "$1" in
     config) echo '{"services": {"ingot": {"image": "i@sha256:1"}, "piri-0": {"image": "p@sha256:1"},
       "piri-1": {"image": "p@sha256:1"}, "piri-2": {"image": "p@sha256:1"}}}' ;;
-    up) echo "$*" >>"$STUB_STATE/calls" ;;
+    pull) [ "${STUB_PULL_FAILS:-0}" -eq 0 ] ;;
+    up)
+      echo "$*" >>"$STUB_STATE/calls"
+      ! listed "${STUB_UP_FAILS:-}" "${*: -1}"
+      ;;
   esac
 }
 image_differs() { listed "$STUB_CHANGED" "$2"; }
-compose_config_hash() { echo hash; }
-config_changed() { return 1; }
+compose_config_hash() {
+  if listed "${STUB_REDEFINED:-}" "$2"; then echo "new-hash-$2"; else echo "hash-$2"; fi
+}
+config_changed() { [ "$2" != "$(cat "$FILONE_STATE_DIR/$1.sha256" 2>/dev/null || true)" ]; }
+forget_hash_on_change() {
+  local name="$1"
+  shift
+  "$@" || return
+  rm -f "$FILONE_STATE_DIR/$name.sha256"
+}
 container_running() { listed "$STUB_RUNNING" "${1#filone-}"; }
 wait_healthy() {
   local service
@@ -108,7 +127,10 @@ wait_healthy() {
     ! listed "$STUB_BROKEN" "$service" || die "$service is unhealthy"
   done
 }
-config_hash_record() { echo "record $1" >>"$STUB_STATE/calls"; }
+config_hash_record() {
+  echo "record $1" >>"$STUB_STATE/calls"
+  printf '%s\n' "$2" >"$FILONE_STATE_DIR/$1.sha256"
+}
 stamp_deploy_success() { echo "stamp $1" >>"$STUB_STATE/calls"; }
 request_openbao_snapshot() { :; }
 STUB
@@ -124,12 +146,24 @@ chmod +x "$HOST"/*.sh
 # --- Cases -------------------------------------------------------------------
 
 case_count=0
-# deploy <running> <changed> <broken> <gate fails>, each a space-separated list
+# deploy <description> <running> <changed> <broken> <gate fails>, each but the
+# first a space-separated list. On a machine whose last deploy recorded every
+# service, or with FIRST_DEPLOY=1 on one that has recorded none.
 deploy() {
-  current="$1"
   case_count=$((case_count + 1))
   STUB_STATE="$WORK/case$case_count"
   mkdir -p "$STUB_STATE"
+  if [ "${FIRST_DEPLOY:-0}" -eq 0 ]; then
+    for service in ingot piri-0 piri-1 piri-2; do
+      echo "hash-$service" >"$STUB_STATE/apps-$service.sha256"
+    done
+  fi
+  run_deploy "$@"
+}
+# The next pass on the machine of the last deploy, with the same arguments.
+deploy_again() { run_deploy "$@"; }
+run_deploy() {
+  current="$1"
   : >"$STUB_STATE/calls"
   export STUB_STATE STUB_RUNNING="$2" STUB_CHANGED="$3" STUB_BROKEN="$4" STUB_GATE_FAILS="$5"
   status=0
@@ -189,6 +223,65 @@ for service in piri-0 piri-1 piri-2; do
 done
 check "succeeds" test "$status" -eq 0
 check "stamps a success" called "stamp apps"
+
+echo "==> the pass after a failed one"
+
+every_piri="piri-0 piri-1 piri-2"
+
+FIRST_DEPLOY=1 STUB_UP_FAILS=ingot \
+  deploy "a first deploy, Ingot does not start" "" "$every_piri" "" ""
+check "fails" test "$status" -ne 0
+check "records every Piri" \
+  eval 'called "record apps-piri-0" && called "record apps-piri-1" && called "record apps-piri-2"'
+check "does not record Ingot" not_called "record apps-ingot"
+check "does not stamp a success" not_called "stamp apps"
+STUB_UP_FAILS=ingot \
+  deploy_again "the next pass, Ingot still does not start" "$every_piri" "" "" ""
+check "takes no gate" not_called "gate .*"
+check "recreates no Piri" not_called "up .*--force-recreate .*piri-.*"
+check "tries Ingot again" called "up -d --force-recreate ingot"
+check "fails" test "$status" -ne 0
+STUB_REDEFINED=piri-1 \
+  deploy_again "the pass after, piri-1's definition changed" "$every_piri" "" "" ""
+check "gates and recreates piri-1" \
+  eval 'called "gate piri-1" && called "up -d --force-recreate --no-deps piri-1"'
+check "recreates no other Piri" not_called "up .*--force-recreate .*piri-[02]"
+check "records Ingot" called "record apps-ingot"
+check "succeeds" test "$status" -eq 0
+
+FIRST_DEPLOY=1 deploy "a first deploy, Ingot unhealthy" "" "$every_piri" ingot ""
+deploy_again "the next pass, Ingot healthy" "$every_piri" "" "" ""
+check "recreates no Piri" not_called "up .*--force-recreate .*piri-.*"
+check "stamps a success" called "stamp apps"
+
+STUB_REDEFINED=piri-0 deploy "piri-0's definition changed, unhealthy" "$every_piri" "" piri-0 ""
+STUB_REDEFINED=piri-0 deploy_again "the next pass" "$every_piri" "" "" ""
+check "gates and recreates piri-0" \
+  eval 'called "gate piri-0" && called "up -d --force-recreate --no-deps piri-0"'
+
+STUB_PULL_FAILS=1 STUB_RENDERED=piri-1.pem \
+  deploy "piri-1's key changed, the pull fails" "$every_piri" "" "" ""
+deploy_again "the next pass" "$every_piri" "" "" ""
+check "gates and recreates piri-1" \
+  eval 'called "gate piri-1" && called "up -d --force-recreate --no-deps piri-1"'
+check "recreates no other Piri" not_called "up .*--force-recreate .*piri-[02]"
+
+for file in piri-base-config.toml apps.env; do
+  STUB_RENDERED="$file" \
+    deploy "$file changed, piri-0's gate never opens" "$every_piri" "" "" piri-0
+  deploy_again "the next pass" "$every_piri" "" "" ""
+  for service in $every_piri; do
+    check "gates and recreates $service for $file" \
+      eval "called 'gate $service' && called 'up -d --force-recreate --no-deps $service'"
+  done
+done
+
+STUB_UNMOUNTED=piri-2 STUB_RENDERED=apps.env \
+  deploy "apps.env changed, piri-2's volume not mounted" "$every_piri" "" "" ""
+deploy_again "the next pass, piri-2's volume back" "$every_piri" "" "" ""
+check "gates and recreates piri-2" \
+  eval 'called "gate piri-2" && called "up -d --force-recreate --no-deps piri-2"'
+check "recreates no other Piri" not_called "up .*--force-recreate .*piri-[01]"
 
 echo "==> a machine without Postgres"
 

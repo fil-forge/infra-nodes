@@ -13,7 +13,8 @@
 #
 # A Piri that does not come up healthy keeps only itself down: the other Piris
 # and Ingot are still started, and the deploy fails at the end without recording
-# that Piri, so the next pass tries it again.
+# that Piri, so the next pass tries it again. A Piri that did come up healthy is
+# recorded at once, so a pass that retries a failed deploy leaves it running.
 #
 # Idempotent. A run that changes nothing renders identical files, finds the
 # running images already correct, restarts nothing and never touches the gate.
@@ -100,16 +101,25 @@ echo "[1/5] Rendering configuration and keys"
 #
 # The trailing newline on the PEM is deliberate: OpenBao returns the value
 # without one and a PEM whose END line runs into EOF is not reliably decodable.
+#
+# A changed file also forgets the recorded hash of each Piri that reads it. This
+# run may end before it recreates that Piri, and the next one finds the file
+# already written.
+forget_every_piri=()
+for service in $piri_services; do
+  forget_every_piri+=(forget_hash_on_change "apps-$service")
+done
 for service in "${piris[@]}"; do
   changed=0
   identity_pem="$(bao_get "$service" identity_pem)"
-  mark changed write_secret_file "$FILONE_SECRETS_DIR/$service.pem" "$identity_pem
+  mark changed forget_hash_on_change "apps-$service" \
+    write_secret_file "$FILONE_SECRETS_DIR/$service.pem" "$identity_pem
 "
 
   owner_wallet_key="$(bao_get "$service" owner_wallet_key)"
   owner_wallet_hex="$(piri_wallet_hex "$owner_wallet_key")"
-  mark changed write_secret_file "$FILONE_SECRETS_DIR/$service-owner-wallet.hex" \
-    "$owner_wallet_hex"
+  mark changed forget_hash_on_change "apps-$service" \
+    write_secret_file "$FILONE_SECRETS_DIR/$service-owner-wallet.hex" "$owner_wallet_hex"
   piri_changed[$service]="$changed"
 done
 unset identity_pem owner_wallet_key owner_wallet_hex
@@ -122,7 +132,7 @@ if piri_uses_s3; then
   PIRI_S3_SECRET_ACCESS_KEY="$(bao_get external piri_s3_secret_access_key)"
   export PIRI_S3_ACCESS_KEY_ID PIRI_S3_SECRET_ACCESS_KEY
 fi
-mark piris_changed render_template \
+mark piris_changed "${forget_every_piri[@]}" render_template \
   "$FILONE_NODE_DIR/apps/config/piri/piri-base-config.toml.tpl" \
   "$FILONE_SECRETS_DIR/piri-base-config.toml"
 
@@ -130,7 +140,7 @@ PIRI_POSTGRES_PASSWORD="$(bao_get postgres piri_password)"
 export PIRI_POSTGRES_PASSWORD
 CHAIN_RPC_TOKEN="$(bao_get external chain_rpc_token)"
 export CHAIN_RPC_TOKEN
-mark piris_changed render_template \
+mark piris_changed "${forget_every_piri[@]}" render_template \
   "$FILONE_NODE_DIR/apps/templates/apps.env.tpl" \
   "$FILONE_SECRETS_DIR/apps.env"
 
@@ -297,6 +307,11 @@ for service in "${piris[@]}"; do
       failed_piris+=("$service")
     fi
   fi
+  # As soon as it is healthy, so that a later step that fails, such as Ingot's,
+  # does not have every retry restart a Piri that has nothing left to apply. Not
+  # for one that failed: the next pass has to see its change as still to apply.
+  [[ " ${failed_piris[*]} " == *" $service "* ]] ||
+    config_hash_record "apps-$service" "${piri_config_hash[$service]}"
 done
 # Out of the steps below, which would otherwise try them again or fail on them.
 for service in "${failed_piris[@]}"; do
@@ -330,13 +345,8 @@ echo "[5/5] Health"
 # shellcheck disable=SC2086 # one service name per word
 wait_healthy compose_apps 420 $core_services
 
-# Only now, after the deploy is known good. Recording the hashes earlier would
-# make a failed deploy look like an up-to-date one on the next pass. Not for a
-# Piri that failed: the next pass has to see its change as still to apply.
-for service in "${piris[@]}"; do
-  [[ " ${failed_piris[*]} " != *" $service "* ]] || continue
-  config_hash_record "apps-$service" "${piri_config_hash[$service]}"
-done
+# Only now that Ingot is known healthy. Recorded earlier, a failed deploy would
+# look like an up-to-date one on the next pass.
 config_hash_record apps-ingot "$ingot_config_hash"
 
 # Neither the stamp nor the marker while a Piri is left out or failed, so the
