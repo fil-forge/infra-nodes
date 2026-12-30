@@ -465,6 +465,18 @@ func TestStatusSaysWhyAMachineIsNoStandby(t *testing.T) {
 	}
 }
 
+func TestStatusFailsWhenSystemdDoesNotAnswer(t *testing.T) {
+	m := newMachine(t)
+	m.claim = ""
+	err := m.status()
+	if err == nil || errors.Is(err, ErrNotReady) || !strings.Contains(err.Error(), "systemd gave no answer about filone-claim.service") {
+		t.Errorf("error %v", err)
+	}
+	if m.asked || m.out.Len() != 0 {
+		t.Errorf("ran a check: %t, showed %q", m.asked, m.out.String())
+	}
+}
+
 // listFiles lists every file under the machine's root with its time and content.
 func (m *machine) listFiles() []string {
 	m.t.Helper()
