@@ -795,9 +795,10 @@ func newRejoin(t *testing.T) *cluster {
 
 var emptied = []string{
 	"systemctl disable --now filone-reconcile.timer",
+	"systemctl stop filone-reconcile.service",
+	// After the pass in flight, which may enable it.
 	"systemctl disable --now filone-openbao-snapshot.timer",
 	"systemctl stop filone-openbao-snapshot.service",
-	"systemctl stop filone-reconcile.service",
 	"docker stop filone-openbao",
 }
 
@@ -845,7 +846,7 @@ func TestRejoinMovesTheStoreAsideAndJoins(t *testing.T) {
 			if mounted {
 				calls = append(calls, "copy store")
 			}
-			c.succeeds(c.rejoin("b"), "Not enabled on this machine: filone-reconcile.timer filone-openbao-snapshot.timer filone-seal-token-renew.timer.",
+			c.succeeds(c.rejoin("b"), "Not enabled on this machine: filone-reconcile.timer filone-seal-token-renew.timer.",
 				append(calls, "join-openbao.sh b")...)
 			c.hasFile(c.path("control/"+aside+"/raft/raft.db"), true)
 			c.hasFile(c.path("control/openbao"), true)
@@ -876,16 +877,24 @@ func TestRejoinStopsAtATimerItCannotDisableAndSaysWhy(t *testing.T) {
 func TestRejoinNamesATimerThatWasOffBeforeIt(t *testing.T) {
 	c := newRejoin(t)
 	c.follows = "https://192.0.2.20:8210"
-	c.disabled = map[string]bool{"filone-openbao-snapshot.timer": true}
-	c.enabled = map[string]bool{"filone-seal-token-renew.timer": true}
-	c.succeeds(c.rejoin("b"), "Not enabled on this machine: filone-openbao-snapshot.timer.", "join-openbao.sh b")
-	for _, want := range []string{"one may have been off before it", "  systemctl enable --now filone-openbao-snapshot.timer\n"} {
+	c.succeeds(c.rejoin("b"), "Not enabled on this machine: filone-seal-token-renew.timer.", "join-openbao.sh b")
+	for _, want := range []string{"one may have been off before it", "  systemctl enable --now filone-seal-token-renew.timer\n"} {
 		if !strings.Contains(c.out.String(), want) {
 			t.Errorf("does not say %q:\n%s", want, c.out.String())
 		}
 	}
 	if strings.Contains(c.out.String(), "filone-reconcile.timer") {
 		t.Errorf("names a timer that is enabled:\n%s", c.out.String())
+	}
+}
+
+// Reconcile keeps the snapshot timer on the machine that leads, so an operator
+// told to enable it here would have a standby take a snapshot.
+func TestRejoinLeavesTheSnapshotTimerToReconcile(t *testing.T) {
+	c := newRejoin(t)
+	c.succeeds(c.rejoin("b"), "Reconcile enables filone-openbao-snapshot.timer on the machine that leads", append(slices.Clone(emptied), "join-openbao.sh b")...)
+	if strings.Contains(c.out.String(), "systemctl enable --now filone-openbao-snapshot.timer") {
+		t.Errorf("tells the operator to enable the snapshot timer:\n%s", c.out.String())
 	}
 }
 
@@ -900,7 +909,7 @@ func TestRejoinSaysNothingOfTimersThatAreAllEnabled(t *testing.T) {
 }
 
 func TestRejoinAfterAFailedJoinStillNamesTheTimersThatAreDisabled(t *testing.T) {
-	const timers = "filone-reconcile.timer filone-openbao-snapshot.timer"
+	const timers = "filone-reconcile.timer filone-seal-token-renew.timer"
 	for name, follows := range map[string]string{
 		"a machine that joined and follows the leader": "https://192.0.2.20:8210",
 		"a machine that did not join":                  "",
@@ -936,8 +945,8 @@ func TestRejoinOnAnEmptyStoreMovesNothing(t *testing.T) {
 	c := newRejoin(t)
 	c.running, c.timersOff = false, true
 	os.RemoveAll(c.path("control/openbao/raft"))
-	c.succeeds(c.rejoin("b"), "the store is empty", "systemctl stop filone-openbao-snapshot.service",
-		"systemctl stop filone-reconcile.service", "join-openbao.sh b")
+	c.succeeds(c.rejoin("b"), "the store is empty", "systemctl stop filone-reconcile.service",
+		"systemctl stop filone-openbao-snapshot.service", "join-openbao.sh b")
 	c.hasFile(c.path("control/"+aside), false)
 }
 

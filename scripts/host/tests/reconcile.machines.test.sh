@@ -295,6 +295,26 @@ check "is enabled before the pass deploys anything, so a deploy that hangs on co
   test "$(grep -nx 'sync_postgres_sync_timer' "$SCRIPTS/reconcile.sh" | cut -d: -f1)" \
   -lt "$(grep -n 'scripts/host/deploy-platform.sh"' "$SCRIPTS/reconcile.sh" | head -n 1 | cut -d: -f1)"
 
+new_case "machine a leads the node's OpenBao, its snapshot timer off"
+as_machine a true
+push_change "nodes/$NODE/node.env" "$(sed 's/FILONE_TAKES_BACKUPS=false/FILONE_TAKES_BACKUPS=true/' "$ORIGIN_WORK/nodes/$NODE/node.env")"
+push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)
+OPENBAO_NODE_ID=id-a"
+git -C "$CHECKOUT" pull --quiet
+deployed_at_head
+echo '{"data":{"config":{"servers":[{"node_id":"id-a","voter":true},{"node_id":"id-b","voter":false}]}}}' >"$STUB_STATE/raft"
+bao_put backup-target access_key_id AKIAEXAMPLE
+bao_put backup-target secret_access_key placeholder
+bao_put backup-target bucket any-bucket
+bao_put backup-target key_prefix test-1/
+bao_put backup-target aws_region us-east-1
+before=$failures
+run_reconcile
+check "exits zero" succeeded
+check "enables the snapshot timer" \
+  grep -qxF "systemctl enable --now filone-openbao-snapshot.timer" "$STUB_STATE/calls"
+show_output_on_failure "$before"
+
 new_case "machine a on the peer link, its firewall table fails to load"
 as_machine a true
 push_change "nodes/$NODE/machines/a/machine.env" "$(peer_link_env)"

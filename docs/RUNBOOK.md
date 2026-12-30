@@ -1267,7 +1267,8 @@ certificates](observability.md#caddys-certificates).
 
 `filone-openbao-snapshot.timer` is not on that list on purpose. `provision-backups.sh` enables it
 on a node that takes backups, once the stored key has written to the bucket, and a node without a
-working key has nothing to upload with.
+working key has nothing to upload with. On a node whose machines share an OpenBao store, reconcile
+then keeps it on the machine that leads.
 
 From here, changes reach the node by being merged. The node tracks whatever `FILONE_GIT_REF` in
 `/etc/fil-one/node.conf` names, which bootstrap writes as `main`.
@@ -2912,7 +2913,9 @@ means the host token still holds `filone-deploy`: run `provision-host-token.sh`.
 `InvalidAccessKeyId` means central deleted the backup key: store the new one with
 `provision-backups.sh --replace`. Any other S3 error, or none at all, is easier to read from
 `check-backup-target.sh`, which tests the key and the bucket on their own. A timer that stopped
-firing shows in `systemctl list-timers filone-openbao-snapshot.timer`.
+firing shows in `systemctl list-timers filone-openbao-snapshot.timer`. On a node whose machines share
+an OpenBao store, look on the machine that leads: its reconcile journal says `this machine's OpenBao
+leads and cannot take a snapshot` when it lacks a usable backup key, and why.
 
 **The Postgres base backup is stale.** The node's last base backup to reach the bucket is more than
 26 hours old. The unit's journal has the reason:

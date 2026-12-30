@@ -134,7 +134,8 @@ systemctl enable --now filone-seal-token-renew.timer
 systemctl enable --now filone-openbao-peer.timer
 ```
 
-The snapshot timer stays off: machine `a` snapshots the store both machines share.
+Leave the snapshot timer off: reconcile enables it only on the machine whose OpenBao leads, which
+snapshots the store both machines share.
 
 ### 8. Its blob sync key
 

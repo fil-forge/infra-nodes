@@ -16,7 +16,8 @@
 # under the lettered one first. Then, in order:
 #   1. Disables the reconcile, snapshot and seal-token-renew timers. It never
 #      re-enables them: whether reconcile may run here depends on the
-#      machine's role, which the operator decides.
+#      machine's role, which the operator decides. Reconcile then sets the
+#      snapshot timer, which is on only where OpenBao leads.
 #   2. Stops OpenBao, and moves its store to
 #      openbao-before-rejoin-<UTC timestamp> in the control directory.
 #      Nothing is deleted; openbao-restore-cleanup.sh deletes it later.
@@ -116,8 +117,13 @@ echo "[3/3] Joining machine $leader"
 echo
 echo "That Next line is for a new machine. A rejoined one has its platform already, and needs"
 echo "provision-host-token.sh only if its host token lapsed: one lasts 72 hours without renewal."
-[ -z "${PAUSED_TIMERS:-}" ] ||
-  echo "Still disabled: $PAUSED_TIMERS. Enable them once this machine's role allows it."
+for_operator=""
+for timer in ${PAUSED_TIMERS:-}; do
+  [ "$timer" = "$FILONE_SNAPSHOT_TIMER" ] || for_operator+=" $timer"
+done
+[ -z "$for_operator" ] ||
+  echo "Still disabled:$for_operator. Enable them once this machine's role allows it.
+Reconcile enables $FILONE_SNAPSHOT_TIMER on the machine that leads; leave it off here."
 [ -z "$aside_dir" ] ||
   echo "The old store is in $aside_dir; openbao-restore-cleanup.sh deletes it once the
 machine checks out."

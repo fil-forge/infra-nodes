@@ -489,15 +489,19 @@ func (h *Host) OpenBaoMayRun() (bool, error) {
 // OpenBaoDir holds this machine's OpenBao store.
 func (h *Host) OpenBaoDir() string { return filepath.Join(h.ControlDir, "openbao") }
 
-const snapshotTimer = "filone-openbao-snapshot.timer"
+// SnapshotTimer is the daily snapshot's timer. Reconcile keeps it on the machine
+// whose OpenBao leads.
+const SnapshotTimer = "filone-openbao-snapshot.timer"
 
-// nodeTimers are the timers that must not run while the store is replaced.
-var nodeTimers = []string{"filone-reconcile.timer", snapshotTimer, "filone-seal-token-renew.timer"}
+const (
+	reconcileTimer = "filone-reconcile.timer"
+	sealTokenTimer = "filone-seal-token-renew.timer"
+)
 
-// ListDisabledTimers returns the node's timers that are not enabled now, whoever
-// disabled them.
+// ListDisabledTimers returns the timers an operator enables that are not enabled
+// now, whoever disabled them.
 func (h *Host) ListDisabledTimers() []string {
-	return slices.DeleteFunc(slices.Clone(nodeTimers), h.Systemd.IsEnabled)
+	return slices.DeleteFunc([]string{reconcileTimer, sealTokenTimer}, h.Systemd.IsEnabled)
 }
 
 // PauseTimers disables the node's timers and waits for a deploy in flight, so
@@ -505,24 +509,35 @@ func (h *Host) ListDisabledTimers() []string {
 // disabled. Nothing re-enables them but the operator.
 func (h *Host) PauseTimers() ([]string, error) {
 	var paused []string
-	for _, timer := range nodeTimers {
+	pause := func(timer string) error {
 		if !h.Systemd.IsEnabled(timer) {
-			continue
+			return nil
 		}
 		if err := h.Systemd.DisableNow(timer); err != nil {
-			return paused, fmt.Errorf("could not disable %s: %w", timer, err)
+			return fmt.Errorf("could not disable %s: %w", timer, err)
 		}
 		paused = append(paused, timer)
 		h.Printf("  disabled %s", timer)
+		return nil
 	}
-	// A run in flight outlives its timer. A snapshot only reads, so it is stopped.
-	// A reconcile pass may be part-way through a deploy, so this waits for it on
-	// the lock, then cancels the retry systemd may have queued.
-	_ = h.Systemd.Stop("filone-openbao-snapshot.service")
+	if err := pause(reconcileTimer); err != nil {
+		return paused, err
+	}
+	// A run in flight outlives its timer. A reconcile pass may be part-way through
+	// a deploy, so this waits for it on the lock, then cancels the retry systemd may
+	// have queued. Before the snapshot timer is disabled, because that pass may
+	// still enable it.
 	if err := h.TakeDeployLock(); err != nil {
 		return paused, err
 	}
 	_ = h.Systemd.Stop("filone-reconcile.service")
+	for _, timer := range []string{SnapshotTimer, sealTokenTimer} {
+		if err := pause(timer); err != nil {
+			return paused, err
+		}
+	}
+	// A snapshot only reads, so it is stopped.
+	_ = h.Systemd.Stop("filone-openbao-snapshot.service")
 	return paused, nil
 }
 

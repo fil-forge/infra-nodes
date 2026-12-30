@@ -696,8 +696,9 @@ the role off|false|active active|closed
 CASES
 
 # The Raft configuration of a node whose machine b is this box.
-raft_config() { # raft_config <voter of b>
-  printf '{"data":{"config":{"servers":[{"node_id":"id-a","voter":true},{"node_id":"id-b","voter":%s}]}}}' "$1"
+raft_config() { # raft_config <voter of b> [<voter of a>]
+  printf '{"data":{"config":{"servers":[{"node_id":"id-a","voter":%s},{"node_id":"id-b","voter":%s}]}}}' \
+    "${2:-true}" "$1"
 }
 # Run a permit helper as machine b on the peer link, with its OpenBao running.
 # RAFT is what the configuration read prints, and fails without it.
@@ -733,6 +734,127 @@ a configuration that cannot be read, without one|no|-|yes|no
 a stopped OpenBao, with one|yes|true|no|yes
 a stopped OpenBao, without one|no|false|no|no
 CASES
+
+# Run sync_openbao_snapshot_timer as machine b. The file timer-on is the timer,
+# enabled and running, and fail-systemctl makes a change to it fail.
+# shellcheck disable=SC2034,SC2329 # read and called by the helper under test
+sync_snapshot_timer() {
+  (
+    FILONE_STATE_DIR="$STUB_STATE" FILONE_METRICS_DIR="$STUB_STATE" FILONE_BAO_MOUNT=filone REGION_LABEL=test-1
+    FILONE_TAKES_BACKUPS="${BACKUPS:-true}"
+    bao_has() { [ -e "$STUB_STATE/backup-key" ]; }
+    bao_get() {
+      case "$2" in
+        key_prefix) echo test-1/ ;;
+        access_key_id) echo ID ;;
+        *) echo value ;;
+      esac
+    }
+    systemctl() {
+      case "$1" in
+        is-enabled | is-active) [ -e "$STUB_STATE/timer-on" ]; return ;;
+      esac
+      echo "systemctl $*" >>"$STUB_STATE/calls"
+      [ ! -e "$STUB_STATE/fail-systemctl" ] || return 1
+      case "$1" in
+        enable) touch "$STUB_STATE/timer-on" ;;
+        disable) rm "$STUB_STATE/timer-on" ;;
+      esac
+    }
+    with_openbao sync_openbao_snapshot_timer
+  ) >"$CASE/stdout" 2>"$CASE/stderr"
+}
+
+# description | votes of b and a, or - when unreadable | OpenBao running | takes backups | timer before | timer after
+while IFS='|' read -r description votes running backups had has; do
+  new_case "sync_openbao_snapshot_timer, $description"
+  touch "$STUB_STATE/backup-key"
+  [ "$had" = off ] || touch "$STUB_STATE/timer-on"
+  RAFT=""
+  # shellcheck disable=SC2086 # one vote per word
+  [ "$votes" = - ] || RAFT="$(raft_config $votes)"
+  status=0
+  RUNNING="$running" BACKUPS="$backups" RAFT="$RAFT" sync_snapshot_timer || status=$?
+  check "succeeds" test "$status" -eq 0
+  check "leaves the timer $has" test "$([ -e "$STUB_STATE/timer-on" ] && echo on || echo off)" = "$has"
+  check "$([ "$had" = "$has" ] && echo "changes no unit" || echo "changes the timer once")" \
+    test "$(grep -c '^systemctl' "$STUB_STATE/calls")" -eq "$([ "$had" = "$has" ] && echo 0 || echo 1)"
+done <<'CASES'
+the leader, its timer off|true false|yes|true|off|on
+the leader, its timer on|true false|yes|true|on|on
+a non-voter, its timer on|false true|yes|true|on|off
+a non-voter, its timer off|false true|yes|true|off|off
+two voters, its timer off|true true|yes|true|off|off
+two voters, its timer on|true true|yes|true|on|on
+a configuration that cannot be read, its timer on|-|yes|true|on|on
+a configuration that cannot be read, its timer off|-|yes|true|off|off
+a stopped OpenBao, its timer on|false true|no|true|on|on
+a node that takes no backups|true false|yes|false|off|off
+CASES
+
+new_case "sync_openbao_snapshot_timer, a machine off the peer link"
+touch "$STUB_STATE/timer-on"
+(
+  # shellcheck disable=SC2329 # called by the helper under test
+  openbao_peer_link() { return 1; }
+  RAFT="$(raft_config false)" sync_snapshot_timer
+)
+check "leaves its timer on" test -e "$STUB_STATE/timer-on"
+
+new_case "sync_openbao_snapshot_timer, a leader that takes over"
+touch "$STUB_STATE/backup-key"
+RAFT="$(raft_config true false)" sync_snapshot_timer
+check "asks for a snapshot now, without waiting for the daily run" test -e "$STUB_STATE/openbao-snapshot-pending"
+rm "$STUB_STATE/openbao-snapshot-pending"
+RAFT="$(raft_config true false)" sync_snapshot_timer
+check "asks for none on the next pass" test ! -e "$STUB_STATE/openbao-snapshot-pending"
+
+new_case "sync_openbao_snapshot_timer, a leader without a backup key"
+for pass in first second; do
+  RAFT="$(raft_config true false)" sync_snapshot_timer
+  check "leaves the timer off on the $pass pass" test ! -e "$STUB_STATE/timer-on"
+  check "warns that it can take no snapshot on the $pass pass" said "WARNING: this machine's OpenBao leads"
+  check "names the command that fixes it on the $pass pass" said "scripts/host/provision-backups.sh"
+done
+
+new_case "sync_openbao_snapshot_timer, a standby that led before"
+touch "$STUB_STATE/openbao-snapshot.prom"
+RAFT="$(raft_config false)" sync_snapshot_timer
+check "removes its snapshot stamp, which only ages" test ! -e "$STUB_STATE/openbao-snapshot.prom"
+
+for change in enable disable; do
+  new_case "sync_openbao_snapshot_timer, systemd refuses to $change the timer"
+  touch "$STUB_STATE/backup-key" "$STUB_STATE/fail-systemctl"
+  RAFT="$(raft_config true false)"
+  if [ "$change" = disable ]; then
+    touch "$STUB_STATE/timer-on"
+    RAFT="$(raft_config false)"
+  fi
+  status=0
+  RAFT="$RAFT" sync_snapshot_timer || status=$?
+  check "does not fail the pass" test "$status" -eq 0
+  check "warns" said "WARNING: could not $change filone-openbao-snapshot.timer"
+done
+
+# A pass in flight still holds the lock when the timers are paused, and it can
+# enable the snapshot timer until it ends.
+new_case "pause_node_timers, a reconcile pass in flight that enables the snapshot timer"
+touch "$STUB_STATE/filone-reconcile.timer" "$STUB_STATE/filone-seal-token-renew.timer"
+# shellcheck disable=SC2329 # called by the helper under test
+(
+  systemctl() {
+    case "$1" in
+      is-enabled) [ -e "$STUB_STATE/$3" ] ;;
+      disable) rm "$STUB_STATE/$3" ;;
+    esac
+  }
+  take_deploy_lock() { touch "$STUB_STATE/filone-openbao-snapshot.timer"; }
+  pause_node_timers
+  echo "paused: $PAUSED_TIMERS"
+) >"$CASE/stdout" 2>"$CASE/stderr"
+check "leaves no timer enabled" test -z "$(find "$STUB_STATE" -name '*.timer')"
+check "names all three" grep -qxF \
+  "paused: filone-reconcile.timer filone-openbao-snapshot.timer filone-seal-token-renew.timer" "$CASE/stdout"
 
 # description | FILONE_ACTIVE_ROLE | permit | the target | OpenBao running | may run
 while IFS='|' read -r description role permit target running may; do
