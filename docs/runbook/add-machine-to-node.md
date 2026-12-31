@@ -30,7 +30,8 @@ request, without merging it yet:
   platform does not render without them, on a machine that runs no Postgres yet too.
   A machine with fewer cores than a limit in the apps' `compose.yml` also sets that limit, as
   staging's machine `b` sets `INGOT_CPUS`: Docker refuses to create a container whose CPU limit is
-  above the host's core count.
+  above the host's core count. A machine whose disk cannot hold `node.env`'s
+  `INGOT_LOCAL_BLOB_MAX_BYTES` sets its own, as staging's machine `b` does.
 - `platform-versions.env`, empty apart from a comment.
 - a bootstrap script for the host, such as `scripts/host/bootstrap-staging-eu-central-3-b.sh`.
   It creates every host path the apps' `compose.yml` binds with `create_host_path: false` outside
