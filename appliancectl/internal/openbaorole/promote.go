@@ -212,7 +212,7 @@ func rewriteConfiguration(h *node.Host, id, address string) error {
 func requestVote(client *api.Client, id string, vote bool) error {
 	path := "sys/storage/raft/demote"
 	if vote {
-		path = "sys/storage/raft/promote"
+		path = node.RaftPromotePath
 	}
 	_, err := client.Logical().Write(path, map[string]any{"server_id": id})
 	return err

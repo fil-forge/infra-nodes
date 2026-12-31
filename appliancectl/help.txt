@@ -305,9 +305,12 @@ whether:
 
   postgres_streaming   Postgres is a standby and streams from the primary
   openbao_unsealed     OpenBao is unsealed
-  tokens               the host token has over 24 hours left, and the seal
-                       token was renewed less than 48 hours ago, by the last
-                       run of its timer
+  openbao_addresses    the Raft configuration lists this machine, and each
+                       member at the address its machine.env gives
+  tokens               the host token has over 24 hours left and may make the
+                       call openbao promote ends with, and the seal token was
+                       renewed less than 48 hours ago, by the last run of its
+                       timer
   images               every image the apps project pins is on this machine
   certificates         Caddy serves a valid certificate for each hostname, and
                        OpenBao's peer certificate has not expired
@@ -323,9 +326,9 @@ whether:
   chain_rpc            the chain RPC accepts the node's token from here
   registrar            Central's registrar answers from here
 
-openbao_unsealed and tokens do not show whether this machine's OpenBao still
-follows its leader: cut off, it stays unsealed and answers from its own copy,
-and the host token shows it about two days later.
+openbao_unsealed, openbao_addresses and tokens do not show whether this
+machine's OpenBao still follows its leader: cut off, it stays unsealed and
+answers from its own copy, and the host token shows it about two days later.
 
 Nothing pulls the apps' images on a machine that runs no apps, so images fails
 after every change of a pin until 'docker pull' has fetched each one here.

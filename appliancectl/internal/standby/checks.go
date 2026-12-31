@@ -94,6 +94,26 @@ func checkOpenBaoUnsealed(h *node.Host) (string, error) {
 	return "unsealed", nil
 }
 
+// checkOpenBaoAddresses fails on what a promotion or a switchover would refuse.
+func checkOpenBaoAddresses(h *node.Host) (string, error) {
+	configuration, err := h.RaftConfiguration()
+	if err != nil {
+		return "", err
+	}
+	if _, listed := configuration.Server(h.OpenBaoNodeID()); !listed {
+		return "", fmt.Errorf("the Raft configuration does not list %s, so this machine cannot be promoted", h.OpenBaoNodeID())
+	}
+	wrong, err := h.FindMisrecorded(configuration)
+	if err != nil {
+		return "", err
+	}
+	var problems []string
+	for _, member := range wrong {
+		problems = append(problems, member.String())
+	}
+	return fmt.Sprintf("all %d Raft members are recorded at their machine's address", len(configuration.Data.Config.Servers)), failWith(problems)
+}
+
 func checkTokens(h *node.Host) (string, error) {
 	var found, problems []string
 	left, expires, err := readHostTokenTTL(h)
@@ -106,6 +126,11 @@ func checkTokens(h *node.Host) (string, error) {
 		problems = append(problems, fmt.Sprintf("the host token has %s left", left))
 	default:
 		found = append(found, fmt.Sprintf("the host token has %s left", left))
+	}
+	if err == nil {
+		if err := checkMayPromote(h); err != nil {
+			problems = append(problems, err.Error())
+		}
 	}
 
 	series, err := readSeries(metricsFile(h, "seal_token_renew.prom"))
@@ -128,6 +153,28 @@ func checkTokens(h *node.Host) (string, error) {
 		found = append(found, "the seal token was renewed at "+formatTime(at))
 	}
 	return strings.Join(found, ", and "), failWith(problems)
+}
+
+// checkMayPromote asks whether the host token may make the call a promotion ends
+// with. A standby answers from its own copy of the policy, with or without a
+// leader. Not through client.Sys().CapabilitiesSelf, which also puts the token
+// in the request's body.
+func checkMayPromote(h *node.Host) error {
+	client, err := h.Bao()
+	if err != nil {
+		return err
+	}
+	answer, err := client.Logical().Write("sys/capabilities-self", map[string]any{"paths": []string{node.RaftPromotePath}})
+	if err != nil {
+		return fmt.Errorf("could not ask what the host token may do: %w", err)
+	}
+	if answer != nil {
+		capabilities, _ := answer.Data[node.RaftPromotePath].([]any)
+		if slices.Contains(capabilities, any("update")) || slices.Contains(capabilities, any("root")) {
+			return nil
+		}
+	}
+	return errors.New("the host token may not make this machine a voter in autopilot's record, which a promotion ends with; run provision-host-token.sh while a leader is up")
 }
 
 // readHostTokenTTL asks how long the host token has left, and whether it expires

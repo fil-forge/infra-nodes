@@ -29,6 +29,7 @@ func listChecks(p peerAnswers) []check {
 	return []check{
 		{"postgres_streaming", checkPostgresStreaming},
 		{"openbao_unsealed", checkOpenBaoUnsealed},
+		{"openbao_addresses", checkOpenBaoAddresses},
 		{"tokens", checkTokens},
 		{"images", checkImages},
 		{"certificates", checkCertificates},

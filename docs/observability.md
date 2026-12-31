@@ -1080,7 +1080,8 @@ checks every five minutes whether it could take it, from `filone-standby-check.t
 |---|---|
 | `postgres_streaming` | the machine's Postgres is in recovery and its WAL receiver is streaming. The check asks over [Postgres's socket on the host](../README.md#postgress-socket). It fails with "Postgres does not answer" when Postgres is down, and on a machine whose Postgres container is older than that socket, until a platform deploy recreates it |
 | `openbao_unsealed` | the machine's OpenBao answers and is unsealed |
-| `tokens` | the host token has more than 24 hours left or does not expire, and `seal_token_renew.prom` says the last run of the seal token's timer renewed it, less than 48 hours ago. That token lives 72 hours |
+| `openbao_addresses` | the Raft configuration the machine's OpenBao holds lists this machine, and lists every member at the `OPENBAO_ADDRESS` its machine's `machine.env` gives, on port 8201. A member whose id no `machine.env` gives fails it too |
+| `tokens` | the host token has more than 24 hours left or does not expire, and it may update `sys/storage/raft/promote`, the call [a promotion of OpenBao](runbook/promote-openbao.md) ends with. `seal_token_renew.prom` says the last run of the seal token's timer renewed it, less than 48 hours ago. That token lives 72 hours |
 | `images` | every image pinned in the node's `apps/versions.env` is on the machine. A pin that is empty or `PLACEHOLDER` is left out |
 | `certificates` | `caddy_certs.prom` is less than an hour old, and Caddy serves a certificate that has not expired for every host in it. The machine's own OpenBao peer certificate has not expired either |
 | `storage` | the data directory is mounted and has the 50 GiB free that the blob sync keeps in reserve. Where it is on ZFS, its pool is `ONLINE` |
@@ -1097,7 +1098,7 @@ minutes. The file holds no secret.
 
 Two limits:
 
-- `openbao_unsealed` and `tokens` do not show whether the machine's OpenBao still follows its leader.
+- `openbao_unsealed`, `openbao_addresses` and `tokens` do not show whether the machine's OpenBao still follows its leader.
   A non-voter cut off from its leader stays unsealed and answers from its own copy. The host token
   shows it only once it has under 24 hours left, about two days later. The signals for it are the
   alerts on [the OpenBao peer link](#the-openbao-peer-link) and a reconcile stamp that goes stale

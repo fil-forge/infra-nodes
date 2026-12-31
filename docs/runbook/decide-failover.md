@@ -37,7 +37,7 @@ Paths to machine a
     Machine b does not pass its checks: fix every FAIL below that machine a being down does not cause, or do not promote it.
   Management path up: machine a is alive. Do not promote.
 
-Can machine b take over?  NO, 1 of 11 checks fail
+Can machine b take over?  NO, 1 of 12 checks fail
   FAIL  postgres_streaming    Postgres's WAL receiver is not running
   ...
   ok    postgres_synchronous  machine a named this machine at 2026-12-25 14:01:09 UTC
@@ -55,8 +55,10 @@ The line under "Fail over" is there whenever a check fails, and on a lost active
 does: the screen cannot tell which failures stand in the way. Those three fail because machine `a` is
 down, and so does `blob_copy` once its last pass is fifteen minutes old. Read each of them all the
 same, since `postgres_streaming` also fails on a Postgres that "is a primary" and `blob_copy` on a
-copy that is seeding. Any other `FAIL` has to be fixed before machine `b` is promoted
-([Read the checks](#read-the-checks)). A machine that was replaced and came back cut off shows the
+copy that is seeding. Two more failures need machine `a` to fix and do not stop a promotion:
+`openbao_addresses` when it names machine `a`'s entry alone, and `tokens` when it says only that the
+host token "may not make this machine a voter". Any other `FAIL` has to be fixed before machine `b`
+is promoted ([Read the checks](#read-the-checks)). A machine that was replaced and came back cut off shows the
 same paths and advice about the machine that took over: its failing checks are what says not to
 promote it.
 
@@ -104,7 +106,8 @@ Test the management path yourself, then find the row:
 |---|---|
 | `postgres_streaming` | The copy of Postgres stands still. Expected once machine `a` is down. With `a` up, look at `docker logs` of the Postgres container; a standby that cannot catch up is [seeded again](seed-postgres-standby.md#a-standby-that-fell-too-far-behind). "is a primary" means it was promoted already |
 | `openbao_unsealed` | No secret can be read, so nothing deploys. [Recover from an expired unseal token](recover-expired-unseal-token.md) when `docker logs filone-openbao` says the seal token was refused |
-| `tokens` | A token is close to expiring, or central refused to renew the seal token. A promotion restarts OpenBao, which then cannot unseal. Start `filone-reconcile.service` for the host token and `filone-seal-token-renew.service` for the seal token, and read why they failed |
+| `openbao_addresses` | The Raft configuration lists a member at another address than its `machine.env`, or does not list this machine. This machine's own entry stops a promotion here. Machine `a`'s stops a switchover, and a promotion drops it. Correct either while machine `a` is up: [the entry under "When it fails"](switch-over-openbao.md#when-it-fails) says how |
+| `tokens` | A token is close to expiring, or central refused to renew the seal token. A promotion restarts OpenBao, which then cannot unseal. Start `filone-reconcile.service` for the host token and `filone-seal-token-renew.service` for the seal token, and read why they failed. "may not make this machine a voter" means the `filone-host` policy predates promotions: run `provision-host-token.sh` with the root token while machine `a` is up. With `a` lost, a promotion still makes this machine the leader and then stops at its last step: run `provision-host-token.sh` on it then, and the promotion again |
 | `images` | The apps' first deploy would pull the listed images. `docker pull` them now, while the registry answers |
 | `certificates` | Clients would get an expired certificate, or the peers would refuse this OpenBao. See Caddy's log, or [rotate the peer certificate](rotate-openbao-peer-certificate.md) |
 | `storage` | Fix the mount, the space or the pool first: the apps write here from their first minute |
@@ -116,7 +119,7 @@ Test the management path yourself, then find the row:
 
 Two limits:
 
-- `openbao_unsealed` and `tokens` pass on a machine whose OpenBao is cut off from its leader, for about
+- `openbao_unsealed`, `openbao_addresses` and `tokens` pass on a machine whose OpenBao is cut off from its leader, for about
   two days. The OpenBao peer alerts and a stale reconcile stamp show that.
 - `images` fails after every change of a pin, because nothing pulls the apps' images on a machine that
   runs no apps. Pull each one by hand.
