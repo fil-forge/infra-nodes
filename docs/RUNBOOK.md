@@ -129,6 +129,9 @@ to 2026-10-26. With the 5% root reserve
 and what was already there, it leaves the root filesystem about half used. The staging host is not
 the forge-perf box, so its own rate may be lower; the budget errs on the large side.
 
+Staging's machine `b` has one 984 GB data disk, which Ingot's data directory shares with Postgres,
+OpenBao and the Piri blob copies, so its `machine.env` overrides the budget with 200 GiB.
+
 Prod/us-east-2: Ingot's cache has the `blobcache` pool to itself, and its catalog log has
 `ingot/segments` on the state pool. Bootstrap prints the budget, 80% of the cache pool's size,
 which leaves room for bodies in flight and keeps at least 17% of the dataset free. infra-central's
@@ -3712,8 +3715,8 @@ than the limit leaves room for; the heap profile shows what.
 
 **Act within the working day; no upload fails.** The alert fires when Ingot's cache has held more
 than its budget, `local_blob_max_bytes`, for 15 minutes. `INGOT_LOCAL_BLOB_MAX_BYTES` in the node's
-`node.env` sets the budget; on prod/us-east-2 it is 80% of the cache pool's size. Every 30 seconds
-Ingot's sweeper evicts cached bodies, the least recently cached or read first, down to 90% of the
+`node.env`, or in the machine's `machine.env`, which overrides it, sets the budget; on
+prod/us-east-2 it is 80% of the cache pool's size. Every 30 seconds Ingot's sweeper evicts cached bodies, the least recently cached or read first, down to 90% of the
 budget, within a 30-second time limit. A full cache fails no upload: Ingot drops a local copy it
 cannot write, the upload to Piri goes on with the body uncached, and a later read of that body goes
 to the provider. A burst of writes can hold the cache over budget for minutes without anything being
