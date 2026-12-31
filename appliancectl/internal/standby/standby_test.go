@@ -135,6 +135,7 @@ func newMachine(t *testing.T) *machine {
 	m.write("etc/fil-one/bao-token", hostToken+"\n")
 	m.write(versions, "PIRI_IMAGE=any/piri:main@sha256:1\n\nINGOT_IMAGE=any/ingot:main@sha256:1\n\nIMPORT_SERVICE_IMAGE=PLACEHOLDER\n")
 	m.write("data/any", "")
+	m.write("var/lib/fil-one/ingot/any", "")
 	m.mount("zfs tank/filone/data")
 	m.renewSealToken(time.Hour)
 	m.reportCaddy("any.example.invalid", "1", 60*24*time.Hour, "another.example.invalid", "1", 30*24*time.Hour)
@@ -279,7 +280,13 @@ func newMachine(t *testing.T) *machine {
 			if m.composeFails {
 				return node.Result{Code: 1, Stderr: "any failure"}
 			}
-			return node.Result{Stdout: `{"services": {"ingot": {}, "piri-10": {}, "piri-0": {}, "piri-2": {}}}`}
+			// Of Ingot's binds only its data directory is one no deploy creates: the
+			// gate is under /run, and the deploy makes what is under a volume.
+			return node.Result{Stdout: `{"services": {"piri-10": {}, "piri-0": {}, "piri-2": {}, "ingot": {"volumes": [
+				{"type": "bind", "source": "/var/lib/fil-one/ingot", "target": "/data", "bind": {"create_host_path": false}},
+				{"type": "bind", "source": "/run/fil-one/gate/apps", "target": "/run/filone-gate", "bind": {"create_host_path": false}},
+				{"type": "bind", "source": "${FILONE_DATA_DIR}/any-app", "target": "/any", "bind": {"create_host_path": false}},
+				{"type": "bind", "source": "/any/directory/docker/may/create", "target": "/other"}]}}}`}
 		}
 		if line != "zpool list -H -o health tank" {
 			return node.Result{Code: 127, Stderr: "unexpected command: " + line}
@@ -841,7 +848,10 @@ func TestCheckFailsOneCheckAlone(t *testing.T) {
 		"a degraded pool":             {"storage", func(m *machine) { m.pool.Stdout = "DEGRADED\n" }, "the ZFS pool tank is DEGRADED"},
 		"a pool zpool does not know": {"storage", func(m *machine) { m.pool = node.Result{Code: 1, Stderr: "no such pool"} },
 			"could not ask for the health of the ZFS pool tank: no such pool"},
-		"no mount table":     {"storage", func(m *machine) { m.remove("proc") }, "mountinfo: no such file"},
+		"no mount table": {"storage", func(m *machine) { m.remove("proc") }, "mountinfo: no such file"},
+		// As on a standby whose bootstrap never made Ingot's data directory.
+		"a directory an app binds that no deploy creates": {"storage", func(m *machine) { m.remove("var/lib/fil-one/ingot") },
+			"/var/lib/fil-one/ingot, which ingot binds, does not exist"},
 		"both disk and pool": {"storage", func(m *machine) { m.free, m.pool.Stdout = 1, "DEGRADED\n" }, "50 GiB; the ZFS pool tank is DEGRADED"},
 
 		"blobs of its own that a leading peer has replaced": {"blob_copy", func(m *machine) { m.runAppsAfterPull(time.Hour) },

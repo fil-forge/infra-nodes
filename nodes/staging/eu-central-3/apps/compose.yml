@@ -329,6 +329,7 @@ services:
       # the Piris use: every body Ingot takes in is teed into its cache here as
       # it streams to Piri. A missing directory fails the start rather than
       # leaving an empty one in place of the catalog log under segments.
+      # Each machine's bootstrap creates it.
       - type: bind
         source: /var/lib/fil-one/ingot
         target: /data

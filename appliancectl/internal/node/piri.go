@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -21,6 +22,47 @@ type piriService struct{ name, source string }
 
 func (h *Host) appsProject() (dir, file string) {
 	return filepath.Join(h.NodeDir, "apps"), fmt.Sprintf("nodes/%s/apps/compose.yml", h.Node)
+}
+
+// FindMissingAppsBinds finds the host paths the apps bind that are not there
+// and that nothing but the machine's bootstrap creates: those compose.yml
+// writes out in full, outside /run, and keeps Docker from creating. A deploy
+// makes only what is under the control and data directories (create_volume_dirs
+// in scripts/host/lib.sh). By path, with the service that binds it.
+func (h *Host) FindMissingAppsBinds() (map[string]string, error) {
+	project, file := h.appsProject()
+	r := h.exec("docker", "compose", "--project-directory", project, "-p", "filone-apps",
+		"config", "--no-interpolate", "--format", "json")
+	if !r.OK() {
+		return nil, fmt.Errorf("could not read %s%s", file, detail(r))
+	}
+	var definition struct {
+		Services map[string]struct {
+			Volumes []struct {
+				Type, Source string
+				Bind         struct {
+					CreateHostPath *bool `json:"create_host_path"`
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(r.Stdout), &definition); err != nil {
+		return nil, fmt.Errorf("could not read %s: %w", file, err)
+	}
+	missing := map[string]string{}
+	for name, service := range definition.Services {
+		for _, volume := range service.Volumes {
+			created := volume.Bind.CreateHostPath == nil || *volume.Bind.CreateHostPath
+			if volume.Type != "bind" || created || !strings.HasPrefix(volume.Source, "/") ||
+				strings.HasPrefix(volume.Source, "/run/") || strings.Contains(volume.Source, "$") {
+				continue
+			}
+			if _, err := os.Stat(h.path(volume.Source)); err != nil {
+				missing[volume.Source] = name
+			}
+		}
+	}
+	return missing, nil
 }
 
 // readPiriServices reads the node's Piris in order, at least one. Without
