@@ -1496,9 +1496,11 @@ running: starting it again would change nothing, and its own alerts cover a cras
 
 One broken service does not keep the others down. A Piri that never comes up healthy, from a bad
 config or a wallet out of funds, is reported and skipped: the other Piris and Ingot still start, and
-the apps deploy fails at the end without recording that Piri. A Piri recreated for a change that then
-fails, or whose proving gate never opens, halts the rollout for the Piris still running, which stay
-as they are, while any Piri that is down is still started. A failed platform deploy no longer skips
+the apps deploy fails at the end without recording that Piri. A Piri that came up healthy is recorded
+at once, so when a later step fails, such as Ingot's, the passes that retry the deploy leave it
+running. A Piri recreated for a change that then fails, or whose proving gate never opens, halts the
+rollout for the Piris still running, which stay as they are, while any Piri that is down is still
+started. A failed platform deploy no longer skips
 the apps deploy in the same pass, which then also applies any apps change the commit carries; if
 what failed is OpenBao or Postgres, the apps deploy fails too. A pass with any of these failures
 exits non-zero and stamps no success, and systemd retries it.
