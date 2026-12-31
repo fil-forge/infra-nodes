@@ -59,7 +59,7 @@ check() { # check <description> <command...>
 BIN="$WORK/bin"
 TOOLS="$WORK/tools"
 mkdir -p "$BIN" "$TOOLS"
-for tool in bash env git sed find sort tail cmp cat install rm awk grep dirname readlink \
+for tool in bash env git sed find sort tail cmp cat install rm awk grep dirname readlink ln \
   basename chmod mkdir tr cp cksum; do
   ln -s "$(command -v "$tool")" "$TOOLS/$tool"
 done
@@ -138,6 +138,7 @@ new_case() {
   for file in bootstrap-staging-eu-central-3-b.sh lib.sh; do
     sed -e "s|/etc/|$ROOT/etc/|g" -e "s|/run/fil-one|$ROOT/run/fil-one|g" \
       -e "s|/mnt/dbstorage|$ROOT/mnt/dbstorage|g" -e "s|/opt/fil-one|$ROOT/opt/fil-one|g" \
+      -e "s|/var/lib/fil-one|$ROOT/var/lib/fil-one|g" \
       -e "s|/boot/|$ROOT/boot/|g" "$SCRIPTS/$file" >"$CHECKOUT/scripts/host/$file"
   done
   chmod +x "$CHECKOUT/scripts/host/bootstrap-staging-eu-central-3-b.sh"
@@ -209,6 +210,11 @@ check "creates the control directory on the data disk" \
 check "creates Alloy's write-ahead-log directory on the data disk" \
   test -d "$ROOT/mnt/dbstorage/fil-one/control/alloy"
 check "gives Postgres the directory of its socket" test -d "$ROOT/run/fil-one/postgres"
+# The apps' compose file binds it with create_host_path: false and no deploy
+# creates it, so without it Ingot cannot start when this machine takes the role.
+check "makes Ingot's data directory on the data disk" test -d "$ROOT/mnt/dbstorage/fil-one/data/ingot"
+check "links it where the apps' compose file binds it" \
+  test "$(readlink "$ROOT/var/lib/fil-one/ingot")" = "$ROOT/mnt/dbstorage/fil-one/data/ingot"
 check "installs the units" test -f "$ROOT/etc/systemd/system/filone-reconcile.service"
 check "enables no timer" not_called "systemctl enable"
 show_output_on_failure "$before"

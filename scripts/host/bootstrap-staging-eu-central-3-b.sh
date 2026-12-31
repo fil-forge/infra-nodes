@@ -192,6 +192,13 @@ install -d -m 0755 \
   "$DATA_MOUNT/fil-one/control/alloy" \
   "$DATA_MOUNT/fil-one/control/state/metrics" \
   "$DATA_MOUNT/fil-one/data"
+# Ingot's data, which the apps' compose file binds from /var/lib/fil-one/ingot
+# with create_host_path: false and no deploy creates. Empty until this machine
+# takes the active role: Ingot then rebuilds its catalog from its journal in
+# Postgres. On the data disk behind a link, because Ingot's cache outgrows this
+# VM's root disk.
+install -d -m 0755 "$DATA_MOUNT/fil-one/data/ingot" /var/lib/fil-one
+[ -e /var/lib/fil-one/ingot ] || ln -s "$DATA_MOUNT/fil-one/data/ingot" /var/lib/fil-one/ingot
 install -d -m 0700 /run/fil-one /run/fil-one/secrets /run/fil-one/bao
 # 999 is Postgres's user in its image.
 install -d -m 0700 -o 999 -g 999 /run/fil-one/postgres

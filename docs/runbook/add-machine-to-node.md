@@ -33,6 +33,9 @@ request, without merging it yet:
   above the host's core count.
 - `platform-versions.env`, empty apart from a comment.
 - a bootstrap script for the host, such as `scripts/host/bootstrap-staging-eu-central-3-b.sh`.
+  It creates every host path the apps' `compose.yml` binds with `create_host_path: false` outside
+  the control and data directories, as staging's does for Ingot's data directory: no deploy creates
+  those, and the standby's `storage` check fails while one is missing.
 
 The pull request stays open until step 3 adds the machine's certificate. Once merged, the
 machine's address is a peer of every other machine on the link: their firewalls admit it, and they

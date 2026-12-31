@@ -307,6 +307,15 @@ func checkStorage(h *node.Host) (string, error) {
 	if free < blobsync.ReserveBytes {
 		problems = append(problems, fmt.Sprintf("the data directory %s has %s, under the reserve of %d GiB", data, found, blobsync.ReserveBytes>>30))
 	}
+	// What no deploy creates has to be here before the first one, or its service
+	// cannot start when this machine takes the role.
+	missing, err := h.FindMissingAppsBinds()
+	if err != nil {
+		problems = append(problems, err.Error())
+	}
+	for _, path := range slices.Sorted(maps.Keys(missing)) {
+		problems = append(problems, fmt.Sprintf("%s, which %s binds, does not exist, and only this machine's bootstrap creates it", path, missing[path]))
+	}
 	kind, source, err := h.FindFilesystem(data)
 	if err != nil {
 		return "", failWith(append(problems, err.Error()))
