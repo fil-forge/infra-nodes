@@ -129,7 +129,8 @@ machine's address on Servers.com's private network, which routes between the two
 - **Retention.** The standby holds a replication slot, and `max_slot_wal_keep_size` caps what the
   slot keeps while the standby is away, so a standby that stays away cannot fill the primary's disk.
 - **Sizes.** `POSTGRES_SHARED_BUFFERS`, `POSTGRES_MEM_LIMIT` and `POSTGRES_CPUS` are per machine,
-  because staging's machine `b` is far smaller than machine `a`.
+  because staging's machine `b` is far smaller than machine `a`. For the same reason its
+  `machine.env` sets `INGOT_CPUS` and a smaller `INGOT_LOCAL_BLOB_MAX_BYTES`.
 
 - **Seeding.** `seed-postgres-standby.sh` takes a base backup of the primary's cluster with
   `pg_basebackup`, which writes `standby.signal` and the connection back to the primary, and then
