@@ -40,7 +40,8 @@ type cluster struct {
 	leader  string          // the machine whose OpenBao is active, or ""
 	votes   map[string]bool // by machine; one that is missing is not in the configuration
 	address map[string]string
-	running bool // this machine's OpenBao container
+	stray   string // the id of a member no machine has
+	running bool   // this machine's OpenBao container
 	sealed  bool
 	token   string // what OpenBao accepts; "" is any
 
@@ -312,6 +313,9 @@ func (c *cluster) configuration() string {
 		if votes, listed := c.votes[letter]; listed {
 			servers = append(servers, map[string]any{"node_id": c.id(letter), "address": c.address[letter], "voter": votes})
 		}
+	}
+	if c.stray != "" {
+		servers = append(servers, map[string]any{"node_id": c.stray, "address": "192.0.2.10:8201", "voter": false})
 	}
 	content, _ := json.Marshal(map[string]any{"data": map[string]any{"config": map[string]any{"servers": servers}}})
 	return string(content)
@@ -654,7 +658,10 @@ func TestSwitchoverRefuses(t *testing.T) {
 			"no machine became active after the step-down", []string{"promote b", "step down"}},
 		"a demote of this machine that never applies": {func(c *cluster) { c.stuckDemote = true },
 			"this machine is still a voter, so the node has two voters", []string{"promote b", "step down", "demote a"}},
-		"a third member that votes": {func(c *cluster) { c.votes["c"] = true },
+		"a third member that votes": {func(c *cluster) {
+			c.votes["c"], c.address["c"] = true, "192.0.2.30:8201"
+			c.write(c.machineFile("c", "machine.env"), "OPENBAO_NODE_ID="+c.id("c")+"\nOPENBAO_ADDRESS=192.0.2.30\n")
+		},
 			"the Raft voters are 'filone-staging-test-b filone-staging-test-c'", []string{"promote b", "step down", "demote a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -746,6 +753,49 @@ func TestPromoteRecoversOneOfTwoVoters(t *testing.T) {
 	c.promoteFails = "500 server is not a non-voter"
 	c.succeeds(c.run(Promote), "machine a leads the node's OpenBao as its only voter",
 		renew, restart, `take [{"id":"filone-staging-test-a","address":"192.0.2.10:8201","non_voter":false}]`, "promote a")
+}
+
+// A voter sends its votes and log entries to the address a member is recorded
+// at. At a loopback address they reach itself, and with two voters neither leads.
+func TestSwitchoverRefusesAMemberRecordedAtAnotherAddress(t *testing.T) {
+	const (
+		ownEntry = "lists filone-staging-test-a at 127.0.0.1:8201, and machines/a/machine.env puts it at 192.0.2.10:8201"
+		ownFix   = "promote machine b with 'appliancectl openbao promote' unless it leads already, and run 'appliancectl openbao rejoin b' here"
+		bEntry   = "lists filone-staging-test-b at 192.0.2.99:8201, and machines/b/machine.env puts it at 192.0.2.20:8201"
+		bFix     = "run 'appliancectl openbao rejoin a' there"
+	)
+	for name, test := range map[string]struct {
+		change    func(*cluster)
+		says      []string
+		saysNever string
+	}{
+		"this machine at a loopback address": {func(c *cluster) { c.address["a"] = "127.0.0.1:8201" }, []string{ownEntry, ownFix}, bEntry},
+		"machine b":                          {func(c *cluster) { c.address["b"] = "192.0.2.99:8201" }, []string{bEntry, bFix}, ownEntry},
+		// A promotion of machine b needs its own entry right.
+		"both, of which machine b rejoins first": {func(c *cluster) { c.address["a"], c.address["b"] = "127.0.0.1:8201", "192.0.2.99:8201" },
+			[]string{bEntry, bFix}, ownFix},
+		"a member no machine has the id of": {func(c *cluster) { c.stray = "filone-staging-test" },
+			[]string{"lists filone-staging-test at 192.0.2.10:8201, and no machine.env"}, ownEntry},
+		"this machine, after a switchover left two voters and no leader": {func(c *cluster) {
+			c.voters(true, true)
+			c.leader, c.address["a"] = "", "127.0.0.1:8201"
+		}, []string{ownEntry, ownFix}, "docker restart"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newSwitchover(t)
+			test.change(c)
+			err := c.switchover("root-token", "b")
+			c.refuses(err, "Nothing was changed")
+			for _, want := range test.says {
+				if !strings.Contains(unwrap(err), want) {
+					t.Errorf("does not say %q:\n%v", want, err)
+				}
+			}
+			if strings.Contains(unwrap(err), test.saysNever) {
+				t.Errorf("says %q:\n%v", test.saysNever, err)
+			}
+		})
+	}
 }
 
 func TestSwitchoverRefusesAnEmptyToken(t *testing.T) {
