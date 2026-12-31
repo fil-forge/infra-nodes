@@ -180,10 +180,11 @@ between the stop and the move, and the join would then find it initialised and s
 ```sh
 systemctl stop filone-reconcile.timer filone-reconcile.service
 docker stop filone-openbao
-cd /mnt/dbstorage/fil-one/control
-mv openbao openbao.old
-install -d -m "$(stat -c %a openbao.old)" -o "$(stat -c %u openbao.old)" \
-  -g "$(stat -c %g openbao.old)" openbao
+bash -euc '. /etc/fil-one/node.conf; . "$FILONE_CHECKOUT/scripts/host/lib.sh"; filone_init
+  cd "$FILONE_CONTROL_DIR"
+  mv openbao openbao.old
+  install -d -m "$(stat -c %a openbao.old)" -o "$(stat -c %u openbao.old)" \
+    -g "$(stat -c %g openbao.old)" openbao'
 cd /opt/fil-one/infra-nodes
 scripts/host/join-openbao.sh a
 ```

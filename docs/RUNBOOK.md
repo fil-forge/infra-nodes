@@ -2428,7 +2428,7 @@ Everything below is about Piri. A node whose Ingot hostname *does* change is a d
 the end of this section.
 
 **1. Rebuild.** Give the node empty control storage at its control directory
-(`FILONE_CONTROL_DIR` in `node.env`), then run `provision-platform.sh`, with `--first-machine` on a node whose machines share OpenBao,
+(`FILONE_CONTROL_DIR`, set in `node.env` or `machine.env`), then run `provision-platform.sh`, with `--first-machine` on a node whose machines share OpenBao,
 on the machine that runs the apps. It initialises an empty OpenBao and generates new
 identities. The new OpenBao prints a new root token and recovery key: replace the 1Password entry,
 and run `make store-appliance-root-credentials` in infra-central again to replace central's copy. The transit key at central is per-node, not per-identity, so it stays. The unseal token
