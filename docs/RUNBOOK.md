@@ -1290,6 +1290,9 @@ new image on one machine before the other, and
 the certificate the machines pin, and says what the pin alert means.
 [Switch staging's entry point between its machines](runbook/switch-staging-entry-point.md) routes
 staging's clients to machine b and back.
+[Put a running machine under the active role](runbook/put-machine-under-active-role.md) switches a
+machine that runs the apps from before the role existed over to it, which a node needs once it gets
+a standby.
 [Sync the Piri blobs to the standby](runbook/sync-piri-blobs.md) keeps a copy of the Piri blobs on
 the machine that does not run the apps, and says what to do with it at a switchover and after a
 failover.

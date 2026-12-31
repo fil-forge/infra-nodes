@@ -10,7 +10,9 @@ first two parts of [the runtime role in Phase 1][appendix-b]: the target, the cl
 
 A machine runs this way only while its `/etc/fil-one/node.conf` sets `FILONE_ACTIVE_ROLE=true`.
 Without it nothing changes: a machine that runs Postgres runs the apps. Set it once the machine is
-provisioned: OpenBao cannot start on an empty store behind a closed gate.
+provisioned: OpenBao cannot start on an empty store behind a closed gate. On a machine that already
+runs the apps, [Put a running machine under the active role](../runbook/put-machine-under-active-role.md)
+has the steps: a reconcile pass that finds the switch on and does not get the role stops the apps.
 
 ## The target
 
