@@ -818,9 +818,10 @@ mark_openbao_written() {
 
 # Start a snapshot in the background when something wrote to OpenBao since the
 # last one. --no-block, because the caller is a deploy or a provisioning run that
-# has no reason to wait on S3. Only where the timer is enabled: that is what
-# provision-backups.sh does once the node holds a working backup key, and before
-# then there is nothing to upload with.
+# has no reason to wait on S3. Only where the timer is enabled:
+# provision-backups.sh does that once the node holds a working backup key, and
+# before then there is nothing to upload with. On a node with machines,
+# sync_openbao_snapshot_timer keeps it to the one that leads.
 request_openbao_snapshot() {
   [ -e "$FILONE_STATE_DIR/openbao-snapshot-pending" ] || return 0
   node_takes_backups || return 0
@@ -829,6 +830,56 @@ request_openbao_snapshot() {
   echo "  OpenBao changed since its last snapshot; starting one"
   systemctl start --no-block "$FILONE_SNAPSHOT_SERVICE" ||
     echo "  WARNING: could not start $FILONE_SNAPSHOT_SERVICE; the next reconcile pass retries"
+}
+
+# On every reconcile pass of a machine on the peer link: enable the daily
+# snapshot on the machine whose OpenBao leads and disable it on the others, so
+# that it follows a switchover, a promotion or a rejoin. A machine off the link
+# is left as provision-backups.sh set it.
+#
+# Who leads is read from the Raft configuration, as in sync_openbao_permit: a
+# restarted leader stays the only voter while it has yet to win its election.
+# Changes nothing when that cannot be read, or while the node has two voters,
+# part-way through a switchover. Failures only warn.
+sync_openbao_snapshot_timer() {
+  node_takes_backups && openbao_peer_link && container_running "$FILONE_BAO_CONTAINER" || return 0
+  local configuration votes
+  configuration="$(raft_configuration 2>/dev/null)" || return 0
+  votes="$(jq -r --arg id "$OPENBAO_NODE_ID" \
+    '.data.config.servers[] | select(.node_id == $id) | .voter' <<<"$configuration" 2>/dev/null)" ||
+    return 0
+  if [ "$votes" = false ]; then
+    # The stamp of a machine that led before only ages, and the stale-snapshot
+    # alert reads the oldest of the node's.
+    rm -f "$FILONE_METRICS_DIR/openbao-snapshot.prom" || true
+    systemctl is-enabled --quiet "$FILONE_SNAPSHOT_TIMER" 2>/dev/null || return 0
+    if ! systemctl disable --now "$FILONE_SNAPSHOT_TIMER" >/dev/null; then
+      echo "WARNING: could not disable $FILONE_SNAPSHOT_TIMER; the next pass tries again" >&2
+      return 0
+    fi
+    echo "  $FILONE_SNAPSHOT_TIMER disabled: this machine's OpenBao does not lead"
+    return 0
+  fi
+  [ "$votes" = true ] && [ "$(raft_voters "$configuration")" = "$OPENBAO_NODE_ID" ] || return 0
+
+  # In a subshell: a die in there must not end the pass, and the key it reads
+  # goes with it.
+  if ! (load_backup_target); then
+    echo "WARNING: this machine's OpenBao leads and cannot take a snapshot, so the node takes none. See above." >&2
+    return 0
+  fi
+  if systemctl is-enabled --quiet "$FILONE_SNAPSHOT_TIMER" 2>/dev/null &&
+    systemctl is-active --quiet "$FILONE_SNAPSHOT_TIMER" 2>/dev/null; then
+    return 0
+  fi
+  if ! systemctl enable --now "$FILONE_SNAPSHOT_TIMER" >/dev/null; then
+    echo "WARNING: could not enable $FILONE_SNAPSHOT_TIMER; the next pass tries again" >&2
+    return 0
+  fi
+  echo "  $FILONE_SNAPSHOT_TIMER enabled: this machine's OpenBao leads"
+  # The first one at the end of this pass and not at the next daily run: until
+  # then this machine has no stamp.
+  mark_openbao_written || true
 }
 
 # Stamp an OpenBao snapshot that reached the backup target. The deadman for
@@ -869,26 +920,30 @@ bao_in() {
 # Disable the node's timers and wait for a deploy in flight to finish, so
 # nothing resets the checkout, writes to OpenBao or snapshots it while its store
 # is replaced. The timers it disabled are left in PAUSED_TIMERS. Nothing
-# re-enables them: the operator does, once the node checks out.
+# re-enables them: the operator does, once the node checks out. The snapshot
+# timer of a machine on the peer link is set by reconcile once that runs again.
 pause_node_timers() {
-  local timer
   PAUSED_TIMERS=""
-  for timer in filone-reconcile.timer "$FILONE_SNAPSHOT_TIMER" filone-seal-token-renew.timer; do
-    systemctl is-enabled --quiet "$timer" 2>/dev/null || continue
-    systemctl disable --now "$timer" >/dev/null 2>&1 || die "could not disable $timer"
-    PAUSED_TIMERS="${PAUSED_TIMERS:+$PAUSED_TIMERS }$timer"
-    echo "  disabled $timer"
-  done
-
-  # Disabling a timer leaves a run already in flight alone. A snapshot in flight
-  # is stopped, since it only reads. A reconcile pass may be part-way through a
-  # deploy, so this waits for it on the deploy lock instead.
-  systemctl stop "$FILONE_SNAPSHOT_SERVICE" 2>/dev/null || true
+  pause_timer filone-reconcile.timer
+  # Disabling a timer leaves a run already in flight alone. A reconcile pass may
+  # be part-way through a deploy, so this waits for it on the deploy lock. Before
+  # the snapshot timer is disabled, because that pass may still enable it.
   take_deploy_lock
   # A failed reconcile pass is retried by systemd, not by its timer, so a retry
   # can still be queued. Stopping the service cancels it. With the lock held, no
   # pass is past the point where it takes the lock, so none is cut off mid-deploy.
   systemctl stop filone-reconcile.service 2>/dev/null || true
+  pause_timer "$FILONE_SNAPSHOT_TIMER"
+  pause_timer filone-seal-token-renew.timer
+  # A snapshot in flight is stopped, since it only reads.
+  systemctl stop "$FILONE_SNAPSHOT_SERVICE" 2>/dev/null || true
+}
+
+pause_timer() { # pause_timer <timer>
+  systemctl is-enabled --quiet "$1" 2>/dev/null || return 0
+  systemctl disable --now "$1" >/dev/null 2>&1 || die "could not disable $1"
+  PAUSED_TIMERS="${PAUSED_TIMERS:+$PAUSED_TIMERS }$1"
+  echo "  disabled $1"
 }
 
 # Move the store in $FILONE_CONTROL_DIR/openbao to <destination>, and leave an

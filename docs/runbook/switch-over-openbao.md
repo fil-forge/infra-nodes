@@ -28,8 +28,9 @@ When the leader is lost, [promote the standby's OpenBao](promote-openbao.md) ins
 For about fifteen seconds in the middle the node has two voters, and `openbao_raft_voters` reads 2.
 The alert on it waits ten minutes.
 
-The machine that leads now takes no snapshots until its snapshot timer is enabled, which
-`provision-backups.sh` does.
+The daily snapshot moves with the leadership: the next reconcile pass on each machine, within five
+minutes, enables `filone-openbao-snapshot.timer` on the one that leads now, takes a first snapshot
+there, and disables the timer on the other.
 
 ## When it fails
 

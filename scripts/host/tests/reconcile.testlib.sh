@@ -132,6 +132,7 @@ shift
 [ -e "$STUB_STATE/bao-down" ] && exit 2
 case "$1 $2" in
   "token renew") exit 0 ;;
+  "read -format=json") cat "$STUB_STATE/raft" 2>/dev/null ;;
   "kv get")
     field="" path=""
     for arg in "${@:3}"; do

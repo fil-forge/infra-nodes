@@ -170,6 +170,10 @@ fi
 
 sync_standby_check_timer
 
+# With the timers and not after the deploys, so that a deploy that keeps failing
+# does not leave a new leader without snapshots.
+sync_openbao_snapshot_timer
+
 # --- 3. Work out what changed ----------------------------------------------
 
 # Per project, against the revision that project was last deployed from rather

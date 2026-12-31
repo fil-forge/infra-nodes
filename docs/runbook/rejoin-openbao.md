@@ -66,7 +66,7 @@ The `Next:` line `join-openbao.sh` prints is for a new machine. A rejoined machi
 already. It needs `provision-host-token.sh` only if its host token lapsed, which a host token does
 after 72 hours without renewal.
 
-The script ends by naming the timers it left disabled and where the old store is.
+The script ends by naming the timers it left for you to enable and where the old store is.
 
 ## Afterwards
 
@@ -76,6 +76,9 @@ operator enables them once that is decided:
 ```sh
 systemctl enable --now filone-reconcile.timer <the other timers the script named>
 ```
+
+Leave `filone-openbao-snapshot.timer` off. Reconcile enables it on the machine whose OpenBao leads
+and disables it on the other.
 
 Delete the old store once the machine checks out: it runs as a non-voter and
 `openbao_raft_voters` stays 1. `openbao-restore-cleanup.sh` lists it with the other leftovers it

@@ -48,8 +48,9 @@ own vote, before the standby has it. Reconcile repeats the token renewals. An op
 just before the loss, such as a secret or a new version of the region key, has to be checked on the
 promoted machine.
 
-The promoted machine takes no snapshots until its snapshot timer is enabled, which
-`provision-backups.sh` does.
+The promoted machine's next reconcile pass, within five minutes, enables its daily snapshot,
+`filone-openbao-snapshot.timer`, and takes a first one. It needs `filone-reconcile.timer` running
+there.
 
 ## When it fails
 

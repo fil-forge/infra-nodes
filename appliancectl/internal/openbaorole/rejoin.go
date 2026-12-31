@@ -65,6 +65,7 @@ them, and one may have been off before it. Once this machine's role allows it:`,
 		for _, timer := range disabled {
 			h.Printf("  systemctl enable --now %s", timer)
 		}
+		h.Printf("Reconcile enables %s on the machine that leads; leave it off here.", node.SnapshotTimer)
 	}
 	if aside != "" {
 		h.Printf("The old store is in %s; openbao-restore-cleanup.sh deletes it once the\nmachine checks out.", aside)

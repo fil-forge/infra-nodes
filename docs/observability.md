@@ -952,6 +952,15 @@ It exists only on a node that takes backups, from its first successful snapshot 
 infra-central's stale-snapshot alert expects it from every appliance in a stage that takes backups,
 so one that reconciles without reporting it fires the alert as well.
 
+On a node whose machines share an OpenBao store, only the machine that leads reports it. The alert
+takes the oldest stamp of the node, so a reconcile pass on a non-voter removes the stamp left from
+when it led, and the pass that enables the new leader's timer starts a snapshot, which writes its
+stamp. A leader that lacks a usable backup key logs a warning on every pass:
+
+```logql
+{unit="filone-reconcile.service"} |= "leads and cannot take a snapshot"
+```
+
 The timer fires daily with up to 30 minutes of random delay, and a write to OpenBao starts an extra
 run. A failed run is retried on the next reconcile pass, so a stamp older than 26 hours means every
 run for a day has failed, or none has started:

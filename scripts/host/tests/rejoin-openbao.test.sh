@@ -62,7 +62,7 @@ filone_init() {
   FILONE_NODE=staging/test FILONE_NODE_DIR="$STUB_STATE/node" FILONE_MACHINE=a
   FILONE_MACHINE_DIR="$STUB_STATE/node/machines/a"
   FILONE_CONTROL_DIR="$STUB_STATE/control" FILONE_BAO_CONTAINER=filone-openbao
-  FILONE_OPENBAO_API_PORT=8210
+  FILONE_OPENBAO_API_PORT=8210 FILONE_SNAPSHOT_TIMER=filone-openbao-snapshot.timer
   OPENBAO_NODE_ID="$(cat "$STUB_STATE/node-id" 2>/dev/null || echo filone-staging-test-a)"
   OPENBAO_ADDRESS=192.0.2.10
   [ ! -e "$STUB_STATE/a-off-link" ] || OPENBAO_ADDRESS=""
@@ -254,8 +254,9 @@ check "asks machine b on its pin, briefly, whether it leads" \
 check "pauses the timers, stops OpenBao, moves the store, then joins" \
   in_order "pause timers" "docker stop filone-openbao" "remove permit" "move store aside to $STUB_STATE/control/$ASIDE" "join b"
 check "keeps the old store whole, and leaves an empty one" moved_old_store
-check "names the timers still disabled" \
-  said "Still disabled: filone-reconcile.timer filone-openbao-snapshot.timer."
+check "names the timers for the operator to enable, without the snapshot timer" \
+  said "Still disabled: filone-reconcile.timer. Enable"
+check "says reconcile sets the snapshot timer" said "Reconcile enables filone-openbao-snapshot.timer on the machine that leads"
 check "says where the old store is" said "The old store is in $STUB_STATE/control/$ASIDE"
 check "says the join's Next line is for a new machine" said "That Next line is for a new machine"
 check "says the host token is needed only if it lapsed" said "only if its host token lapsed"

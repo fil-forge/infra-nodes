@@ -252,5 +252,18 @@ therefore touches prod as well. A staging-only token is the safer follow-up.
 
 ## Backups
 
-Machine `b` takes no backups: `provision-backups.sh` is not run there, and its snapshot timer stays
-off. Machine `a` snapshots the one store both machines share.
+The machine whose OpenBao leads snapshots the one store both machines share. Every reconcile pass
+enables `filone-openbao-snapshot.timer` on the only voter and disables it on a non-voter, so the
+snapshots follow a switchover, a promotion or a rejoin with no step for an operator. In a drill
+where an operator had to move the timer, the promoted machine led for 100 minutes without one.
+
+- **The other machine needs no provisioning for it.** The backup key and its target are in the store
+  that replicates, the units and `FILONE_TAKES_BACKUPS` come from git, and each machine's own host
+  token may read a snapshot. `provision-backups.sh` runs once per node.
+- **The voter flag decides, not `sys/leader`.** A leader that restarts names no leader until it has
+  won its election. With two voters, or no answer from OpenBao, a pass changes nothing.
+- **A leader that cannot read a usable backup key says so on every pass,** with the command that
+  fixes it, and its timer is not enabled.
+- **A new leader takes a snapshot at once, and a non-voter drops its snapshot stamp.** The
+  stale-snapshot alert reads the oldest stamp of the node, and a machine that stopped leading would
+  fire it a day later.
