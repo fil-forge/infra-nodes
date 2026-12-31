@@ -416,6 +416,48 @@ func (h *Host) RaftConfiguration() (RaftConfiguration, error) {
 	return configuration, nil
 }
 
+// Misrecorded is a member the Raft configuration lists at another address than
+// its machine's. Machine is the zero Peer when no machine has the member's id.
+type Misrecorded struct {
+	RaftServer
+	Machine Peer
+}
+
+func (m Misrecorded) String() string {
+	if m.Machine.Letter == "" {
+		return fmt.Sprintf(`the Raft configuration lists %s at %s, and no
+       machine.env gives that id`, m.NodeID, m.Address)
+	}
+	return fmt.Sprintf(`the Raft configuration lists %s at %s, and
+       machines/%s/machine.env puts it at %s:%s`, m.NodeID, m.Address, m.Machine.Letter, m.Machine.Address, OpenBaoClusterPort)
+}
+
+// FindMisrecorded finds the members that are not at their machine's address,
+// this machine's last. A restart does not correct an entry, and members reach
+// each other at these addresses.
+func (h *Host) FindMisrecorded(configuration RaftConfiguration) ([]Misrecorded, error) {
+	peers, err := h.Peers()
+	if err != nil {
+		return nil, err
+	}
+	machines := map[string]Peer{h.OpenBaoNodeID(): {h.Machine, h.Var("OPENBAO_ADDRESS")}}
+	for _, peer := range peers {
+		machines[h.MachineSetting(peer.Letter, "OPENBAO_NODE_ID")] = peer
+	}
+	var others, own []Misrecorded
+	for _, server := range configuration.Data.Config.Servers {
+		machine := machines[server.NodeID]
+		switch {
+		case machine.Letter != "" && server.Address == machine.Address+":"+OpenBaoClusterPort:
+		case machine.Letter == h.Machine:
+			own = append(own, Misrecorded{server, machine})
+		default:
+			others = append(others, Misrecorded{server, machine})
+		}
+	}
+	return append(others, own...), nil
+}
+
 // --- When OpenBao may start ------------------------------------------------
 
 // The permit is a file saying that this machine's member is a non-voter, which

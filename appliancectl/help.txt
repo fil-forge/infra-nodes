@@ -70,10 +70,11 @@ tool instead.
 What it does, in order:
   1. Asks for the node's root token, which changing who votes and stepping
      down both need.
-  2. Stops unless autopilot reports the other machine as a healthy
-     non-voter, then makes it a voter and waits until the Raft configuration
-     says so. With one voter, a leader that steps down gets its leadership
-     back.
+  2. Stops when the Raft configuration lists a member at another address than
+     its machine's, or when autopilot does not report the other machine as a
+     healthy non-voter. Then makes it a voter and waits until the Raft
+     configuration says so. With one voter, a leader that steps down gets its
+     leadership back.
   3. Steps down and waits until the other machine is active. Should this
      machine take the leadership back, it steps down again, three times at
      most, and then makes the other machine a non-voter again and stops.

@@ -39,6 +39,20 @@ votes, and does only the steps still missing.
 
 - **"does not list" the other machine.** It never joined. `join-openbao.sh` on that machine joins
   it.
+- **"the Raft configuration lists ... at ..."**, with another address than `machine.env` gives. The
+  other machine reaches this one at the recorded address, so with two voters neither machine might
+  stay the leader. Nothing was changed. Restarting OpenBao does not correct an entry. The machine
+  it names has to [rejoin](rejoin-openbao.md), which registers it at its own address. Stop its
+  `filone-reconcile.timer` and then its OpenBao first (`docker stop filone-openbao`): a rejoin
+  leaves the store and the entry alone while OpenBao still follows the leader.
+  - **The other machine's entry.** Rejoin that machine to this one, then run the script again.
+  - **This machine's own entry.** This machine can rejoin only when the other one leads, so the
+    leadership moves by a promotion and not by this script. Nothing on this machine can use OpenBao
+    until it has rejoined. Stop its timer and OpenBao, [promote](promote-openbao.md) the other
+    machine's, and rejoin this one. The other machine leads then, so no switchover is left to do.
+  - **"no machine.env gives that id".** If the entry is a machine that runs under an older id, the
+    steps above apply to it: a rejoin gives it the id in its `machine.env`. If no machine runs under
+    the id, `bao operator raft remove-peer <id>` under the root token removes the entry.
 - **"autopilot does not report ... as healthy".** The other machine is behind or unreachable.
   Nothing was changed. `bao operator raft autopilot state` on the leader says which.
 - **"is still a non-voter".** Autopilot did not apply the change in a minute. Nothing else was

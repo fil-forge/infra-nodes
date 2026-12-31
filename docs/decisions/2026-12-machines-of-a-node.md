@@ -208,6 +208,10 @@ voter. `switchover-openbao.sh` does it on the leader, under the root token:
 - **The standby votes before the leader steps down.** With one voter, a leader that steps down gets
   its leadership back. So the standby is made a voter, the leader steps down, and the machine that
   led is made a non-voter.
+- **Every member has to be recorded at its machine's address.** The other machine sends its votes
+  and log entries to the address the Raft configuration records. A store initialised on a single
+  machine can record that machine at `127.0.0.1`, where the other one reaches itself: with two
+  voters neither then stays the leader. The script checks this before it changes anything.
 - **Two voters are a state to leave quickly.** In between, the node's OpenBao needs both machines
   for every write. The script makes the standby a voter only when autopilot reports it healthy, and
   if the leadership does not move, it makes the standby a non-voter again. It stops with two voters
