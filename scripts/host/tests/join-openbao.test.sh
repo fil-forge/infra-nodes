@@ -83,6 +83,14 @@ bao_is_unsealed() { [ -e "$STUB_STATE/initialised" ] && [ ! -e "$STUB_STATE/neve
 bao() {
   [ "${BAO_TOKEN:-}" = root-token ] || die "bao ran without the root token"
   [ "$*" = "read -format=json sys/storage/raft/configuration" ] || die "unexpected bao $*"
+  # Refuses the token for the first refusals calls, as the bao CLI reports it.
+  local left
+  left="$(cat "$STUB_STATE/refusals" 2>/dev/null || echo 0)"
+  if [ "$left" -gt 0 ]; then
+    echo $((left - 1)) >"$STUB_STATE/refusals"
+    printf 'Error reading %s: Error making API request.\n\nCode: 403. Errors:\n\n* permission denied\n' "$3" >&2
+    return 2
+  fi
   cat "$STUB_STATE/configuration"
 }
 STUB
@@ -285,6 +293,45 @@ before=$failures
 run_join a
 check "exits non-zero" failed
 check "says so" said "does not list filone-staging-test-b"
+show_output_on_failure "$before"
+
+new_case "a root token OpenBao refuses, right after the join"
+echo 1000 >"$STUB_STATE/refusals"
+before=$failures
+run_join a
+check "exits non-zero" failed
+check "says the token was refused, and with which error" \
+  eval 'said "could not read the Raft configuration with that token: Error reading" && said "permission denied"'
+check "does not print the token" eval '! said root-token'
+check "does not say this machine is not listed" eval '! said "does not list"'
+show_output_on_failure "$before"
+
+new_case "a root token OpenBao refuses, on a machine that joined before"
+touch "$STUB_STATE/seal-token" "$STUB_STATE/initialised"
+echo 1000 >"$STUB_STATE/refusals"
+before=$failures
+run_join a
+check "exits non-zero" failed
+check "says the token was refused, and with which error" \
+  eval 'said "could not read the Raft configuration with that token: Error reading" && said "permission denied"'
+check "does not print the token" eval '! said root-token'
+check "does not say this machine is not listed" eval '! said "does not list"'
+show_output_on_failure "$before"
+
+new_case "a machine that is not listed, after reads that failed"
+configuration absent
+echo 2 >"$STUB_STATE/refusals"
+before=$failures
+run_join a
+check "exits non-zero" failed
+check "says it is not listed" said "does not list filone-staging-test-b"
+show_output_on_failure "$before"
+
+new_case "a root token refused until the store has replicated"
+echo 2 >"$STUB_STATE/refusals"
+before=$failures
+run_join a
+check "succeeds" succeeded
 show_output_on_failure "$before"
 
 new_case "no root token given"

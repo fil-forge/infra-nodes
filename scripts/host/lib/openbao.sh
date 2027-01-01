@@ -917,6 +917,16 @@ bao_in() {
     "$container" bao "$@"
 }
 
+# The timers an operator enables that are not enabled now, whoever disabled
+# them, separated by spaces. Reconcile sets the snapshot timer.
+disabled_node_timers() {
+  local timer disabled=""
+  for timer in filone-reconcile.timer filone-seal-token-renew.timer; do
+    systemctl is-enabled --quiet "$timer" 2>/dev/null || disabled="${disabled:+$disabled }$timer"
+  done
+  echo "$disabled"
+}
+
 # Disable the node's timers and wait for a deploy in flight to finish, so
 # nothing resets the checkout, writes to OpenBao or snapshots it while its store
 # is replaced. The timers it disabled are left in PAUSED_TIMERS. Nothing

@@ -135,10 +135,12 @@ export BAO_TOKEN
 unset root_token
 
 # The configuration reaches this machine through the leader, and can trail the
-# join by a few seconds.
+# join by a few seconds. So can the token, so a refused read is tried again.
 voter=""
+was_read=false
 for _ in $(seq 1 "$JOIN_MEMBERSHIP_TRIES"); do
   if configuration="$(bao read -format=json sys/storage/raft/configuration 2>/dev/null)"; then
+    was_read=true
     voter="$(jq -r --arg id "$OPENBAO_NODE_ID" \
       '.data.config.servers[] | select(.node_id == $id) | .voter' <<<"$configuration")" ||
       die "cannot read the Raft configuration OpenBao returned"
@@ -146,6 +148,11 @@ for _ in $(seq 1 "$JOIN_MEMBERSHIP_TRIES"); do
   fi
   sleep "$JOIN_RETRY_SECONDS"
 done
+if [ "$was_read" = false ]; then
+  refusal="$(bao read -format=json sys/storage/raft/configuration 2>&1 >/dev/null)" ||
+    die "could not read the Raft configuration with that token: $refusal"
+  die "the Raft configuration could be read only just now. Run this again."
+fi
 [ "$voter" != false ] || sync_openbao_permit
 unset BAO_TOKEN
 

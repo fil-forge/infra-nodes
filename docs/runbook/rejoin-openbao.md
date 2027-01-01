@@ -66,7 +66,9 @@ The `Next:` line `join-openbao.sh` prints is for a new machine. A rejoined machi
 already. It needs `provision-host-token.sh` only if its host token lapsed, which a host token does
 after 72 hours without renewal.
 
-The script ends by naming the timers it left for you to enable and where the old store is.
+The script ends by naming the reconcile and seal-token-renew timers that are off, with the command
+that enables each, and where the old store is. It names a timer that an earlier run disabled, and one
+that was off before the rejoin.
 
 ## Afterwards
 
@@ -74,7 +76,7 @@ The timers stay disabled. Whether reconcile may run on this machine depends on i
 operator enables them once that is decided:
 
 ```sh
-systemctl enable --now filone-reconcile.timer <the other timers the script named>
+systemctl enable --now filone-reconcile.timer <the other timers the script named that ran here before>
 ```
 
 Leave `filone-openbao-snapshot.timer` off. Reconcile enables it on the machine whose OpenBao leads
@@ -105,5 +107,7 @@ store aside again, into a directory of its own.
 - **"does not end in -<letter>".** Commit the lettered id in `machines/<letter>/machine.env`, bring
   the checkout to that commit by hand as above, and run the script again.
 - **"the join failed".** The message says where the old store is, and `join-openbao.sh` says why
-  above it. The old store stays where it is until it is deleted. A join that found a seal token
-  and left OpenBao sealed has an expired one: replace it as above and run the script again.
+  above it. "could not read the Raft configuration with that token" is followed by OpenBao's own
+  error, such as "permission denied" for a wrong root token: run the script again with the right
+  one. The old store stays where it is until it is deleted. A join that found a seal token and left
+  OpenBao sealed has an expired one: replace it as above and run the script again.

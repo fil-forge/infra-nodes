@@ -167,6 +167,12 @@ run_promote() {
 succeeded() { [ "$status" -eq 0 ]; }
 failed() { [ "$status" -ne 0 ]; }
 said() { grep -qF -- "$1" "$CASE/output"; }
+# The output with its lines joined, for a sentence that spans two.
+said_unwrapped() { grep -qF -- "$1" < <(tr -s ' \n' ' ' <"$CASE/output"); }
+says_machine_a_must_not_start() {
+  said_unwrapped "Machine a must not start OpenBao on its old store. If it led before, it would take leadership back and serve what it held when it stopped. 'scripts/host/rejoin-openbao.sh b' on machine a brings it back as a non-voter." &&
+    ! said "The machine that led before"
+}
 called() { grep -qF -- "$1" "$STUB_STATE/calls"; }
 not_called() { ! called "$1"; }
 wrote_no_peers_file() { not_called "install " && not_called "docker restart"; }
@@ -252,6 +258,7 @@ check "starts nothing that runs already" not_called "start openbao"
 check "makes this machine a voter in autopilot's record" \
   called "bao operator raft promote filone-staging-test-b"
 check "says this machine leads" said "machine b leads the node's OpenBao as its only voter"
+check "says machine a must not start on its old store" says_machine_a_must_not_start
 show_output_on_failure "$before"
 
 new_case "a voter whose leader is lost part-way through a switchover"
@@ -259,6 +266,7 @@ configuration true true
 before=$failures
 run_promote
 check "succeeds" succeeded
+check "says machine a must not start on its old store" says_machine_a_must_not_start
 check "restarts OpenBao on peers.json" called "docker restart filone-openbao"
 show_output_on_failure "$before"
 
