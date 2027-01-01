@@ -276,8 +276,8 @@ leaked token, and this one and every later one hold only the new one.
 
 Restore drills and restores leave copies of earlier stores in the node's control directory, and the
 leaked token works in every one of them. A drill's `rollback.sh` would put one back as the live
-store. Run the cleanup script, which looks in the directory the node's `node.env` names
-(`/mnt/data/fil-one/control` on staging):
+store. Run the cleanup script, which looks in the machine's control directory
+(`/mnt/data/fil-one/control` on staging's machine `a`):
 
 ```sh
 scripts/host/openbao-restore-cleanup.sh
