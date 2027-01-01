@@ -146,6 +146,10 @@ snapshots the store both machines share.
 On a node whose Piris keep their blobs on local disk,
 [set up the keys](sync-piri-blobs.md#set-up-the-keys) the machines pull each other's blobs with.
 
+The sync, and any failover, need both machines under the active role. If the machine that runs the
+apps predates it, [put that one under the role](put-machine-under-active-role.md) first, then this
+one.
+
 ### 9. Check it
 
 On machine `a`, the Raft peers show `a` as leader and voter and the new machine as a non-voter:

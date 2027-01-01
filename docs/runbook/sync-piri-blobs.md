@@ -5,6 +5,10 @@ On a node of two machines whose Piris keep their blobs on local disk, the machin
 finds them where Piri starts next. It pulls them from the other machine with `rsync` over SSH. A
 node whose Piris keep their blobs in object storage, as `prod/us-east-2`'s does, needs none of this.
 
+Both machines have to set `FILONE_ACTIVE_ROLE=true` in `/etc/fil-one/node.conf`: a machine without it
+syncs nothing. [Put a running machine under the active role](put-machine-under-active-role.md) says
+how to set it on one that already runs the apps.
+
 The pulls go to the other machine's `OPENBAO_ADDRESS`, which is public, so they cross the internet,
 and each machine has to reach the other's port 22.
 
