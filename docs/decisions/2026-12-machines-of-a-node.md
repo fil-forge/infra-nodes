@@ -266,5 +266,11 @@ where an operator had to move the timer, the promoted machine led for 100 minute
 - **A leader that cannot read a usable backup key says so on every pass,** with the command that
   fixes it, and its timer is not enabled.
 - **A new leader takes a snapshot at once, and a non-voter drops its snapshot stamp.** The
-  stale-snapshot alert reads the oldest stamp of the node, and a machine that stopped leading would
-  fire it a day later.
+  stale-snapshot alert reads the newest stamp of the node (fil-forge/infra-central#666), so it
+  follows the leader. A machine that stopped leading would otherwise go on reporting a stamp that
+  only ages.
+- **Only the Postgres primary takes base backups, and a standby keeps its base backup stamp.**
+  `backup-postgres.sh` exits on a standby, and the stale base backup alert reads the node's newest
+  stamp (fil-forge/infra-central#667). The old primary's stamp covers the node until the new
+  primary's first base backup lands. That backup takes minutes to hours, where an OpenBao snapshot
+  takes seconds, so dropping the stamp would leave the node without one meanwhile.
