@@ -1,0 +1,191 @@
+# The IST-1 compatibility server, as its own Compose project beside platform
+# and apps, as the compatibility server's decision record
+# (fil-forge/infra-nodes#142) lays out. It runs only with COMPAT_ENABLED=true in
+# node.env, and deploy-compat.sh leaves it stopped while any of its settings is
+# a placeholder. Nothing here publishes a port: the routers that take client
+# connections, and their public addresses, come later.
+#
+# The server reads two databases, both through PgBouncer: the legacy account
+# database, the only writable copy of the account tables until the final
+# cutover, and the pack ledger in Aurora. PgBouncer sets one TLS mode for every upstream, and
+# the two need different ones, so each database gets its own: compat-pgbouncer
+# for the account database over the tunnel, compat-ledger-pgbouncer for Aurora over the database
+# VPN with TLS verify-full against the RDS roots. Their database lines come from
+# OpenBao, so no database host lands in the repository.
+#
+# The server's packs go to Ingot over the filone network, as the import
+# service's do, under the same site secret, recovery key and bucket list: one
+# appliance is one site.
+
+services:
+  # PgBouncer in front of the legacy account database. Transaction pooling for
+  # the daemons, whose statements hold no session state; the stats servers' advisory lock (role
+  # locker) is session-level, so that role gets a session pool. deploy-compat.sh
+  # renders its pgbouncer.ini and auth file from OpenBao into the secrets tmpfs.
+  compat-pgbouncer:
+    image: ${COMPAT_PGBOUNCER_IMAGE}
+    container_name: filone-compat-pgbouncer
+    # The image's own user, stated so a rebuilt image cannot change it.
+    user: "998:996"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["/run/pgbouncer/pgbouncer.ini"]
+    volumes:
+      - type: bind
+        source: /run/fil-one/secrets/compat/pgbouncer
+        target: /run/pgbouncer
+        read_only: true
+        bind:
+          create_host_path: false
+    # Healthy once it listens on 6432 (0x1920), as import-pgbouncer's check.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q ':1920 00000000:0000 0A' /proc/net/tcp"]
+      start_interval: 1s
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    # A fixed address, from COMPAT_SUBNET, that the tunnel's rules can match.
+    networks:
+      compat:
+        ipv4_address: ${COMPAT_PGBOUNCER_ADDRESS:-}
+
+  # PgBouncer in front of the pack ledger in Aurora, as import-pgbouncer is for
+  # the import service: transaction pooling, TLS verify-full upstream.
+  compat-ledger-pgbouncer:
+    image: ${COMPAT_PGBOUNCER_IMAGE}
+    container_name: filone-compat-ledger-pgbouncer
+    user: "998:996"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["/run/pgbouncer/pgbouncer.ini"]
+    volumes:
+      - ./config/rds-us-east-2-bundle.pem:/etc/pgbouncer/rds-us-east-2-bundle.pem:ro
+      - type: bind
+        source: /run/fil-one/secrets/compat/ledger-pgbouncer
+        target: /run/pgbouncer
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q ':1920 00000000:0000 0A' /proc/net/tcp"]
+      start_interval: 1s
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks: [compat]
+
+  # The fork server: 32 shards in one container under s6-overlay, with the
+  # RabbitMQ, memcached and Redis they share, and the admin relay on 2240-2241.
+  # The image's README says what each setting does.
+  compat-server:
+    image: ${COMPAT_SERVER_IMAGE}
+    container_name: filone-compat-server
+    depends_on:
+      compat-pgbouncer:
+        condition: service_healthy
+      compat-ledger-pgbouncer:
+        condition: service_healthy
+    # Longer than COMPAT_STOP_GRACE_SECONDS (the image's default, 900), which the
+    # shards wait for running commits on a stop, so Docker does not kill them
+    # first. deploy-compat.sh drains the server before it recreates it.
+    stop_grace_period: 16m
+    # Starting figures until a load run of one shard measures them: a memory
+    # limit so the server cannot take memory from Postgres or Ingot, half the
+    # default CPU weight so Piri's proving and Postgres stay ahead of it, and a
+    # descriptor per open client connection. The limit is the 80 GiB the node's
+    # memory budget reserves for the IST-1 server
+    # (docs/decisions/2026-11-prod-us-east-2.md, "The ARC is capped at 256
+    # GiB"); raising it past 80g means lowering the ARC cap first.
+    mem_limit: 80g
+    cpu_shares: 512
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
+    environment:
+      COMPAT_SHARDS: "0-31"
+      # The address every shard listens on, the one the routing rows name.
+      COMPAT_SERVER_IP: ${COMPAT_SERVER_ADDRESS:-}
+      COMPAT_DATA_CENTER_NAME: ${COMPAT_DATA_CENTER_NAME}
+      # The import service's lease name: one appliance is one site, and with two
+      # names a login is refused for up to 90 seconds after the import service
+      # touches the account.
+      COMPAT_PACK_LEASE_HOLDER: ${IMPORT_SERVICE_LEASE_HOLDER}
+      # Each shard's stats server takes a dump lock of its own. Unset, all 32
+      # would queue on the lock the legacy fleet's stats servers share, and
+      # a dump across the WAN would hold up theirs.
+      COMPAT_STATS_DUMP_LOCK_PER_NODE: "1"
+      COMPAT_DATABASE_HOST: compat-pgbouncer
+      COMPAT_DATABASE_PORT: "6432"
+      # The ledger's password, for the DSN compat.env names; the account
+      # database's passwords are in compat.env as the image reads them.
+      PGPASSFILE: /run/compat/pgpass
+      COMPAT_PACK_BACKEND: "1"
+      COMPAT_PACK_S3_BUCKET: ${COMPAT_PACK_S3_BUCKET}
+      # Ingot over the filone network, as the import service reaches it.
+      COMPAT_PACK_S3_ENDPOINT: http://ingot:9000
+      COMPAT_PACK_S3_REGION: ${REGION_LABEL}
+      COMPAT_PACK_S3_PATH_STYLE: "1"
+      COMPAT_PACK_S3_SECRET_KEY_FILE: /run/compat/s3-secret-key
+      # The site secret every pack key derives from, the import service's own,
+      # read once at start.
+      COMPAT_PACK_SITE_SECRET: /run/compat/site-secret
+      COMPAT_PACK_RECOVERY_PUBLIC_KEY: ${IMPORT_SERVICE_RECOVERY_PUBLIC_KEY}
+    # The ledger's DSN, the account database's passwords, the object store's
+    # access key id and the bucket list's path, rendered from OpenBao by
+    # deploy-compat.sh. Not required here so CI can validate this file without
+    # it; deploy-compat.sh does not start the server without it.
+    env_file:
+      - path: /run/fil-one/secrets/compat.env
+        required: false
+    volumes:
+      # Each shard's scratch root, repository and commit queue, and the rotated
+      # logs. The dataset must sit on drives mirrored across two devices: an
+      # upload exists only here until it commits.
+      - type: bind
+        source: /mnt/data/fil-one/compat
+        target: /var/pandora
+        bind:
+          create_host_path: false
+      # The ledger's password file, the object store's secret key, the site
+      # secret and the bucket list, rendered by deploy-compat.sh into the secrets
+      # tmpfs and owned by the shards' user.
+      - type: bind
+        source: /run/fil-one/secrets/compat/server
+        target: /run/compat
+        read_only: true
+        bind:
+          create_host_path: false
+    # The image's own check, stated here as the other services' are: every
+    # shard's processes and the admin relay are up and every shard's ports
+    # accept a connection. Ten minutes to start 32 shards.
+    healthcheck:
+      test: ["CMD", "/opt/py3/bin/python3", "/opt/fork-server/health.py", "ready"]
+      start_interval: 5s
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 10m
+    restart: unless-stopped
+    # A fixed address on the compat network, from COMPAT_SUBNET, since the
+    # routing rows name it; filone reaches Ingot.
+    networks:
+      compat:
+        ipv4_address: ${COMPAT_SERVER_ADDRESS:-}
+      filone: {}
+
+networks:
+  compat:
+    name: filone-compat
+    # Fixed, so the server's and compat-pgbouncer's addresses are too.
+    ipam:
+      config:
+        - subnet: ${COMPAT_SUBNET:-}
+  filone:
+    external: true
