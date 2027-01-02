@@ -1381,11 +1381,24 @@ without one.
 
 Only the primary takes base backups. A standby, or any machine that stopped taking them, keeps
 exporting the stamp of its last one, so a query for the node's last base backup takes the newest
-stamp across its machines:
+stamp across its machines. infra-central's "Appliance Postgres base backup is stale" alert fires
+when this stays over 26 hours for 10 minutes:
 
 ```promql
-time() - max by (node) (postgres_basebackup_last_success_timestamp) > 26 * 3600
+(
+  time() - max by (node, region, appliance) (
+    postgres_basebackup_last_success_timestamp{service_name=~"appliance-.*-host"}
+  )
+  or
+  max by (node, region, appliance) (
+    deploy_last_success_timestamp{project="reconcile", service_name=~"appliance-.*-host"}
+  ) * 0 + 1e10
+) > 26 * 3600
 ```
+
+The alert also limits both halves to the appliances in infra-central's
+`appliance_postgres_archive_appliances`. The second half makes a listed appliance that still
+reconciles but reports no stamp read as stale, with an age of centuries.
 
 A switchover needs no special handling: the old primary's stamp covers the node until the new
 primary's first base backup lands.
