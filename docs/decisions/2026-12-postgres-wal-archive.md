@@ -221,6 +221,10 @@ off switch, the node or the running server not archiving, and a reboot, since th
 tmpfs with the switch. A reboot therefore costs a base backup, kept as long as the rest: 35 days on
 prod and 7 on staging.
 
+The stamp of the last good base backup, `postgres-backup.prom`, is on the control volume and
+survives a reboot. A standby, or any machine that stopped taking base backups, keeps exporting the
+stamp of its last one, so the node's last base backup is the newest stamp across its machines.
+
 ## `archive_timeout` moves with the mode
 
 PostgreSQL 18 applies `archive_timeout` whether or not archiving is on. Set to 60 while archiving

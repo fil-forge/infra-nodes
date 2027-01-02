@@ -1377,11 +1377,18 @@ The RUNBOOK's "The Postgres WAL archive and base backups" describes the archive 
 `postgres-backup.prom` holds `postgres_basebackup_last_success_timestamp`, the Unix time of the
 last base backup that reached the backup bucket, written by `scripts/host/backup-postgres.sh`. The
 timer runs daily with up to 30 minutes of random delay, so a stamp older than 26 hours means a day
-without one:
+without one.
+
+Only the primary takes base backups. A standby, or any machine that stopped taking them, keeps
+exporting the stamp of its last one, so a query for the node's last base backup takes the newest
+stamp across its machines:
 
 ```promql
-time() - postgres_basebackup_last_success_timestamp > 26 * 3600
+time() - max by (node) (postgres_basebackup_last_success_timestamp) > 26 * 3600
 ```
+
+A switchover needs no special handling: the old primary's stamp covers the node until the new
+primary's first base backup lands.
 
 `postgres-archive.prom` is written by every reconcile pass, before it deploys anything, from
 `pg_stat_archiver` and `pg_wal/archive_status`:
